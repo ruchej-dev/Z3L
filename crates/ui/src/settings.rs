@@ -850,7 +850,57 @@ impl Default for PanelsSettings {
 /// one, and the settings file is the kind of file people copy between machines. The consent list is
 /// the only record of what a person agreed to send, one entry per endpoint, and clearing an entry is
 /// how they ask to be asked again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The default per-read idle timeout for a streaming assistant answer, in seconds (J45).
+///
+/// It bounds one wait between bytes, not the whole answer. Settings → Assistant exposes this value
+/// in J46; J45 stores it in the settings file with this default and hands it to the wire.
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u32 = 180;
+
+/// The shortest idle timeout a workspace may store, in seconds.
+pub const MIN_IDLE_TIMEOUT_SECS: u32 = 10;
+
+/// The longest idle timeout a workspace may store, in seconds.
+pub const MAX_IDLE_TIMEOUT_SECS: u32 = 3600;
+
+/// The reply allowance written when a person explicitly turns the optional turn limit on (J46).
+pub const DEFAULT_TURN_REPLY_LIMIT: u32 = 12;
+/// The smallest optional reply limit a workspace may store (J46).
+pub const MIN_TURN_REPLY_LIMIT: u32 = 1;
+/// The largest optional reply limit a workspace may store (J46).
+pub const MAX_TURN_REPLY_LIMIT: u32 = 1000;
+/// The soft turn-token warning threshold written when a person turns it on (J46).
+pub const DEFAULT_SOFT_TOKEN_LIMIT: u64 = 100_000;
+/// The smallest soft turn-token warning threshold a workspace may store (J46).
+pub const MIN_SOFT_TOKEN_LIMIT: u64 = 1_000;
+/// The largest soft turn-token warning threshold a workspace may store (J46).
+pub const MAX_SOFT_TOKEN_LIMIT: u64 = 100_000_000;
+/// The soft turn-cost warning threshold written when a person turns it on (J46).
+pub const DEFAULT_SOFT_COST_LIMIT: f64 = 1.0;
+/// The smallest soft turn-cost warning threshold a workspace may store (J46).
+pub const MIN_SOFT_COST_LIMIT: f64 = 0.01;
+/// The largest soft turn-cost warning threshold a workspace may store (J46).
+pub const MAX_SOFT_COST_LIMIT: f64 = 1_000_000.0;
+
+/// Default retention period for saved assistant chats (J47).
+pub const DEFAULT_SESSION_RETENTION_DAYS: u32 = 90;
+/// Shortest retention period a workspace may store.
+pub const MIN_SESSION_RETENTION_DAYS: u32 = 1;
+/// Longest retention period a workspace may store.
+pub const MAX_SESSION_RETENTION_DAYS: u32 = 3650;
+/// Default maximum number of saved assistant chats (J47).
+pub const DEFAULT_SESSION_MAX_COUNT: u32 = 500;
+/// Smallest saved-chat count limit.
+pub const MIN_SESSION_MAX_COUNT: u32 = 1;
+/// Largest saved-chat count limit.
+pub const MAX_SESSION_MAX_COUNT: u32 = 100_000;
+/// Default total bytes saved assistant chats may occupy: 512 MiB (J47).
+pub const DEFAULT_SESSION_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Smallest total-size limit: 1 MiB.
+pub const MIN_SESSION_MAX_BYTES: u64 = 1024 * 1024;
+/// Largest total-size limit: 100 GiB.
+pub const MAX_SESSION_MAX_BYTES: u64 = 100 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistantSettings {
     /// Whether the window offers the loopback control channel.
@@ -863,11 +913,41 @@ pub struct AssistantSettings {
     pub model: String,
     /// The endpoints a person has agreed to send a conversation to, oldest first.
     pub consent: Vec<String>,
+    /// How long the endpoint may stay silent between bytes of a streamed answer, in seconds (J45).
+    ///
+    /// J46 binds this field to the Settings → Assistant row; the default and the shell path are
+    /// already here so the timeout is configuration data, not a constant in the wire.
+    pub idle_timeout_secs: u32,
+    /// Optional reply allowance per turn; `None` (or zero when hand-edited) is unlimited until Stop.
+    pub turn_reply_limit: Option<u32>,
+    /// Optional soft warning threshold on a turn's reported total tokens; warning only, never stops.
+    pub soft_token_limit: Option<u64>,
+    /// Optional soft warning threshold on a turn's reported cost in the backend's currency.
+    pub soft_cost_limit: Option<f64>,
+    /// How many days saved assistant chats are kept; `None` keeps forever (J47).
+    pub session_retention_days: Option<u32>,
+    /// Maximum number of saved assistant chats; `None` has no count cap (J47).
+    pub session_max_count: Option<u32>,
+    /// Maximum total bytes of saved assistant chats; `None` has no size cap (J47).
+    pub session_max_bytes: Option<u64>,
 }
 
 impl Default for AssistantSettings {
     fn default() -> Self {
-        Self { attach: true, agent: String::new(), endpoint: String::new(), model: String::new(), consent: Vec::new() }
+        Self {
+            attach: true,
+            agent: String::new(),
+            endpoint: String::new(),
+            model: String::new(),
+            consent: Vec::new(),
+            idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            turn_reply_limit: None,
+            soft_token_limit: None,
+            soft_cost_limit: None,
+            session_retention_days: Some(DEFAULT_SESSION_RETENTION_DAYS),
+            session_max_count: Some(DEFAULT_SESSION_MAX_COUNT),
+            session_max_bytes: Some(DEFAULT_SESSION_MAX_BYTES),
+        }
     }
 }
 
@@ -1033,6 +1113,12 @@ fn endpoint_problem(endpoint: &str) -> Option<EndpointProblem> {
 }
 
 impl AssistantSettings {
+    /// The per-read idle timeout as a duration, clamped to the stored range (J45).
+    pub fn idle_timeout(&self) -> std::time::Duration {
+        let seconds = self.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
+        std::time::Duration::from_secs(u64::from(seconds))
+    }
+
     /// The reason the typed address cannot be sent to, or `None` when it can or is empty.
     pub fn endpoint_problem(&self) -> Option<EndpointProblem> {
         endpoint_problem(&self.endpoint)
@@ -1154,6 +1240,9 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     /// The catalogue window's preferences.
     pub catalogue: CatalogueSettings,
+    /// The preview performance mode for Render places (Y68); view state, never document data.
+    /// Fresh workspaces default to Balanced, and an explicit Final Render keeps full quality.
+    pub render_performance: crate::render_page::PerformanceMode,
 }
 
 impl Default for Settings {
@@ -1172,6 +1261,7 @@ impl Default for Settings {
             files: FilesSettings::default(),
             assistant: AssistantSettings::default(),
             catalogue: CatalogueSettings::default(),
+            render_performance: crate::render_page::PerformanceMode::Balanced,
         }
     }
 }
@@ -1267,6 +1357,31 @@ impl Settings {
         self.snaps.turn_step_degrees = self.snaps.turn_step_degrees.clamp(MIN_TURN_STEP_DEGREES, MAX_TURN_STEP_DEGREES);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
+        self.assistant.idle_timeout_secs =
+            self.assistant.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
+        self.assistant.turn_reply_limit = self
+            .assistant
+            .turn_reply_limit
+            .and_then(|limit| (limit > 0).then(|| limit.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT)));
+        self.assistant.soft_token_limit = self
+            .assistant
+            .soft_token_limit
+            .and_then(|limit| (limit > 0).then(|| limit.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT)));
+        self.assistant.soft_cost_limit = self.assistant.soft_cost_limit.and_then(|limit| {
+            (limit.is_finite() && limit > 0.0).then(|| limit.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT))
+        });
+        self.assistant.session_retention_days = self
+            .assistant
+            .session_retention_days
+            .and_then(|days| (days > 0).then(|| days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS)));
+        self.assistant.session_max_count = self
+            .assistant
+            .session_max_count
+            .and_then(|count| (count > 0).then(|| count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT)));
+        self.assistant.session_max_bytes = self
+            .assistant
+            .session_max_bytes
+            .and_then(|bytes| (bytes > 0).then(|| bytes.clamp(MIN_SESSION_MAX_BYTES, MAX_SESSION_MAX_BYTES)));
         let mut seen = Vec::new();
         self.recent.retain(|path| {
             let fresh = !seen.contains(path);
@@ -1342,11 +1457,14 @@ pub enum SettingsSection {
     Shortcuts,
     /// The assistant: the local control channel an agent attaches to.
     Assistant,
+    /// The running build: version, commit and scene file format (U234).
+    About,
 }
 
 impl SettingsSection {
     /// Every section in the order the window lists them, frequent sections first (U231).
-    pub const ALL: [Self; 5] = [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant];
+    pub const ALL: [Self; 6] =
+        [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant, Self::About];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
@@ -1356,7 +1474,25 @@ impl SettingsSection {
             Self::Scene => Message::SectionScene,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
+            Self::About => Message::SectionAbout,
         }
+    }
+
+    /// The stable wire word of the section (U245).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Viewport => "viewport",
+            Self::Scene => "scene",
+            Self::Shortcuts => "shortcuts",
+            Self::Assistant => "assistant",
+            Self::About => "about",
+        }
+    }
+
+    /// Reads a section from its stable wire word.
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.id() == id)
     }
 }
 
@@ -1377,6 +1513,17 @@ pub struct SettingsOutcome {
     /// takes the address, lists it off the frame and hands the rows back in [`ListedModels`]
     /// (ADR 0235).
     pub list_models: Option<String>,
+    /// The *Saved chats* page asked to prune eligible sessions now (J47).
+    pub prune_sessions: bool,
+}
+
+/// Saved-chat context shown in Settings → Assistant → Saved chats (J47).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionsView<'a> {
+    /// The resolved local sidecar directory, shown read-only.
+    pub path: Option<&'a str>,
+    /// The last prune/error sentence, in the workspace language.
+    pub note: Option<&'a str>,
 }
 
 /// The active scene's factory material defaults and the records they choose from.
@@ -1405,6 +1552,8 @@ pub fn show(
     section: &mut SettingsSection,
     models: &ListedModels,
     scene: Option<SceneMaterialDefaults<'_>>,
+    build: &str,
+    sessions: SessionsView<'_>,
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
@@ -1424,7 +1573,16 @@ pub fn show(
         ui.horizontal(|ui| {
             ui.heading(crate::text(ui.ctx(), Message::SettingsTitle));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_action(ui, crate::icons::actions::CONFIRM, Message::Done, lang) {
+                let done = icon_action(ui, crate::icons::actions::CONFIRM, Message::Done, lang);
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.settings.done",
+                    Message::Done.text(lang),
+                    true,
+                    None,
+                    &done,
+                );
+                if done.clicked() {
                     outcome.close = true;
                 }
             });
@@ -1438,7 +1596,18 @@ pub fn show(
                     ui.set_width(SETTINGS_NAV_WIDTH);
                     ui.set_height(body_height);
                     for entry in SettingsSection::ALL {
-                        ui.selectable_value(section, entry, entry.label().text(lang));
+                        let selected = *section == entry;
+                        let response = ui.selectable_value(section, entry, entry.label().text(lang));
+                        crate::targets::register(
+                            ui.ctx(),
+                            crate::targets::Target::new(
+                                format!("ui.settings.section.{}", entry.id()),
+                                entry.label().text(lang),
+                                crate::targets::TargetKind::Tab,
+                            )
+                            .value(if selected { "active" } else { "inactive" })
+                            .rect(response.rect.is_positive().then_some(response.rect)),
+                        );
                     }
                 },
             );
@@ -1473,8 +1642,18 @@ pub fn show(
                                     outcome.changed |= shortcuts_ui(ui, lang);
                                 }
                                 SettingsSection::Assistant => {
-                                    outcome.changed |=
-                                        assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
+                                    outcome.changed |= assistant_ui(
+                                        ui,
+                                        settings,
+                                        models,
+                                        lang,
+                                        &mut outcome.list_models,
+                                        &mut outcome.prune_sessions,
+                                        sessions,
+                                    );
+                                }
+                                SettingsSection::About => {
+                                    about_ui(ui, build, lang);
                                 }
                             }
                         });
@@ -1483,6 +1662,16 @@ pub fn show(
         });
     });
     outcome.rect = Some(response.response.rect);
+    crate::targets::register(
+        ctx,
+        crate::targets::Target::new(
+            crate::targets::ids::SURFACE_SETTINGS,
+            crate::text(ctx, Message::SettingsTitle),
+            crate::targets::TargetKind::Surface,
+        )
+        .value(format!("section={}", section.id()))
+        .rect(response.response.rect.is_positive().then_some(response.response.rect)),
+    );
     if response.should_close() {
         outcome.close = true;
     }
@@ -1493,9 +1682,18 @@ pub fn show(
 }
 
 /// One icon-only action with its accessible label and hover tooltip.
-fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> bool {
+fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> egui::Response {
     let text = label.text(lang);
-    crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false).clicked()
+    crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false)
+}
+
+/// The *About* page: the running build's version, commit and scene file format (U234).
+fn about_ui(ui: &mut Ui, build: &str, lang: Lang) {
+    ui.heading(Message::SectionAbout.text(lang));
+    let _ = crate::section::section(ui, "settings.about.build", Message::AboutBuild.text(lang), true, |ui| {
+        ui.label(egui::RichText::new(build).monospace().strong());
+        ui.label(egui::RichText::new(Message::AboutBuildHint.text(lang)).small().color(theme::text_dim(ui)));
+    });
 }
 
 /// The *Appearance* page: theme, palette, accent, language, scale, icons and the side panels.
@@ -1540,7 +1738,7 @@ fn appearance_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
             .response
             .on_hover_text(Message::AccentHint.text(lang));
             ui.add_space(theme::STEP);
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetAppearance, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetAppearance, lang).clicked() {
                 settings.appearance = Appearance {
                     language: settings.appearance.language,
                     ui_scale: settings.appearance.ui_scale,
@@ -1631,12 +1829,15 @@ fn swatch(ui: &mut Ui, fill: egui::Color32) {
 }
 
 /// The *Assistant* page: address and process open, the consent list folded below (U231).
+#[allow(clippy::too_many_arguments)]
 fn assistant_ui(
     ui: &mut Ui,
     settings: &mut Settings,
     models: &ListedModels,
     lang: Lang,
     list_models: &mut Option<String>,
+    prune_sessions: &mut bool,
+    sessions: SessionsView<'_>,
 ) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionAssistant.text(lang));
@@ -1739,6 +1940,22 @@ fn assistant_ui(
         .unwrap_or(false);
     changed |= crate::section::section(
         ui,
+        "settings.assistant.limits",
+        Message::AssistantLimitsHeading.text(lang),
+        true,
+        |ui| limits_ui(ui, &mut settings.assistant, lang),
+    )
+    .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
+        "settings.assistant.sessions",
+        Message::AssistantSavedChatsHeading.text(lang),
+        true,
+        |ui| sessions_ui(ui, &mut settings.assistant, lang, prune_sessions, sessions),
+    )
+    .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
         "settings.assistant.consent",
         Message::AssistantConsentList.text(lang),
         false,
@@ -1754,10 +1971,10 @@ fn assistant_ui(
             for endpoint in &settings.assistant.consent {
                 ui.horizontal(|ui| {
                     ui.label(endpoint.as_str());
-                    if icon_action(ui, crate::icons::view::RESTORE, Message::AssistantConsentUse, lang) {
+                    if icon_action(ui, crate::icons::view::RESTORE, Message::AssistantConsentUse, lang).clicked() {
                         again = Some(endpoint.clone());
                     }
-                    if icon_action(ui, crate::icons::actions::REMOVE, Message::AssistantConsentForget, lang) {
+                    if icon_action(ui, crate::icons::actions::REMOVE, Message::AssistantConsentForget, lang).clicked() {
                         forget = Some(endpoint.clone());
                     }
                 });
@@ -1774,6 +1991,253 @@ fn assistant_ui(
         },
     )
     .unwrap_or(false);
+    changed
+}
+
+/// The *Saved chats* group of the Assistant page: retention period/count/size, manual prune and
+/// the resolved store path (J47). Every limit can be switched off with its checkbox.
+fn sessions_ui(
+    ui: &mut Ui,
+    assistant: &mut AssistantSettings,
+    lang: Lang,
+    prune: &mut bool,
+    sessions: SessionsView<'_>,
+) -> bool {
+    let mut changed = false;
+    let days_off = Message::AssistantSessionsRetentionOff.text(lang).to_owned();
+    let mut days_on = assistant.session_retention_days.is_some();
+    let mut days = assistant.session_retention_days.unwrap_or(DEFAULT_SESSION_RETENTION_DAYS);
+    if ui
+        .checkbox(&mut days_on, Message::AssistantSessionsRetention.text(lang))
+        .on_hover_text(Message::AssistantSessionsRetentionHint.text(lang))
+        .changed()
+    {
+        assistant.session_retention_days =
+            days_on.then(|| days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        let response = ui.add_enabled(
+            days_on,
+            Scrub::new(&mut days)
+                .range(MIN_SESSION_RETENTION_DAYS..=MAX_SESSION_RETENTION_DAYS)
+                .unit(Message::AssistantSessionsDaysUnit.text(lang))
+                .speed(0.5),
+        );
+        if !days_on {
+            let _ = response.on_disabled_hover_text(days_off.as_str());
+        } else if response.changed() {
+            assistant.session_retention_days = Some(days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS));
+            changed = true;
+        }
+    });
+    ui.label(
+        egui::RichText::new(Message::AssistantSessionsRetentionHint.text(lang)).small().color(theme::text_dim(ui)),
+    );
+
+    ui.add_space(theme::STEP);
+    let mut count_on = assistant.session_max_count.is_some();
+    let mut count = assistant.session_max_count.unwrap_or(DEFAULT_SESSION_MAX_COUNT);
+    if ui.checkbox(&mut count_on, Message::AssistantSessionsMaxCount.text(lang)).changed() {
+        assistant.session_max_count = count_on.then(|| count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                count_on,
+                Scrub::new(&mut count)
+                    .range(MIN_SESSION_MAX_COUNT..=MAX_SESSION_MAX_COUNT)
+                    .unit(Message::AssistantSessionsChatsUnit.text(lang))
+                    .speed(1.0),
+            )
+            .changed()
+            && count_on
+        {
+            assistant.session_max_count = Some(count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT));
+            changed = true;
+        }
+    });
+
+    ui.add_space(theme::STEP);
+    let mut size_on = assistant.session_max_bytes.is_some();
+    let mut size_mb = assistant.session_max_bytes.unwrap_or(DEFAULT_SESSION_MAX_BYTES) / (1024 * 1024);
+    let max_mb = MAX_SESSION_MAX_BYTES / (1024 * 1024);
+    let min_mb = MIN_SESSION_MAX_BYTES / (1024 * 1024);
+    if ui.checkbox(&mut size_on, Message::AssistantSessionsMaxSize.text(lang)).changed() {
+        assistant.session_max_bytes = size_on.then(|| size_mb.clamp(min_mb, max_mb) * (1024 * 1024));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                size_on,
+                Scrub::new(&mut size_mb)
+                    .range(min_mb..=max_mb)
+                    .unit(Message::AssistantSessionsMaUnit.text(lang))
+                    .speed(1.0),
+            )
+            .changed()
+            && size_on
+        {
+            assistant.session_max_bytes = Some(size_mb.clamp(min_mb, max_mb) * (1024 * 1024));
+            changed = true;
+        }
+    });
+
+    ui.add_space(theme::STEP);
+    let confirm_id = egui::Id::unique("settings_sessions_prune_confirm");
+    let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    if confirming {
+        ui.label(Message::AssistantSessionsPruneConfirm.text(lang));
+        ui.label(
+            egui::RichText::new(Message::AssistantSessionsPruneBody.text(lang)).small().color(theme::text_dim(ui)),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(Message::AssistantSessionsPruneAccept.text(lang)).clicked() {
+                *prune = true;
+                confirming = false;
+                ui.data_mut(|data| data.insert_temp(confirm_id, false));
+            }
+            if ui.button(Message::AssistantSessionsPruneCancel.text(lang)).clicked() {
+                confirming = false;
+                ui.data_mut(|data| data.insert_temp(confirm_id, false));
+            }
+        });
+    } else if ui
+        .button(Message::AssistantSessionsPrune.text(lang))
+        .on_hover_text(Message::AssistantSessionsRetentionHint.text(lang))
+        .clicked()
+    {
+        ui.data_mut(|data| data.insert_temp(confirm_id, true));
+    }
+    if let Some(note) = sessions.note {
+        ui.label(egui::RichText::new(note).small().color(theme::text_dim(ui)));
+    }
+    if let Some(path) = sessions.path {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(Message::AssistantSessionsStorePath.with(lang, [path.to_owned()]))
+                    .small()
+                    .color(theme::text_dim(ui)),
+            )
+            .wrap(),
+        );
+    }
+    changed
+}
+
+/// The *Limits and control* group of the Assistant page: optional turn limit, soft warnings and
+/// the per-read idle timeout; every limit is off by default (J46).
+fn limits_ui(ui: &mut Ui, assistant: &mut AssistantSettings, lang: Lang) -> bool {
+    let mut changed = false;
+    let reply_off = Message::AssistantLimitRepliesOff.text(lang).to_owned();
+
+    // Reply limit per turn: off means unlimited until Stop.
+    let mut reply_on = assistant.turn_reply_limit.is_some();
+    let mut reply_value = assistant.turn_reply_limit.unwrap_or(DEFAULT_TURN_REPLY_LIMIT);
+    if ui
+        .checkbox(&mut reply_on, Message::AssistantLimitReplies.text(lang))
+        .on_hover_text(Message::AssistantLimitRepliesHint.text(lang))
+        .changed()
+    {
+        assistant.turn_reply_limit = reply_on.then(|| reply_value.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitRepliesField.text(lang));
+        let response = ui
+            .add_enabled(
+                reply_on,
+                Scrub::new(&mut reply_value).range(MIN_TURN_REPLY_LIMIT..=MAX_TURN_REPLY_LIMIT).speed(0.2),
+            )
+            .on_hover_text(Message::AssistantLimitRepliesHint.text(lang));
+        let reply_changed = response.changed();
+        if !reply_on {
+            let _ = response.on_disabled_hover_text(reply_off.as_str());
+        }
+        if reply_changed && reply_on {
+            assistant.turn_reply_limit = Some(reply_value.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitRepliesHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Soft turn-token warning: off by default, warning only.
+    ui.add_space(theme::STEP);
+    let mut token_on = assistant.soft_token_limit.is_some();
+    let mut token_value = assistant.soft_token_limit.unwrap_or(DEFAULT_SOFT_TOKEN_LIMIT);
+    if ui
+        .checkbox(&mut token_on, Message::AssistantLimitTokens.text(lang))
+        .on_hover_text(Message::AssistantLimitSoftHint.text(lang))
+        .changed()
+    {
+        assistant.soft_token_limit = token_on.then(|| token_value.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitTokenField.text(lang));
+        let speed = ((MAX_SOFT_TOKEN_LIMIT - MIN_SOFT_TOKEN_LIMIT) as f64 / 400.0).max(1.0);
+        let response = ui
+            .add_enabled(
+                token_on,
+                Scrub::new(&mut token_value)
+                    .range(MIN_SOFT_TOKEN_LIMIT..=MAX_SOFT_TOKEN_LIMIT)
+                    .unit(Message::AssistantMetricTokens.text(lang))
+                    .speed(speed),
+            )
+            .on_hover_text(Message::AssistantLimitSoftHint.text(lang));
+        if response.changed() && token_on {
+            assistant.soft_token_limit = Some(token_value.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitSoftHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Soft turn-cost warning: compares only against a backend-reported amount and currency.
+    ui.add_space(theme::STEP);
+    let mut cost_on = assistant.soft_cost_limit.is_some();
+    let mut cost_value = assistant.soft_cost_limit.unwrap_or(DEFAULT_SOFT_COST_LIMIT);
+    if ui
+        .checkbox(&mut cost_on, Message::AssistantLimitCost.text(lang))
+        .on_hover_text(Message::AssistantLimitCostHint.text(lang))
+        .changed()
+    {
+        assistant.soft_cost_limit = cost_on.then(|| cost_value.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitCostField.text(lang));
+        let response = ui
+            .add_enabled(
+                cost_on,
+                Scrub::new(&mut cost_value).range(MIN_SOFT_COST_LIMIT..=MAX_SOFT_COST_LIMIT).decimals(2).speed(0.01),
+            )
+            .on_hover_text(Message::AssistantLimitCostHint.text(lang));
+        if response.changed() && cost_on {
+            assistant.soft_cost_limit = Some(cost_value.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitCostHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Existing J45 idle timeout, now with its control in the Assistant page.
+    ui.add_space(theme::STEP);
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantIdleTimeout.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut assistant.idle_timeout_secs)
+                    .range(MIN_IDLE_TIMEOUT_SECS..=MAX_IDLE_TIMEOUT_SECS)
+                    .unit("s")
+                    .speed(0.5),
+            )
+            .on_hover_text(Message::AssistantIdleTimeoutHint.text(lang))
+            .changed();
+    });
+    ui.label(egui::RichText::new(Message::AssistantIdleTimeoutHint.text(lang)).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    ui.label(egui::RichText::new(Message::AssistantLimitsSafety.text(lang)).small().color(theme::text_dim(ui)));
     changed
 }
 
@@ -1826,7 +2290,7 @@ fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::PanelsHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetPanels, lang) {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetPanels, lang).clicked() {
         settings.panels = PanelsSettings::default();
         changed = true;
     }
@@ -1959,7 +2423,7 @@ fn scene_ui(ui: &mut Ui, settings: &mut Settings, scene: &mut SceneMaterialDefau
                 },
             );
             ui.add_space(theme::STEP);
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSceneDefaults, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSceneDefaults, lang).clicked() {
                 *scene.panel = model::PanelMaterialDefaults::default();
                 changed = true;
             }
@@ -1985,7 +2449,7 @@ fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     });
     ui.label(egui::RichText::new(Message::FilesHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetFiles, lang) {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetFiles, lang).clicked() {
         settings.files = FilesSettings::default();
         changed = true;
     }
@@ -2230,7 +2694,7 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
                 )
                 .on_hover_text(Message::CameraSizeHint.text(lang))
                 .changed();
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetDisplay, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetDisplay, lang).clicked() {
                 settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
                 settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
                 settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
@@ -2276,7 +2740,7 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
             })
             .response
             .on_hover_text(Message::SelectionColorHint.text(lang));
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSelection, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSelection, lang).clicked() {
                 settings.selection = SelectionSettings::default();
                 changed = true;
             }
@@ -2387,7 +2851,117 @@ mod tests {
         let mut keys: Vec<&str> =
             json.as_object().expect("a section is an object").keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["agent", "attach", "consent", "endpoint", "model"], "the section names no secret: {json}");
+        assert_eq!(
+            keys,
+            [
+                "agent",
+                "attach",
+                "consent",
+                "endpoint",
+                "idle_timeout_secs",
+                "model",
+                "session_max_bytes",
+                "session_max_count",
+                "session_retention_days",
+                "soft_cost_limit",
+                "soft_token_limit",
+                "turn_reply_limit",
+            ],
+            "the section names no secret: {json}"
+        );
+    }
+
+    /// The idle timeout is stored configuration with a 180 s default and a bounded range (J45/J46).
+    #[test]
+    fn the_assistant_idle_timeout_defaults_to_three_minutes_and_clamps() {
+        let fresh = AssistantSettings::default();
+        assert_eq!(fresh.idle_timeout_secs, 180, "a fresh workspace waits three minutes between bytes");
+        assert_eq!(fresh.idle_timeout(), std::time::Duration::from_secs(180));
+        let parsed = Settings::from_json(r#"{"version":1,"assistant":{"model":"m"}}"#).expect("an older file");
+        assert_eq!(
+            parsed.assistant.idle_timeout_secs, DEFAULT_IDLE_TIMEOUT_SECS,
+            "a file without the field gets the default"
+        );
+        let low = Settings::from_json(r#"{"version":1,"assistant":{"idle_timeout_secs":1}}"#).expect("parse");
+        assert_eq!(low.assistant.idle_timeout_secs, MIN_IDLE_TIMEOUT_SECS, "a hand-edited zero/low value clamps");
+        let high = Settings::from_json(r#"{"version":1,"assistant":{"idle_timeout_secs":999999}}"#).expect("parse");
+        assert_eq!(high.assistant.idle_timeout_secs, MAX_IDLE_TIMEOUT_SECS, "and an absurd value clamps too");
+        let chosen = AssistantSettings { idle_timeout_secs: 90, ..AssistantSettings::default() };
+        let json = Settings { assistant: chosen, ..Settings::default() }.to_json().expect("serialise");
+        assert_eq!(Settings::from_json(&json).expect("reread").assistant.idle_timeout_secs, 90);
+    }
+
+    /// J46: limits are optional, off by default and clamped on read; zero/None is unlimited.
+    #[test]
+    fn assistant_session_retention_defaults_clamps_and_can_be_unlimited() {
+        let defaults = AssistantSettings::default();
+        assert_eq!(defaults.session_retention_days, Some(90));
+        assert_eq!(defaults.session_max_count, Some(500));
+        assert_eq!(defaults.session_max_bytes, Some(512 * 1024 * 1024));
+        let off = Settings::from_json(r#"{"version":1,"assistant":{"session_retention_days":null,"session_max_count":null,"session_max_bytes":null}}"#)
+            .expect("parse");
+        assert_eq!(off.assistant.session_retention_days, None);
+        assert_eq!(off.assistant.session_max_count, None);
+        assert_eq!(off.assistant.session_max_bytes, None);
+        let low = Settings::from_json(
+            r#"{"version":1,"assistant":{"session_retention_days":1,"session_max_count":1,"session_max_bytes":1}}"#,
+        )
+        .expect("parse");
+        assert_eq!(low.assistant.session_retention_days, Some(MIN_SESSION_RETENTION_DAYS));
+        assert_eq!(low.assistant.session_max_count, Some(MIN_SESSION_MAX_COUNT));
+        assert_eq!(low.assistant.session_max_bytes, Some(MIN_SESSION_MAX_BYTES));
+        let zero = Settings::from_json(
+            r#"{"version":1,"assistant":{"session_retention_days":0,"session_max_count":0,"session_max_bytes":0}}"#,
+        )
+        .expect("parse");
+        assert_eq!(zero.assistant.session_retention_days, None);
+        assert_eq!(zero.assistant.session_max_count, None);
+        assert_eq!(zero.assistant.session_max_bytes, None);
+    }
+
+    #[test]
+    fn assistant_limits_default_off_and_clamp_on_read() {
+        let fresh = AssistantSettings::default();
+        assert_eq!(fresh.turn_reply_limit, None, "no reply limit until explicitly enabled");
+        assert_eq!(fresh.soft_token_limit, None, "no token warning until explicitly enabled");
+        assert_eq!(fresh.soft_cost_limit, None, "no cost warning until explicitly enabled");
+
+        let off = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":0,"soft_token_limit":0,"soft_cost_limit":0}}"#,
+        )
+        .expect("parse zero as off");
+        assert_eq!(off.assistant.turn_reply_limit, None, "zero reply limit is unlimited");
+        assert_eq!(off.assistant.soft_token_limit, None, "zero token threshold is off");
+        assert_eq!(off.assistant.soft_cost_limit, None, "zero cost threshold is off");
+
+        let low = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":1,"soft_token_limit":1,"soft_cost_limit":0.001}}"#,
+        )
+        .expect("parse clamps");
+        assert_eq!(low.assistant.turn_reply_limit, Some(MIN_TURN_REPLY_LIMIT));
+        assert_eq!(low.assistant.soft_token_limit, Some(MIN_SOFT_TOKEN_LIMIT));
+        assert_eq!(low.assistant.soft_cost_limit, Some(MIN_SOFT_COST_LIMIT));
+
+        let high = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":999999,"soft_token_limit":999999999999,"soft_cost_limit":999999999}}"#,
+        )
+        .expect("parse clamps high");
+        assert_eq!(high.assistant.turn_reply_limit, Some(MAX_TURN_REPLY_LIMIT));
+        assert_eq!(high.assistant.soft_token_limit, Some(MAX_SOFT_TOKEN_LIMIT));
+        assert_eq!(high.assistant.soft_cost_limit, Some(MAX_SOFT_COST_LIMIT));
+
+        let chosen = AssistantSettings {
+            turn_reply_limit: Some(32),
+            soft_token_limit: Some(200_000),
+            soft_cost_limit: Some(2.5),
+            ..AssistantSettings::default()
+        };
+        let json = Settings { assistant: chosen, ..Settings::default() }.to_json().expect("serialise");
+        let reread = Settings::from_json(&json).expect("reread").assistant;
+        assert_eq!(
+            (reread.turn_reply_limit, reread.soft_token_limit, reread.soft_cost_limit),
+            (Some(32), Some(200_000), Some(2.5))
+        );
     }
 
     /// Every preset is one base URL the page accepts, and the row is derived from the field rather
@@ -2478,8 +3052,16 @@ mod tests {
                 endpoint: "https://api.example.com/v1".to_owned(),
                 model: "a-model".to_owned(),
                 consent: vec!["https://api.example.com/v1".to_owned()],
+                idle_timeout_secs: 240,
+                turn_reply_limit: Some(32),
+                soft_token_limit: Some(200_000),
+                soft_cost_limit: Some(2.5),
+                session_retention_days: Some(30),
+                session_max_count: Some(80),
+                session_max_bytes: Some(64 * 1024 * 1024),
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
+            render_performance: crate::render_page::PerformanceMode::Maximum,
         }
     }
 
@@ -2573,6 +3155,37 @@ mod tests {
         let old = Settings::from_json(r#"{"version":1,"snaps":{"planes":true}}"#).expect("parse");
         assert_eq!(old.snaps.mode, model::SnapMode::Foot, "2.5D is the reading a fresh workspace starts in");
         assert_eq!(old.snaps.mode.target(), model::SnapTarget::Foot);
+    }
+
+    #[test]
+    fn the_render_performance_mode_defaults_to_balanced_and_survives_a_restart() {
+        // Y68: the workspace remembers one explicit preview performance mode instead of the
+        // removed GPU load percent value; an older workspace carrying only the legacy key opens
+        // Balanced, and the three modes round-trip through JSON by name.
+        use crate::render_page::PerformanceMode;
+        let fresh = Settings::default();
+        assert_eq!(fresh.render_performance, PerformanceMode::Balanced, "Balanced is the default");
+        for mode in PerformanceMode::ALL {
+            let mut edited = fresh.clone();
+            edited.render_performance = mode;
+            let json = edited.to_json().expect("serialise");
+            let key = format!(
+                "\"render_performance\": \"{}\"",
+                match mode {
+                    PerformanceMode::Interactive => "interactive",
+                    PerformanceMode::Balanced => "balanced",
+                    PerformanceMode::Maximum => "maximum",
+                }
+            );
+            assert!(json.contains(&key), "the workspace carries the chosen mode: {json}");
+            assert_eq!(Settings::from_json(&json).expect("parse").render_performance, mode);
+        }
+        let old = Settings::from_json(r#"{"version":1,"render_gpu_load":75}"#).expect("an older workspace");
+        assert_eq!(old.render_performance, PerformanceMode::Balanced, "legacy GPU load opens Balanced");
+        assert!(
+            Settings::from_json(r#"{"version":1,"render_performance":"warp"}"#).is_err(),
+            "an unknown mode is refused"
+        );
     }
 
     #[test]
@@ -2691,7 +3304,24 @@ mod tests {
             .map(String::as_str)
             .collect();
         fields.sort_unstable();
-        assert_eq!(fields, ["agent", "attach", "consent", "endpoint", "model"], "no key, by construction");
+        assert_eq!(
+            fields,
+            [
+                "agent",
+                "attach",
+                "consent",
+                "endpoint",
+                "idle_timeout_secs",
+                "model",
+                "session_max_bytes",
+                "session_max_count",
+                "session_retention_days",
+                "soft_cost_limit",
+                "soft_token_limit",
+                "turn_reply_limit",
+            ],
+            "no key, by construction"
+        );
     }
 
     #[test]
@@ -3221,7 +3851,15 @@ mod tests {
                 for _ in 0..3 {
                     let mut output =
                         ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                            outcome = show(ui.ctx(), &mut settings, &mut selected, &ListedModels::default(), None);
+                            outcome = show(
+                                ui.ctx(),
+                                &mut settings,
+                                &mut selected,
+                                &ListedModels::default(),
+                                None,
+                                "Z3L 0.1.0 (5574772, file format 62)",
+                                SessionsView::default(),
+                            );
                         });
                     output.textures_delta.clear();
                 }

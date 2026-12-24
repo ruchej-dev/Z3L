@@ -313,6 +313,7 @@ struct Rendered {
     aovs: Vec<(r#final::Aov, Image)>,
     samples: u32,
     metadata: RenderMetadata,
+    look: r#final::Look,
 }
 
 /// Renders one variant of an already prepared scene and returns its finished image, its diagnostic
@@ -325,6 +326,12 @@ fn render_one(
     tracer: &mut Tracer,
 ) -> Result<Rendered, CliError> {
     let camera = camera_of(prepared, args);
+    let camera_look = if args.only.is_none() && matches!(args.camera, CameraChoice::Scene) {
+        crate::scene_build::authored_camera_look(prepared.session.project())
+    } else {
+        None
+    };
+    let look = crate::scene_build::apply_camera_look(args.look, camera_look);
     let plan = plan_request(args, camera, prepared.session.project())?;
     let request = plan.request;
     let settings = Settings::new(request, args.exposure)
@@ -368,7 +375,12 @@ fn render_one(
             tracer,
             device,
             queue,
-            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision, light_ids: &light_ids },
+            Input {
+                frame: &prepared.evaluated.frame,
+                camera,
+                revisions: r#final::Revisions::at(prepared.revision),
+                light_ids: &light_ids,
+            },
             &settings,
             &progress,
             &snapshots,
@@ -404,7 +416,7 @@ fn render_one(
         &settings,
         taken,
         args.format,
-        &args.look,
+        &look,
         camera,
         camera_kind,
         prepared.session.project().environment(),
@@ -413,7 +425,7 @@ fn render_one(
         args.region,
         prepared.revision,
     );
-    Ok(Rendered { image, aovs, samples: taken, metadata })
+    Ok(Rendered { image, aovs, samples: taken, metadata, look })
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
@@ -430,11 +442,10 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let prepared = prepare(args, store)?;
     let (device, queue) = device()?;
     let mut tracer = Tracer::new(&device).map_err(describe)?;
-    let Rendered { image, aovs, samples, metadata } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let Rendered { image, aovs, samples, metadata, look } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12). The saved picture carries its own render record (Y47).
-    save_with_format_metadata(&image, args.exposure, &args.look, args.format, &metadata, &args.out)
-        .map_err(describe)?;
+    save_with_format_metadata(&image, args.exposure, &look, args.format, &metadata, &args.out).map_err(describe)?;
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -510,21 +521,20 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let out_path = args.out.join(&file_name);
         let mut variant_args = variant.args.clone();
         variant_args.out = out_path.clone();
-        let Rendered { image, samples, metadata: render_metadata, .. } =
+        let Rendered { image, samples, metadata: render_metadata, look, .. } =
             render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
                 .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
         save_with_format_metadata(
             &image,
             variant_args.exposure,
-            &variant_args.look,
+            &look,
             variant_args.format,
             &render_metadata,
             &out_path,
         )
         .map_err(describe)?;
-        let cell =
-            r#final::fit_cell_with(&image, variant_args.exposure, &variant_args.look, CONTACT_CELL.0, CONTACT_CELL.1)
-                .map_err(describe)?;
+        let cell = r#final::fit_cell_with(&image, variant_args.exposure, &look, CONTACT_CELL.0, CONTACT_CELL.1)
+            .map_err(describe)?;
         let bytes = std::fs::metadata(&out_path).map(|metadata| metadata.len()).unwrap_or(0);
         lines.push(format!(
             "{file_name}: {} x {}, {} sample(s), {} bytes",
@@ -570,6 +580,10 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "saturation": variant_args.look.saturation(),
             "vignette": variant_args.look.vignette(),
             "aberration": variant_args.look.aberration(),
+            "look_matrix": look.color_matrix(),
+            "look_tone": look.tone_curve(),
+            "look_transmission": look.transmission(),
+            "look_grain": look.grain(),
             "sweep": Value::Object(sweep),
         }));
         cells.push(cell);
@@ -1106,6 +1120,11 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
 
 /// A device and a queue with no surface behind them, or a sentence that says why there is none.
 fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
+    // Only a test process takes the inter-process test lock; the product command never waits on it (I11).
+    #[cfg(test)]
+    crate::gpu_lock::gpu_lock().map_err(CliError::Render)?;
+    #[cfg(test)]
+    crate::gpu_lock::test_serial();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .map_err(|error| CliError::Render(format!("this machine has no device to render with: {error}")))?;
@@ -1491,6 +1510,13 @@ mod tests {
             println!("no etalon scene found; set Z3L_ETALON to measure the firefly threshold");
             return;
         };
+        if let Err(error) = SceneFile::read(&scene) {
+            println!(
+                "the etalon scene at {} does not load in this build ({error}); skipping the firefly measurement",
+                scene.display()
+            );
+            return;
+        }
         let out = testkit::scratch_dir("y45-etalon").join("etalon.png");
         let args = RenderArgs {
             scene,
@@ -1760,7 +1786,7 @@ mod tests {
             Input {
                 frame: &evaluated.frame,
                 camera,
-                revision: session.project().revision().get(),
+                revisions: r#final::Revisions::at(session.project().revision().get()),
                 light_ids: &r#final::LightIds::default(),
             },
             &settings,
@@ -1773,6 +1799,78 @@ mod tests {
         r#final::save_with(&image, 1.0, &r#final::Look::new(), &out).expect("the picture is written");
         assert!(out.is_file(), "the still life is in {}", out.display());
         println!("the studio still life is in {}", out.display());
+    }
+
+    /// Renders the still life at two focus distances and checks that the picture moves: the glass
+    /// ball (sphere 2) at its focus against the nearer brass ball (sphere 1), U232.
+    #[test]
+    #[ignore = "needs a GPU adapter; writes target/final/still-life-focus-{glass,brass}.png"]
+    fn the_still_life_focus_changes_the_picture() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("studio");
+        let scene = project::SceneFile::read(&folder.join("studio-still-life.z3l")).expect("the still life reads");
+        let store = Store::at(&folder);
+        let camera_id = scene
+            .document()
+            .camera_ids()
+            .into_iter()
+            .find(|id| scene.document().camera(*id).is_some_and(|camera| camera.name() == "Still life"))
+            .expect("the still life camera");
+        let (device, queue) = device().expect("a device");
+        let mut tracer = Tracer::new(&device).expect("the tracer");
+        let mut pictures = Vec::new();
+        for (name, focus_mm) in [("glass", 1_850.0), ("brass", 1_650.0)] {
+            let mut document = scene.document().clone();
+            let lens = model::CameraLens::with_sensor_height(
+                testkit::millimetres(120),
+                testkit::millimetres(focus_mm as i64),
+                testkit::millimetres(24),
+            )
+            .expect("a still life lens");
+            document.set_camera_lens(camera_id, lens).expect("the lens is set");
+            let (session, evaluated, refusal) = frame_of(document, Some(&store), None).expect("a frame");
+            assert!(refusal.is_none(), "the still life's library reads: {refusal:?}");
+            let fallback = crate::scene_build::home_camera(evaluated.bounds).expect("a fitted view");
+            let camera = crate::scene_build::scene_camera(session.project(), fallback);
+            let request = Request::new(480, 360, 48).expect("a small plate");
+            let settings = Settings::new(request, 1.0)
+                .and_then(|settings| settings.with_environment(0.3))
+                .expect("a render setting");
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let rendered = run(
+                &mut tracer,
+                &device,
+                &queue,
+                Input {
+                    frame: &evaluated.frame,
+                    camera,
+                    revisions: r#final::Revisions::at(session.project().revision().get()),
+                    light_ids: &r#final::LightIds::default(),
+                },
+                &settings,
+                &progress,
+                &snapshots,
+            )
+            .expect("the still life renders");
+            let image = rendered.finished(&settings).expect("the pair blends");
+            let out = testkit::scratch_dir("final").join(format!("still-life-focus-{name}.png"));
+            r#final::save_with(&image, 1.0, &r#final::Look::new(), &out).expect("the picture is written");
+            let (_, _, pixels) = decode_rgba(&out);
+            pictures.push((out, pixels));
+        }
+        let (first_path, first) = &pictures[0];
+        let (second_path, second) = &pictures[1];
+        assert_eq!(first.len(), second.len());
+        let changed = first.iter().zip(second.iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 8).count();
+        let share = changed as f64 / first.len() as f64;
+        assert!(
+            share > 0.01,
+            "moving the focus from the glass ball to the brass ball changes the picture: {:.1}% of code values moved ({} vs {})",
+            share * 100.0,
+            first_path.display(),
+            second_path.display()
+        );
+        println!("the still life focus pair is in {} and {}", first_path.display(), second_path.display());
     }
 
     #[test]
@@ -2382,6 +2480,137 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU adapter and Z3L_SCENE pointing at the heavy kitchen scene; prints Y65 batch timings"]
+    fn the_adaptive_batch_scheduler_measures_p50_p95_p99_and_throughput_for_4_8_16_32_ms() {
+        // Y65 acceptance probe: one heavy saved scene through its own camera at the scene's print
+        // resolution, six samples, no denoise; prints the batch timing percentiles and throughput
+        // for the 4 / 8 / 16 / 32 ms targets. Running with Z3L_SCENE names the same 13 MB kitchen
+        // the Y64 note measured.
+        let Ok(scene) = std::env::var("Z3L_SCENE") else {
+            println!("Z3L_SCENE names no saved scene");
+            return;
+        };
+        let (width, height) = (1568u32, 863u32);
+        let samples = std::env::var("Z3L_Y65_SAMPLES").ok().and_then(|value| value.parse().ok()).unwrap_or(6u32);
+        let targets: Vec<u64> = std::env::var("Z3L_Y65_TARGETS")
+            .ok()
+            .and_then(|value| value.split(',').map(|part| part.trim().parse().ok()).collect())
+            .unwrap_or_else(|| vec![4, 8, 16, 32, 64]);
+        let tile: Option<u32> = std::env::var("Z3L_Y65_TILE").ok().and_then(|value| value.trim().parse().ok());
+        let args = RenderArgs {
+            scene: PathBuf::from(scene),
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: CameraChoice::Scene,
+            no_denoise: true,
+            no_retire: false,
+            denoise_strength: 100.0,
+            denoise_levels: 0,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let mut lighting = prepared.evaluated.frame.lighting.clone();
+        lighting.environment = [0.3; 3];
+        let (device, queue) = device().expect("a GPU adapter");
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let request = Request::new(width, height, samples).expect("the kitchen request");
+        let mut baseline = None;
+        for target_ms in targets {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let mut watch = r#final::Watch::new(&progress, &snapshots);
+            watch.batch_target = std::time::Duration::from_millis(target_ms);
+            watch.batch_tile = tile;
+            watch.denoise_levels = 0;
+            let started = std::time::Instant::now();
+            let accumulation =
+                tracer.render(&device, &queue, camera, &lighting, request, watch).expect("the kitchen renders");
+            let elapsed = started.elapsed();
+            let report = tracer.last_batch_report();
+            let _ = accumulation.raw_image().expect("the raw sums average");
+            let pixels = u64::from(width) * u64::from(height) * u64::from(samples);
+            let throughput = pixels as f64 / elapsed.as_secs_f64() / 1_000_000.0;
+            if target_ms == 8 {
+                baseline = Some(elapsed);
+            }
+            let loss = baseline.map_or(0.0, |base| (elapsed.as_secs_f64() / base.as_secs_f64() - 1.0) * 100.0);
+            println!(
+                "Y65 batch target {target_ms} ms: batches {}, p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms, wall {:.2} s, throughput {throughput:.2} Msample-px/s, vs 8 ms {loss:+.1}%",
+                report.batches(),
+                report.p50_ms(),
+                report.p95_ms(),
+                report.p99_ms(),
+                report.max_ms(),
+                elapsed.as_secs_f64(),
+            );
+            assert!(report.batches() >= u64::from(samples), "every sample took at least one batch");
+            if target_ms == 8 && tile.is_none() {
+                assert!(report.p95_ms() <= 16.0, "balanced batch p95 is at most 16 ms: {:.2}", report.p95_ms());
+            }
+        }
+        // Cancel latency on the same heavy scene at the final-render target (Y70): the timed tile
+        // wait checks the flag in slices, so a 256 ms tile cannot delay the answer past 50 ms.
+        let progress = std::sync::Arc::new(Progress::new(samples));
+        let snapshots = std::sync::Arc::new(Snapshots::new());
+        let progress_worker = std::sync::Arc::clone(&progress);
+        let snapshots_worker = std::sync::Arc::clone(&snapshots);
+        let (device_worker, queue_worker) = (device.clone(), queue.clone());
+        let frame = &prepared.evaluated.frame;
+        let revision = prepared.revision;
+        let lighting_worker = lighting.clone();
+        let (error, latency, done) = std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let mut tracer = Tracer::new(&device_worker).expect("the tracer compiles");
+                tracer.prepare(&device_worker, frame, revision).expect("the frame uploads");
+                let mut watch = r#final::Watch::new(&progress_worker, &snapshots_worker);
+                watch.denoise_levels = 0;
+                watch.batch_target = r#final::FINAL_BATCH_TARGET;
+                tracer.render(&device_worker, &queue_worker, camera, &lighting_worker, request, watch)
+            });
+            let waited = std::time::Instant::now();
+            while progress.done() < 1 && !worker.is_finished() {
+                assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the heavy render started");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let cancel_at = std::time::Instant::now();
+            progress.cancel();
+            let outcome = worker.join().expect("the cancel worker ends");
+            let error = outcome.expect_err("a cancelled run stops");
+            (error, cancel_at.elapsed(), progress.done())
+        });
+        assert!(error.is_cancelled(), "{error}");
+        assert!(done >= 1 && done < samples, "the cancelled run stops between whole samples: {done}");
+        println!(
+            "Y70 cancel during final-target heavy render: {:.2} ms after {done} whole sample(s)",
+            latency.as_secs_f64() * 1000.0
+        );
+        assert!(latency <= std::time::Duration::from_millis(50), "the heavy cancel is within 50 ms: {latency:?}");
+    }
+
+    #[test]
     #[ignore = "needs a GPU adapter and the owner's kitchen-photo scene; writes target/denoise-training/kitchen-photo.bin"]
     fn write_kitchen_denoise_training_examples() {
         // Y20 training-data producer: renders the owner's kitchen-photo scene through its own camera at
@@ -2392,6 +2621,13 @@ mod tests {
             .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
         if !scene.is_file() {
             println!("no kitchen scene at {}; skipping the training-data dump", scene.display());
+            return;
+        }
+        if let Err(error) = SceneFile::read(&scene) {
+            println!(
+                "the kitchen scene at {} does not load in this build ({error}); skipping the training-data dump",
+                scene.display()
+            );
             return;
         }
         let (width, height) = (256u32, 192u32);
@@ -2434,7 +2670,7 @@ mod tests {
         let (device, queue) = device().expect("a GPU adapter");
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |samples: u32, keep: bool| {
+        let mut render = |samples: u32, keep: bool| {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");
@@ -2455,6 +2691,9 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2466,6 +2705,7 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -2814,6 +3054,7 @@ mod tests {
         );
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_learned_denoiser_beats_the_wavelet_filter_on_the_kitchen_photo_scene() {
         // Y20's second fixture: the owner's kitchen-photo scene rendered through the scene's own camera
@@ -2879,7 +3120,7 @@ mod tests {
         lighting.environment = [0.3; 3];
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |samples: u32, keep: bool, neural: bool| {
+        let render = |tracer: &mut r#final::Tracer, samples: u32, keep: bool, neural: bool| {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");
@@ -2900,6 +3141,9 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2911,11 +3155,13 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders")
         };
-        let reference = render(512, false, false).raw_image().expect("the reference averages").linear().to_vec();
+        let reference =
+            render(&mut tracer, 512, false, false).raw_image().expect("the reference averages").linear().to_vec();
         let psnr_ssim = |picture: &[[f32; 3]], reference: &[[f32; 3]]| -> (f64, f64) {
             let mut squared = 0.0f64;
             for (pixel, reference) in picture.iter().zip(reference) {
@@ -2961,9 +3207,9 @@ mod tests {
             (psnr, total / blocks.max(1.0))
         };
         for samples in [32u32, 64] {
-            let rough = render(samples, false, false);
+            let rough = render(&mut tracer, samples, false, false);
             let wavelet = rough.denoised().to_vec();
-            let learned_run = render(samples, false, true);
+            let learned_run = render(&mut tracer, samples, false, true);
             let refined = learned_run.denoised().to_vec();
             let prior = learned_run.wavelet().expect("the learned run keeps its prior").to_vec();
             for (prior_pixel, wavelet_pixel) in prior.iter().zip(&wavelet) {
@@ -3013,6 +3259,9 @@ mod tests {
                         budget: Some(std::time::Duration::from_secs(3600)),
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3024,6 +3273,7 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the split run renders");
@@ -3210,7 +3460,7 @@ mod tests {
         }
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |lighting: &scene::Lighting, samples: u32, bounces: u32| -> Vec<[f32; 3]> {
+        let mut render = |lighting: &scene::Lighting, samples: u32, bounces: u32| -> Vec<[f32; 3]> {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");
@@ -3231,6 +3481,9 @@ mod tests {
                         budget: None,
                         bounces,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3242,6 +3495,7 @@ mod tests {
                         denoise_levels: 0,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders");

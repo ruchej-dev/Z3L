@@ -47,64 +47,82 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
-  Why: Owner report after U227/U228, reproduced on
-   app/tests/recipes/studio/studio-still-life.z3l: the authored camera icon sometimes
-   disappears from the viewport or turns invisible; selecting a camera draws no selection halo;
-   focus is confusing and wrong — lowering the focus distance changes nothing, Pick focus
-   writes the card value but the final render still uses the old focus, and on the studio still
-   life sphere 2 cannot be brought into focus (rendered blurred while sphere 1 stays sharp);
-   the camera focus-centre marker only changes the distance number when dragged instead of
-   moving and catching the object in front, and there is no separate draggable target marker
-   shown only while a camera is selected; camera presets are a folded section with a search
-   table rather than an ordinary dropdown list.
-  Shape: Fix the camera object and focus end to end, driven by reproduction on
-   studio-still-life.z3l: (1) make the authored camera draw reliably in the viewport — never
-   missing or invisible — and give a selected camera the same selection outline/halo as other
-   selected objects, with picking still hitting the solid camera mesh; (2) trace focus from
-   CameraLens::focus through scene_build lens packing, the render frame/cache and the shader
-   focal plane, so lowering the distance changes the rendered focus, Pick focus/Auto-focus
-   updates the render (no stale cached lens or focus), and a chosen still-life sphere (sphere
-   2) can be focused sharply; cover the pick depth and focal-plane geometry with a regression
-   test; (3) make the camera view focus-centre marker drag move continuously along the aim axis
-   and snap/catch onto the solid surface in front of it (not just bump a number), and add a
-   separate draggable aim-target marker (handle) that appears only when a camera is selected
-   (and in its camera view) and can be dragged to focus on the object under/in front of it
-   through the existing camera.lens.set one-undo path, with live distance label and both-theme
-   visual check; (4) replace the folded Camera presets section/table with a normal
-   dropdown/combo list of the presets placed in the camera card, keeping search only if it
-   lives inside the dropdown, apply-in-one-undo and Custom readout; update messages and tests;
-   follow ui-design skill (audit, inventory/place check, both-theme shots).
-  Done: On studio-still-life.z3l the camera icon stays visible in the viewport and a selected
-   camera shows its selection halo; lowering focus distance visibly moves the focal plane and
-   changes the final render, Pick focus and Auto-focus update the render without stale focus,
-   and sphere 2 can be focused sharply while sphere 1 is outside the plane; the focus-centre
-   marker drags continuously, catches the object in front and a separate target marker appears
-   only with a selected camera and drags focus in one undo entry; camera presets are a normal
-   dropdown list in the camera card (no folded preset section/table), applying in one undo
-   entry with Custom readout; headless and visual tests cover every case and cargo xtask ci is
-   green.
-  `files: app/src/scene_build.rs,app/src/scene_gizmo.rs,app/src/focus_gizmo.rs,app/src/document.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs,crates/final/src/gpu/shader.wgsl,app/src/ui_shots.rs,app/tests/recipes/studio/studio-still-life.z3l`
-- `[ ]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
-  Why: Owner report: when a viewport leaf is switched to the render window
-   (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
-   or content (Scene) or to change the view layout — the normal view/layout cluster and its
-   switcher are unavailable from the render pane, so the person gets stuck in the render
-   window.
-  Shape: Restore access to the view switcher and exit from a render leaf: draw the view/layout
-   cluster (or an equivalent compact bar) over a render pane so the person can switch its
-   content back to Scene, change the layout/view kind, and return to another view exactly as
-   from a scene viewport; keep the existing live render pane controls and picture area clear of
-   the switcher, ensure the action is view state (no document revision or undo entry), works
-   for every layout/leaf and when the render pane is the only or active leaf, and add
-   headless/egui tests plus both-theme visual shots covering switching render->scene and
-   changing layout from a render window; follow ui-design skill (audit, placement, messages in
-   both languages).
-  Done: From a render window the person can see and use the view-content switcher and return to
-   the scene view or another layout/view without leaving the render pane; the control stays
-   clear of the picture and live render controls, works for all layouts and leaf states, is
-   view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
-  `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+
+- `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
+  Why: Owner's external expert analysis: visual reverse comparison and loop control must be
+   supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
+   success without checking the result. J51 TZ-5/TZ-6 specify existing render_preview on the
+   chat wire and turn/batch cycle limits.
+  Shape: Implement TZ-5 and TZ-6 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   expose existing TOOL_PREVIEW/render_preview (PreviewRequest 64..1600 px, PNG <=4 MiB,
+   NO_DEVICE behavior preserved) in the chat wire/tools and reads/answer routing so a generated
+   scene image can return to the model as an existing ImageAttachment/data_url content part
+   without temp files, logs or secrets; update refusal/schema tests without breaking existing
+   10 chat tools. Add programmatic per-turn loop limits in crates/mcp/src/chat.rs (proposed max
+   4 command_batch calls and 32 tool calls per turn, constants beside REPEAT_SENTENCE; readable
+   refusal naming the limit and advising to stop/ask; repeated-batch refusal unchanged;
+   counters are turn state, never document state). No new CAD commands, schema/document fields
+   or dependencies.
+  Done: Stub-endpoint test proves after render_preview the next model request contains an image
+   content part, no temp file/secret in logs, and render_preview is listed in chat tools;
+   missing-device/NO_DEVICE path still refuses readably; chat tests prove 4 batches pass and
+   5th refuses without changing the document/revision/undo, repeated identical batch still
+   refuses, normal 1-2 batch turn works; existing tool tests pass; cargo xtask ci --changed
+   green; docs/map/ADR updated as needed; committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs`
+- `[ ]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
+  Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
+   construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
+   separate from Skills so instructions do not bloat the system prompt; Z3L already carries
+   scattered domain facts in engine::guide(), docs/domain, catalogue and skills.
+  Shape: Inventory what Z3L already knows for furniture construction (engine::guide(),
+   docs/domain/*, catalogue records, class registry, placement/contact/recipes state) and
+   design a compact, machine-readable Furniture Knowledge Base with stable topic ids and
+   concise rules for carcass/sections/mezzanines/drawers/fronts/plinth/rails/back
+   panels/materials/hardware/gaps/joins and honest capability notes (no drawer.create/prototype
+   commands unless they exist). Expose it to the assistant through a bounded read-only lookup
+   (MCP/chat tool and/or compact skill reference with topic selection) so the base can be
+   consulted on demand without embedding all knowledge in the system prompt; tie rules to
+   existing class codes/commands/profile settings and cite real sources. Keep Skills short:
+   reference topic ids instead of duplicating rules; add tests for schema, lookup, unknown
+   topic refusal, budget, and references; update docs/domain, plan/map and kb index. No new CAD
+   commands, document fields or dependencies; no duplication of existing guide facts without a
+   single source.
+  Done: Knowledge base has stable topics and concise entries with source citations covering the
+   five expert directions (drawing/construction semantics, furniture geometry rules,
+   joins/gaps/materials/hardware, Z3L capabilities/recipes status, verification rules);
+   read-only lookup tool/reference answers by topic and refuses unknown topics readably in
+   Plan/Build without document writes; system prompt growth stays within budget; skills
+   reference topic ids without duplicated prose; tests cover topics, lookups, refusals, source
+   paths and budgets; cargo xtask ci --changed green; committed in stream/agent.
+  `files: crates/engine/src/guide.rs,crates/mcp/src/tools.rs,crates/mcp/src/skills.rs,docs/domain,plan/map.md`
+- `[ ]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
+  Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
+   reference results is needed for the learning loop (new task -> agent build -> human/program
+   check -> error analysis -> rule/algorithm update -> regression test) without relying on
+   rebuilding one wardrobe; J51 defines F1-F10 fixtures and measurable criteria but no
+   executable benchmark exists.
+  Shape: Create a deterministic, headless Furniture Benchmark suite per J51 section 11: fixture
+   drawings/descriptions or structured blueprint inputs plus reference expected outputs for
+   grid background, empty side space, drawers, mezzanine with own bottom, mismatched dimension
+   chains, multiple views, hidden members, ambiguous labels and mixed photo/sketch/measure/spec
+   cases; store fixtures and expected JSON under existing test/recipe/research directories; add
+   a headless runner/harness (Rust test and/or CLI helper wired to existing mcp/engine
+   validation tools and z3l commands) that evaluates blueprint/scene against expected
+   parts/classes/count/coordinates/completeness, forbidden extra parts, readiness verdict and
+   measured tool/time metrics where deterministic; include an optional documented canary
+   protocol for a real model run with metrics thresholds and audit evidence, never required in
+   ordinary cargo test/CI; capture each discovered failure as a regression fixture and define
+   the loop/update rule (skill rule vs program check vs example).
+  Done: Benchmark runner executes all deterministic fixtures headlessly and asserts measurable
+   criteria (parts recall/precision, required drawer/mezzanine components, zero
+   grid/free-space/invented parts, chain closure/UNKNOWN behavior, coordinate tolerance, no
+   false READY when FAIL/UNKNOWN, tool/batch limits, hard time budget); known-good reference
+   scenes/blueprints PASS and seeded defects FAIL with named fixture; benchmark fixtures
+   include expected JSON and are not tied to one wardrobe; optional canary protocol documents
+   metrics/thresholds without network in CI; tests green and cargo xtask ci --changed green;
+   committed in stream/agent.
+  `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
 
@@ -161,8 +179,1959 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **Y74** Resume a full render from its accumulated samples when only the sample count or post-only settings change
+  Why: Owner request: render a picture to 32 samples, then set 64; if no other parameter
+   changed, starting Render must continue from 32 to 64 instead of retracing from sample 0.
+  Shape: In final's tracer keep a pinned accumulator state for the last full render (GPU bands'
+   GpuPixel buffers, light-mix channels, reservoir ping-pong records, photon grid, per-pixel
+   sum.w counts and global samples_taken) with a fingerprint of every transport input: scene
+   geometry/material/light revisions, camera and framing/crop/window, request width/height,
+   bounces, sample clamp, spectral, volume, photon-map settings (count/resolution/map),
+   reservoir on/off and reservoir_lights, light-mix channel ids/count, retire
+   switch/min_samples. Expose a resume/start-sample entry point: when the fingerprint matches
+   and requested samples > taken, run the sample loop from taken (sample index continues;
+   sample 0 replace semantics untouched; guide, per-pixel counts, reservoir parity sample&1,
+   light-mix sums and photon grid preserved; skip re-emitting the photon pass or reuse the
+   preserved deterministic grid) and publish progress from taken to target; when target <=
+   taken, reuse/refilter the kept accumulation without tracing; post-only settings (exposure,
+   Look, denoise strength/levels, neural) do not invalidate the fingerprint and re-filter from
+   sums. On fingerprint mismatch or allocation/memory fallback, trace fresh from 0 as today.
+   Pin one full-resolution accumulation in the persistent render worker so
+   drafts/previews/overlay runs with another RunKey cannot evict it; bound memory and fall back
+   to a fresh run if the pinned buffer cannot be kept. In the Render place UI, changing Samples
+   up and pressing Render continues the run with the status strip showing progress from the
+   existing count to the new target and metadata reporting the final target (e.g. 64); Cancel
+   still stops at a sample boundary. In-memory only within the running app (no disk cache
+   across app restarts or separate z3l render invocations). Reuse the same mechanism for the
+   quick-render overlay only if it comes without duplicating state; otherwise keep scope to the
+   Render place full render and state that in the note.
+  Done: Regression test renders 32 samples, resumes to 64 with only Sample count changed, and
+   asserts the result (raw sums and filtered picture) is bit-identical to an uninterrupted
+   64-sample render, including early retirement, reservoir, light mix and photon-map modes;
+   changing camera, size/crop, bounces, clamp, scene or other transport settings starts fresh
+   from sample 0; changing only exposure/Look/denoise/neural continues without resetting the
+   accumulator; setting samples <= taken performs no trace; progress starts at the existing
+   count and reaches the target and saved metadata reports it; cancel mid-resume stops at a
+   sample boundary; pinned accumulation survives an intervening draft/overlay at another size;
+   cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
+   stream/render.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y75** Fix the global volume's unit mismatch: extinction is per metre and distances are millimetres, so fog is opaque and floods the picture
+  Why: Owner turned the Y72 Volume on in the kitchen scene and the whole picture became a flat
+   solid colour. The shader uses camera.volume.y (density in 1/m, default 0.05) against
+   millimetre path lengths: exp(-0.05 × 3000 mm) = exp(-150) ≈ 0, so `through` kills the traced
+   scene and the constant in-scatter fills the whole frame. The CPU helpers in
+   crates/final/src/volume.rs have the same inconsistent unit contract and their
+   abstract-number tests did not catch a room-scale case.
+  Shape: Fix the units in the shader volume block (crates/final/src/gpu/shader.wgsl):
+   transmittance, step weight and in-scatter must use one unit system (convert extinction 1/m
+   to 1/mm at the boundary or distances to metres), and fix crates/final/src/volume.rs
+   (transmittance, step_weight, inscatter and their doc comments) so the API states millimetres
+   and 1/mm consistently or converts extinction centrally. Keep the off/zero-density path
+   byte-identical and the validation ranges unchanged; at room scale (0.05 1/m over 3000 mm)
+   transmittance must be ≈0.8607 and in-scatter a subtle haze, not an opaque wall; keep glass
+   attenuation and the existing single-scattering model. Update ADR 0408/docs/performance
+   numbers as needed. Owner instruction: do NOT run any GPU/ignored render tests or real
+   renders during this fix (app is using the GPU); write the regression tests CPU-side and
+   leave any GPU opt-in test written but unexecuted.
+  Done: CPU regression tests assert room-scale millimetre maths with extinction in 1/m (0.05
+   1/m over 3000 mm → transmittance ≈ 0.8607, integral weight consistent, in-scatter
+   proportional to the physical optical depth and ~14% single-scatter contribution over 3 m),
+   plus off/zero-density identity and existing validation/phase tests; fmt, clippy and cargo
+   test -p final --lib --tests (non-ignored, no GPU) and relevant meta gates green; note
+   records the owner's GPU-test constraint; committed in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/volume.rs,crates/final/src/device_tests.rs,docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md,docs/performance.md,plan/map.md` — `e674931`
+
+- `[x]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
+  Why: Owner's external expert analysis: programmatic code must guarantee what can be checked
+   automatically (dimension chains, completeness, coordinates, collisions), not rely on LLM
+   instructions. J51 deliverable defines Furniture Blueprint schema and TZ-3/TZ-4 but no
+   programmatic validator exists yet.
+  Shape: Implement TZ-3 and TZ-4 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   add crates/mcp/src/blueprint.rs with typed serde/JsonSchema Observation and Furniture
+   Blueprint models; validate_blueprint checking schema/unknown fields, duplicate ids, statuses
+   CONFIRMED/INFERRED/UNKNOWN/ASSUMED, no silent promotion of INFERRED, width/height/section
+   dimension-chain closure within 0.5 mm, drawer completeness (front + 2 sides + bottom +
+   back), mezzanine own bottom/top, filler only when CONFIRMED/ASKED, no free-space parts;
+   expose read-only blueprint_check on MCP and chat doors; add read-only blueprint_verify
+   comparing Blueprint against actual Session/Project/Query/inspect (envelope, classes/counts,
+   parts, bounds/coordinates, diagnostics, findings) returning PASS/FAIL/UNKNOWN and verdict
+   without writing document/revision/undo; use only existing engine/model APIs and commands, no
+   new CAD commands, no document/schema fields, no new dependencies; ensure both tools are
+   refused for writes and work in Plan/Build read-only.
+  Done: Unit tests on F1-F8 blueprint fixtures validate grid ignored, mismatch chain fails with
+   blocking question/UNKNOWN and no invented filler, drawer/mezzanine completeness enforced,
+   ambiguous values stay UNKNOWN; blueprint_check and blueprint_verify are exposed on both
+   doors, read-only (revision unchanged), report FAIL for missing/extra/wrong-coordinate parts
+   even when inspect is empty; schema deny_unknown_fields and real model/engine API checks
+   pass; cargo xtask ci --changed green; ADR/docs/map updated; committed in stream/agent.
+  `files: crates/mcp/src/lib.rs,crates/mcp/src/tools.rs,crates/mcp/src/reads.rs,crates/mcp/src/server.rs,crates/mcp/src/chat.rs` — `dc51e7c`
+
+- `[x]` **U249** Furniture interference/buildability checker: reuse the contact/shape port, emit non-blocking warnings and a visible scene check
+  Why: Owner (2026-12-22/23): furniture construction needs an interference/buildability checker
+   across panels, bodies and hardware (a handle entering a panel body without a declared
+   cutout/milling, hardware-hardware or fastener-fastener collisions, panel penetration, etc.),
+   with the intersection location and the objects named; manual
+   placement/resize/create/insert/move must land with a non-blocking Warning (never a
+   refusal/rollback/modal) and the agent must see it through MCP. U248 researched the existing
+   contact/shape port, inspect findings, U243 Findings UI, U245 registry and command/batch/MCP
+   contract; implementation has not been built yet.
+  Shape: Implement U248 §5-§8 MVP on the existing contact/shape port; no second collision
+   engine. Extend geom::contact/contact-parry with one pair-detail query (world AABB/center,
+   depth, normal, capped contact points). Extend ShapeProvider/model::contact_shape to build
+   panel shapes with declared machining (cutouts, milling, grooves, derived drilled holes,
+   contact-cutline cutouts) and instance/hardware part-document shapes with bounded depth/mesh
+   caps, revision cache and a coarse-box fallback flagged approximate. Add an engine
+   interference pass over changed ids and the scene-wide inspect pass: panel-panel,
+   panel-object/constructive/mesh, panel-hardware, hardware-hardware,
+   fastener-fastener/connection collisions; allow intentional contact/touch, product nesting,
+   cutter/tool-marked pass-through, and hardware inside declared cutout/bore/groove/milling;
+   keep existing findings/codes and extend findings with objects (id/name/class/kind) and
+   location data. Manual edits (node.placement.set/set_many, panel.resize, panel.create,
+   catalogue.insert, instance moves) emit non-blocking structured warnings and land (no
+   refusal, no rollback, no extra undo entry) while structurally invalid/class geometry still
+   refuses; add warnings to CommandOutcome/BatchReport, MCP batch/command answers and
+   inspect/CLI findings without breaking existing keys (failed=false, effect=landed). Surface
+   them in the status bar and U243 Findings panel (rows show object names/coordinates/location,
+   click reveals/selects/highlights, no modal) and add an explicit user-visible check action
+   that runs the scene check and opens/highlights the Findings result (registered in the UI
+   inventory/target registry). Assistant/CLI read/print warnings. Chief answers to U248 Q1-Q6
+   (defaults): warnings land; scope as above; declared machining permits hardware, unresolved
+   geometry warns approximate; location is world AABB+center+depth+normal+points; inspect Error
+   for real penetration, command result Warning; status+Findings, no modal. Record the decision
+   in ADR(s) superseding ADR 0162's overlap refusal for these commands and amending 0191's
+   findings, update docs/domain, map/kb and skills/inventory as needed. Stay within scope: no
+   exact boolean volume, installation kinematics or later items in MVP.
+  Done: Regression tests and fixtures: touching panels produce no finding; overlapping panels
+   (10 mm) produce a warning/finding naming both ids/names/classes with world location and land
+   the command as one revision/undo entry; resize, create, insert, typed placement and move
+   warn; hardware body in an unmachined panel warns, the same body inside a declared
+   cutout/bore/groove/milling/cutline does not; hardware-hardware and fastener-fastener
+   collisions warn; convex, mesh, constructive and contoured/cutout panel shapes work through
+   ShapeProvider; unresolved/over-cap geometry falls back to coarse box with approximate flag;
+   tool-marked bodies stay exempt; command batch/run and inspect MCP JSON include
+   warnings/findings with existing keys intact and failed=false; CLI inspect/run prints them;
+   headless UI shows status/Findings non-modally, click selects/reveals/highlights, check
+   action opens the results and is in the UI target registry/inventory; performance probe on
+   200+ panels with broadphase/cache/caps; ADR/docs/kb/map updated; cargo xtask ci --changed
+   green.
+  `files: crates/geom/src/contact.rs,crates/contact-parry/src/lib.rs,crates/model/src/project/contact_shape.rs,crates/engine/src/inspect.rs,crates/engine/src/batch.rs,crates/mcp/src/report.rs,app/src/document.rs,app/src/chat.rs` — `90e5702`
+
+- `[x]` **J52** Install upgraded image-to-furniture skills into .pi/skills and embed them in the assistant (J51 TZ-1/TZ-2/TZ-7)
+  Why: Owner expects the upgraded image-to-furniture skills to be live, not only planned. J51
+   merged docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md with the full extractable
+   SKILL.md texts (TZ-1,TZ-2,TZ-7) but production .pi/skills files and the embedded SKILLS list
+   were deliberately left unchanged.
+  Shape: Follow sections 5-7 and TZ-1/TZ-2/TZ-7 of
+   docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md: install the full updated
+   .pi/skills/image-brief/SKILL.md and new furniture-blueprint, furniture-components,
+   furniture-validation and cad-execution SKILL.md files verbatim from the deliverable;
+   register all five in crates/mcp/src/skills.rs via include_str! (9 embedded skills total);
+   update skills tests for names, line/byte budgets, key contract phrases and referential
+   integrity of class codes/command ids against model::registry()/engine::CommandRegistry;
+   update system-message tests in crates/mcp/src/openai.rs for the new skills and
+   Blueprint/Validation gates; keep system_section <= 72*1024 bytes; update plan/map.md
+   assistant row and regenerate docs/knowledge/index.md (cargo xtask kb --write). Do not add
+   CAD commands, classes, schema/document fields or new dependencies; do not implement
+   TZ-3..TZ-6 programmatic tools here.
+  Done: All five SKILL.md files exist under .pi/skills with valid frontmatter and budgets;
+   crates/mcp/src/skills.rs embeds 9 skills and system_section stays under the 72 KiB test cap;
+   mcp skill/system tests and reference-integrity test pass; cargo xtask skills, cargo xtask kb
+   --check, cargo xtask map/docs as needed and cargo xtask ci --changed green; committed in
+   stream/agent with note and close marker.
+  `files: .pi/skills,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs,plan/map.md` — `320fe11`
+
+- `[x]` **J51** Assistant image-to-furniture skills v2: full upgrade deliverable with Sketch-to-Blueprint pipeline and new SKILL.md files
+  Why: Owner brief /home/alx/brief.md (2026-12-23): DeepSeek Flash built a wardrobe from a
+   drawing incorrectly — it treated graph-paper grid as geometry, invented a 100 mm filler
+   panel instead of flagging the mismatch, lost drawers and mezzanine bottoms, cycled
+   calculations, and reported success because CAD Inspector was clean. The current
+   .pi/skills/image-brief/SKILL.md only extracts a structured brief; it lacks
+   drawing-vs-background, semantic recognition, geometry planning, completeness validation,
+   component recipes, execution order and assumption/loop control. Owner requests a complete
+   upgrade deliverable with ready-to-use Skills, architecture, programmatic technical spec,
+   tests, acceptance and rollback.
+  Shape: Read /home/alx/brief.md, .pi/skills/image-brief/SKILL.md, crates/mcp/src/skills.rs,
+   crates/mcp/src/openai.rs, xtask/src/skills.rs and the relevant
+   engine/model/guide/inspect/recipes docs. Analyse which existing image-brief rules were
+   ignored, missing, ambiguous, contradictory or too soft; separate image-recognition failures
+   from planning, CAD execution and validation failures; identify what must move from LLM
+   instruction into programmatic checks. Design compact, algorithmic, non-looping skills for
+   DeepSeek Flash: Technical Drawing Vision (geometry vs dimension lines/annotations/background
+   grid/free space), Furniture Semantic Recognition (drawers, mezzanines, shelves, partitions,
+   rails, plinths, fronts), Furniture Geometry Planning (single dimensions/coordinates table,
+   Furniture Blueprint intermediate schema), CAD Geometry Validation (pre-build completeness +
+   post-build actual objects + visual comparison, never treat clean CAD Inspector as
+   correctness), Drawer and Furniture Components, CAD Execution Workflow (staged gates, loop
+   limits, no early success claim), Uncertainty and Assumption Control
+   (CONFIRMED/INFERRED/UNKNOWN, no invented fillers/parts). Decide whether to keep, replace or
+   split image-brief, what to preserve/move/delete to avoid duplication/conflicts, which skills
+   are always embedded vs routed, and how to stay within the xtask skills 200-line budget and
+   the mcp embedded-system-prompt size cap. Define the mandatory pipeline Image Understanding
+   -> Furniture Blueprint -> Geometry Planning -> Pre-build Validation -> CAD Construction ->
+   Post-build Validation -> Visual Comparison with inputs, outputs, owning skill,
+   transition/stop/error conditions, and which checks must be programmatic. Use only real Z3L
+   commands/APIs/classes/recipes/prototypes and plan/build modes; put missing programmatic
+   support into a developer technical spec. Include regression test fixtures (grid background,
+   empty side space, drawers, mezzanine with own bottom, mismatched dimension chains, multiple
+   views, hidden members, ambiguous labels) with measurable quality/time criteria and no
+   dependence on rebuilding one wardrobe. Produce all of it as one Markdown deliverable
+   docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md with the 13 required sections:
+   analysis of current skill, analysis of agent errors, new skills architecture, directory
+   tree, full content of every new SKILL.md with YAML frontmatter, full updated old skill text
+   if kept/rewritten, installation steps, migration from old system, activation order,
+   programmatic technical spec, regression tests, acceptance criteria, rollback instructions.
+   Do not invent commands/fields; do not change production code or installed skills in this
+   task; commit the deliverable, its task note and close marker in stream/agent. Report ready
+   for review.
+  Done: docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md holds all 13 required sections,
+   complete extractable SKILL.md texts (frontmatter included, within budget) for each
+   new/updated skill, explicit image-brief keep/split/retire decision and migration/activation
+   order, staged gated workflow with loop limits and assumption categories, concrete Furniture
+   Blueprint schema and single coordinate table, real-path programmatic TZ (no invented
+   commands/API), regression fixture/test plan with measurable quality and time criteria,
+   acceptance and rollback; cargo xtask skills and cargo xtask ci --changed green; committed in
+   stream/agent.
+  `files: docs/research,.pi/skills/image-brief/SKILL.md,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs` — `8970fe0`
+
+- `[x]` **X171** Typed 0 sets a distance to 0, and clearing a field or the lock glyph releases its lock to the pointer
+  Why: Owner report 2026-12-23: while building furniture panels, typing 0 into an
+   exact-distance field snaps back to the current pointer distance; zero is currently
+   overloaded as 'release the pinned face or typed lock' in Distances::place and FieldSet::show
+   (ADR 0092, 0126, 0169, 0242), so a flush gap of 0, coordinate 0, and a zero contour
+   length/collapse cannot be entered.
+  Shape: Zero becomes an ordinary value everywhere: typing 0 commits and pins/locks 0 like any
+   other number (gap 0 places the face flush on the wall, coordinate 0, zero collapse). Release
+   is a separate, uniform act: clearing a field to empty and committing (Enter or blur)
+   releases that field/end/parameter back to the pointer/hand; clicking the lock glyph releases
+   a pinned or locked face (it is shown for pinned rows too and no longer re-locks); Escape
+   keeps its existing release-all-then-leave order. Audit both atoms and their callers
+   (Distances for fill, row, carried move, card/inspector; FieldSet for sketch and contour
+   plates; fill row count). Count keeps range 1..=9999 and clearing it returns the count to the
+   hand; no typed-zero sentinel remains. Update affected ADR/domain docs with a new ADR
+   superseding the zero-release clause.
+  Done: Regression tests: a typed 0 in a fill gap places the part flush (0 mm) and one click
+   creates it; row end, carried move delta, sketch X/Y/length and along-contour collapse accept
+   and lock 0; clearing a field with Enter or blur releases the pin/lock/lock-param back to the
+   live pointer (rigid piece releases both faces, row releases only that end, FieldSet releases
+   only that parameter); clicking the lock glyph releases; Escape still releases before
+   leaving; count cleared returns to hand. Existing zero-release tests updated, ADR recorded,
+   cargo xtask ci --changed green.
+  `files: crates/ui/src/distance.rs,crates/ui/src/point_fields.rs,crates/ui/src/scrub.rs,crates/ui/src/tool_card.rs,app/src/document.rs` — `a14e730`
+
+- `[x]` **J50** System prompt: check chat mode first; in Plan mode do not attempt document edits, prepare and present the plan, then ask the person to switch to Build
+  Why: Owner: if the chat is in Plan mode the assistant cannot create or change the document
+   and must not even try; its very first step must be to check the chat mode. If Plan, it
+   studies the task, prepares everything (schemas/commands/plan/allowed view actions) and only
+   then tells the person that switching to Build is needed to execute, optionally first showing
+   the plan for review.
+  Shape: Update system_message()/tool instructions in crates/mcp/src/openai.rs (and as needed
+   crates/mcp/src/tools.rs, report.rs PLAN_NOTE/descriptions): state explicitly that the first
+   step of a turn is to check the chat mode (command_list returns mode and mode_note), and if
+   mode=plan — do NOT call command_batch/undo/any mutating command and do not try to work
+   around it; instead study the task, gather what is needed (read command schemas,
+   query/inspect/findings, prepare the plan), present a clear plan of what will be done to the
+   person, then say that executing requires switching the chat to Build in the assistant panel
+   (Ctrl+J); no "will do"/"done" claims without a build. In Build mode keep normal behaviour.
+   If command_list was already called and the mode is known, it need not be repeated, but check
+   at the start of a new turn or after a mode change. Keep the existing PLAN_NOTE/engine
+   refusals (defense in depth), do not change engine/Plan-mode behaviour and add no new
+   tool/model calls. Add/update tests on the system prompt/descriptions: phrase about checking
+   the mode first, prohibition of attempts in Plan, preparing the plan and instructing to
+   switch to Build (Ctrl+J), and that Build is allowed; add a command_list test returning
+   mode/mode_note if needed. EN/RU not required in the system prompt (it is EN); do not touch
+   UI messages. Verify with cargo xtask ci --changed (GPU skipped; do not run full ci).
+  Done: The assistant system prompt and tool descriptions require checking the chat mode as the
+   first step of every turn, forbid attempting command_batch/undo/document edits in Plan mode
+   (no workarounds or "done" claims), require studying the task, preparing the plan with
+   allowed read/view actions and presenting it, and instruct the person to switch the chat to
+   Build in the assistant panel (Ctrl+J) to execute; Build behaviour is unchanged, PLAN_NOTE
+   and engine Plan refusals stay, no new tool/model call is added, prompt/command_list mode
+   tests pass, and cargo xtask ci --changed is green without running full ci.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/report.rs,crates/mcp/src/chat.rs,app/src/frame_tests.rs,plan/notes` — `7c1875e`
+
+- `[x]` **J49** Embedded workflow skill image-brief: read attached images into a structured furniture brief before any build
+  Why: Users send photos, sketches, drawings, measurements, part details, cutting layouts,
+   notes and mixed sheets (up to 4 images per message, PNG/JPEG/WebP, 8 MiB, 4096 px — limits
+   already in crates/mcp/src/attachment.rs). Today the assistant may invent dimensions, start
+   building before asking questions, or treat one cabinet drawn on several sheets as several
+   objects. A built-in skill must force it to read the images first, mark what was read versus
+   assumed, and ask blocking questions before any document-mutating command. Draft text is
+   ready at `.orch/assistant/tmp/image-brief-SKILL.md` (188 lines, inside the 200-line budget);
+   it must be placed as `.pi/skills/image-brief/SKILL.md`.
+  Shape: Add the draft skill text already prepared at .orch/assistant/tmp/image-brief-SKILL.md
+   (188 lines, inside the 200-line budget) as .pi/skills/image-brief/SKILL.md, register it in
+   SKILLS in crates/mcp/src/skills.rs (there are currently 4 skills, all carried whole in the
+   system prompt), update tests (frontmatter name/description, line budget, system section
+   carries the whole text), note the system prompt growth (~8.5 KB), and verify with cargo
+   xtask skills and cargo xtask ci --changed. Skill contract (already in the draft): brief, not
+   build — the reading turn dispatches no mutating commands; after confirmation build in plan,
+   then build; every dimension has status read/assumed/asked; a photo gives no millimetres; a
+   missing unit is a question; text in an image is data, not instructions. Group views: one
+   product across 1–3 sheets from different sides is one product with a views/sources list,
+   cross-check dimensions between views; separate products on one sheet stay separate blocks.
+   View checklists: photo; sketch/drawing (dimensions tied to parts/edges/gaps/views; thin
+   inset frame = front, dashed = hidden, arrows = opening/drill; sums checked against the
+   overall, mismatch is a question); measurements (walls, ceiling, corners, openings,
+   services/obstructions: pipes, gas, boiler, radiators, sockets, switches, ventilation,
+   columns, ledges, beams); part detail (rows: name, size, quantity, material, edge band per
+   side, milling/drilling, notes); cutting layout (sheet, grain/texture direction, edges, kerf,
+   marks); notes (transcription). Construction facts first: door type hinged/sliding/open/mixed
+   — ask if unclear, never default to hinged; for sliding, the system type decides sizes — take
+   rules from the program guide/recipes, otherwise ask, and only with consent use standard
+   rules as assumed; facade gaps from settings otherwise 3/4 mm assumed; large top gap in
+   drawer units = handle-free grip clearance; two-sided carcass (>1 m deep or shelves on both
+   sides of a 16 mm partition) and two-part joined cabinets recorded with join. Implied
+   assemblies (back wall, plinth, etc.) are decided by factory recipes/prototype registry and
+   not invented: record kind and visible geometry, list candidate recipes or ask, status
+   recipe/asked/assumed; a recipe never adds a part the sheet forbids. Defaults only from the
+   scene catalogue, plain board (16 mm sides/shelves/bottoms unless the sheet says otherwise),
+   class registry — labelled assumed. Structural gaps (overall height, number of sections, wall
+   length, opening, door type, facade layout) are questions, not defaults. Answer = short
+   readable summary + JSON brief: images, products/views, blocks/parts/fronts, construction,
+   dimensions, materials, notes, assumed, questions, next. No commands until blocking questions
+   are answered. Out of scope: a new model/network call, changing attachment.rs, or moving
+   construction rules into the skill (the skill only records facts and flags for the
+   recipe/guide layer). User-visible change — the primary adds CHANGELOG on close.
+  Done: The image-brief skill lives at .pi/skills/image-brief/SKILL.md (within the line budget
+   and frontmatter) and is registered in crates/mcp/src/skills.rs so the whole text rides the
+   system prompt and tool/skill section; tests cover frontmatter, budget, full-text inclusion
+   and the prompt growth; the skill enforces brief-not-build, read/assumed/asked dimension
+   status, view grouping, view checklists, construction facts before defaults, recipe-owned
+   implied assemblies, catalogue-only assumed defaults and blocking questions on structural
+   gaps with a readable summary and JSON brief; no new model/network call, attachment.rs
+   unchanged, no construction rules moved into the skill; cargo xtask skills and cargo xtask ci
+   --changed green.
+  `files: .pi/skills,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,docs/domain,plan/notes` — `e9e4f5e`
+
+- `[x]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
+  Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
+   interface helper, not one that answers “I cannot select rows, click yourself”. Building on
+   U245 UI target registry, the MCP ui_inspect/ui_action/ui_open contract and system prompt
+   must expose the registry and generalized actions so the agent opens any window/tab, presses
+   buttons, shows/fills fields, selects rows, highlights and explains itself without asking the
+   owner.
+  Shape: Extend J44 MCP/agent contract on U245: ui_inspect returns the registry snapshot of all
+   visible surfaces/tabs/controls/fields/rows with stable ids (including MaterialWindow state);
+   ui_action exposes generalized open/press/focus/type/select/reveal/scroll/show/hide/switch
+   tab/switch section actions using stable ids; ui_open covers surfaces; keep old action shapes
+   compatible/serialized safely; update tool schema and system prompt so the assistant is a
+   full helper that opens windows/tabs, presses buttons, shows/fills fields, selects rows,
+   highlights and explains—without asking the owner to click, with explicit
+   confirmation/command id when a document edit is involved; tests for serialization/backward
+   compatibility and the scenario "create material → open Materials window → switch tab →
+   select/show material → highlight"; full ci green.
+  Done: J44 maps MCP ui_inspect/ui_action/ui_open onto U245 registry with stable ids and
+   generalized open/press/focus/type/select/reveal/highlight actions plus MaterialWindow state;
+   old clients/actions remain compatible; tool schemas and system prompt teach the agent to act
+   across the whole interface without asking the owner; tests cover serialization/backward
+   compatibility and the material create → open Materials → switch tab → select/show/highlight
+   scenario; EN/RU messages and cargo xtask ci are green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `82eb3f1`
+
+- `[x]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
+  Why: Owner: when building furniture it is critical to detect intersections between furniture
+   elements at all: panels, panel vs hardware (for example a handle entering the panel body
+   unless intentionally cut by milling/drilling), and anything else that would cause a defect
+   or make the furniture impossible to build. Existing
+   session.inspect()/crates/engine/src/inspect.rs (BodyOverlap, CoplanarFaces, FastenFit,
+   Connection* and others) and U243 Findings must be extended, not duplicated, and the program
+   already has the object contact/overlap tool — a second collision engine is not the answer.
+   Owner clarified this first must be a research task: determine how interference/buildability
+   checking should work and how to implement it on the existing contact/shape port, before any
+   implementation task. Owner feedback requirement: when a person manually sets panel
+   placements and dimensions and a second panel intersects the first (or a panel/hardware or
+   other pair intersects), the program must emit a WARNING, not refuse or block the command;
+   this is critical for feedback to the assistant through MCP, so command/batch/panel-creation
+   results must carry structured non-blocking warnings or an immediately available
+   inspect/finding the agent sees in the MCP result without rolling back or rejecting the
+   creation.
+  Shape: RESEARCH ONLY (spec/research first): write the research report in plan/notes/U248.md
+   and WAIT for the report and owner decision; NO code in U248, no task start while paused. (1)
+   Inventory what exists: the contact port `geom::Contact`/`overlap`, `contact_shape.rs`
+   (`ShapeProvider`, `node_shape`/`body_shape`, `box_between`, `shape_beyond_box`),
+   `Project::parts_overlap_with`, `move_query::measured`/`resting_conflict`, contact
+   planes/attach in `contact_cmds.rs`, `inspect.rs` Findings (BodyOverlap, CoplanarFaces,
+   FastenFit, Connection* and others) and the U243 Findings UI. (2) Inventory what entities
+   really exist in the model for panels, contours, milling/drilling/grooves/cutouts,
+   primitives/meshes, hardware/instances/fasteners (joints, machining, hardware
+   records/instances) and what is missing for the installation geometry of handles and
+   hardware. (3) Semantics of correct construction: what is allowed contact/seating
+   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an
+   error/defect (penetration without subtracting the operation, handle body inside the panel
+   body, hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation
+   options on the existing port: extending ShapeProvider/Contact with operation-subtracted
+   shapes and hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which
+   layer owns the computation (model/engine/param/kernel), new Finding codes/severity/data. (5)
+   Classify defects as real manufacturing defects or impossible assembly, and what belongs to
+   the MVP versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7)
+   Test fixtures and verification plan, questions for the owner with defaults, and proposed
+   ADRs. (8) Separately state what implementation task should be filed after the research is
+   approved. The research must build on the existing contact/shape port, not a second collision
+   engine. MUST RESEARCH WARNING vs REFUSAL FEEDBACK: when a person manually sets positions or
+   dimensions of panels and a panel intersects another panel or hardware (and similar pairs),
+   the program must issue a structured non-blocking WARNING rather than refuse/block/roll back
+   the command; the warning must name the objects (id, name, class) and where the intersection
+   is (coordinates/region/depth/points or intersection bounding box). This is critical for the
+   assistant over MCP: command, batch and panel creation responses must return structured
+   warnings (code, severity Warning, objects, location/intersection) or an inspect/finding
+   available immediately in the MCP call result that the agent sees, without reversing or
+   rejecting creation. Research how to fit this into the existing command/batch/MCP response
+   (`BatchReport`, `Answer`, `Finding`, `inspect`) without breaking the contract and without
+   document mutation; in the UI it must appear as a status-bar/Findings warning, never a modal
+   refusal. Cover the data format for MCP, when warnings are emitted (on creation, move,
+   dimension change and/or inspect) and the performance cost.
+  Done: The research report is written in plan/notes/U248.md covering the eight required
+   sections: existing contact/shape port, inspect Findings and U243 UI inventory; real model
+   entities and missing installation geometry; allowed contact versus error semantics with
+   tolerances/units; implementation options on the existing ShapeProvider/Contact port
+   including accuracy, performance, ownership and Finding codes; defect classification and MVP
+   scope; inspect/query/UI/MCP/assistant/CLI integration; fixtures, verification plan, owner
+   questions with defaults and proposed ADRs; and the recommended follow-up implementation
+   task. It also specifies warning-versus-refusal semantics for manual placement/dimension
+   edits: structured non-blocking warning data (code, severity Warning, objects by
+   id/name/class, intersection coordinates/region/depth/points or bounding box), how
+   command/batch/panel-create results expose it to MCP agents through
+   BatchReport/Answer/Finding/inspect without rejecting or rolling back or mutating the
+   document, emission timing (create/move/resize and/or inspect) and performance, and
+   status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
+   owner decides next, and the report proposes the implementation task to file after approval.
+  `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes` — `e3b5b9d`
+
+- `[x]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes` — `0f7a53e`
+
+- `[x]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
+  Why: Owner direction after the material/UI audit: build the foundation for the agent to own
+   the whole interface — a runtime registry of UI targets/controls with stable ids and state,
+   so an agent can open any surface/tab/section, click any registered control by id, focus/fill
+   any field, select a list row/item, reveal/scroll, and highlight via AssistantUi without
+   asking the owner to click. Today UiRequest/Surface/UiControl/UiField are ad-hoc per-surface
+   lists and ui_inspect exposes only a partial snapshot; new surfaces are not discoverable.
+  Shape: Build U245 UI target registry foundation: a runtime registry of UI targets/controls
+   for all editor surfaces (header, ribbon, scene tree, inspector cards, side panels, tool
+   cards, render page, camera card, material window, settings, assistant, dialogs, popovers)
+   with stable ids and fields label/kind/value/enabled/visible/tooltip/rect; ui_inspect returns
+   a snapshot of visible surfaces/tabs/controls/fields/rows; ui_action can open any
+   surface/tab/section, press any registered control by id, focus/fill any field, select a
+   row/item, reveal/scroll/hide/show and highlight the target via AssistantUi; everything is
+   view state and any document-changing action goes only through an existing command id and
+   explicit confirmation; migrate existing ad-hoc UiRequest/Surface/UiControl/UiField onto the
+   registry without breaking old actions or clients; start with editor, material window,
+   settings, render page and camera card; document the limitation/decision for the separate
+   nomenclature window process if not in this process. Add EN/RU messages, headless/egui tests
+   and both-theme ui-shots, audit and full ci.
+  Done: U245 provides a runtime UI target/control registry with stable ids and
+   label/kind/value/enabled/visible/tooltip/rect for editor surfaces, material window,
+   settings, render page, camera card, assistant and dialogs; ui_inspect returns the visible
+   snapshot; ui_action can open surfaces/tabs/sections, press controls by id, focus/fill
+   fields, select rows/items, reveal/scroll/hide/show and highlight via AssistantUi; all
+   actions are view state with document changes only through existing command ids/confirmation;
+   existing UiRequest/Surface/UiControl/UiField actions migrate without regression;
+   nomenclature-window limitation is documented/decided; tests/ui-shots/audit and cargo xtask
+   ci are green.
+  `files: crates/ui/src/inventory.rs,crates/ui/src/lib.rs,crates/ui/src/material_window.rs,crates/ui/src/settings.rs,crates/ui/src/render_page.rs,crates/ui/src/camera_card.rs,crates/ui/src/editor,crates/ui/src/toolbars.rs,crates/ui/src/scene_tree.rs,app/src/main.rs,app/src/document.rs,app/src/assistant_ui.rs,app/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/text/src/messages.rs` — `cdd493a`
+
+- `[x]` **J43** Agent contract: ui_action show_material (id/name, materials tab) and ui_inspect Materials window state; system prompt makes the agent select/highlight materials itself
+  Why: From a real owner/agent dialogue: after creating the "Procedural Oak Demo" material and
+   calling ui_action open materials, the agent said it cannot select a material list row and
+   asked the owner to open Wood and click #17 manually. The MCP ui_action contract and system
+   prompt only know open/close for Surface::Materials; they lack a material selection/tab
+   action and ui_inspect does not report the Materials window selection/visible state.
+   Coordinated with U244 (`show_material` optional id/name, materials_tab, inspect materials
+   state).
+  Shape: Extend the MCP/agent contract (coordinated with U244): add `UiRequest::ShowMaterial` /
+   action `show_material` with optional stable `id` or exact `name` and optional
+   `materials_tab` (materials/textures/procedural), added carefully under deny_unknown_fields
+   so old clients keep working (optional fields, backward-compatible old actions); extend
+   `ui_inspect` to return the Materials window state (open, active tab, selected material
+   id/name and visible rows) from the app; describe the new action and inspect fields in the
+   tool schema and system message so that after `materials` create/edit the agent itself opens
+   the window, switches the tab, selects/highlights the material and does not ask the owner to
+   click manually; update parsing/description/response tests and compatibility tests; messages
+   EN/RU; full ci green. Must be coordinated with U244 and work together with its
+   MaterialWindow view-state API.
+  Done: J43 extends ui_action with show_material (optional id/name, optional materials_tab
+   materials/textures/procedural), ui_inspect reports the Materials window
+   open/tab/selected/visible state, schemas/system prompt teach the agent to
+   open/select/highlight without asking the owner, old clients and existing action parsing
+   remain compatible (deny_unknown_fields handled carefully), EN/RU messages and tests for
+   parsing/description/response pass with U244, and cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs` — `c88bf38`
+
+- `[x]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
+  Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
+   Demo" and used ui_action open materials, the window opened, but the agent could not select
+   the Wood folder or row #17 and answered that it has no action on the material list and asked
+   the owner to open Wood and click #17 manually. Today MaterialWindow has no external
+   view-state API to choose a tab/folder/material, scroll and highlight a row, and ui_inspect
+   does not report the Materials window tab/selection/visible rows. Contract to coordinate with
+   J43: UiRequest action `show_material` (flat JSON with optional stable id or exact name and
+   optional materials_tab materials/textures/procedural), MaterialWindow view-state methods
+   `show_tab`, `reveal_material`/`selected_material`/`visible_rows`, UiInspect state
+   `materials` with open/tab/selected/visible list.
+  Shape: Implement the shell/UI side of U244 (view state only, no document or library edit):
+   add MaterialWindow external view-state API to open the window on a chosen Tab
+   (Materials/Textures/Procedural), reveal/expand the folder containing a material and select
+   it by stable MaterialId or exact name (works for read-only standard and workspace records;
+   missing material returns a readable refusal), scroll the selected row into view, and
+   highlight its row/card/preview through the existing AssistantUi target rect mechanism like
+   other ui_action feedback; expose `selected_material`/visible rows and active tab state for
+   ui_inspect. Coordinate exact action/field names with J43: `UiRequest::ShowMaterial`
+   (`show_material` with optional id/name and `materials_tab`), inspect state `materials`
+   (open, tab, selected, visible rows). Add EN/RU messages, RawInput/egui tests for selecting
+   by id/name, standard/workspace, missing-material refusal, tab switching, scrolling/highlight
+   rect and no document/library mutation; both-theme ui-shot with selected material
+   highlighted; audit and full ci. Never change the document or material library on these
+   actions.
+  Done: U244 provides the view-state MaterialWindow API (show_tab, reveal/select by MaterialId
+   or exact name, scroll into view, highlight via AssistantUi, selected/visible state for
+   ui_inspect) for standard/workspace records with readable missing-material refusal; actions
+   only change view state and never edit the document/library; EN/RU messages,
+   RawInput/egui/frame tests and both-theme ui-shots with selected material and highlight pass;
+   coordinate names with J43 (`show_material`, optional id/name, materials_tab, inspect
+   materials state); cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/assistant_ui.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `8a85828`
+
+- `[x]` **Y73** Y69 UI refinement: camera-icon quick-render button in camera view and icon-only overlay strip controls
+  Why: Owner: after Y69 the UI is disputed — the passive camera icon at the top centre is not
+   functional and has a text button 'Fast render' under it, and after a render there is a whole
+   text bar 'Render again / Hide / Clear render'. Owner guidance: if an action is clear from an
+   icon, make it an icon and put details in a tooltip; the central camera icon must be
+   functional and understandable. Priority render refinement after the current Y71; spec/UI
+   audit required.
+  Shape: SPEC/UI AUDIT REQUIRED (plan/notes/Y73.md plus before/after both-theme shots; wait for
+   owner approval where the spec changes intent). (1) Inspect the current UI:
+   `paint_view_camera_modes` passive camera/pin chip, `render_overlay.rs::show_strip` text
+   buttons and `view_cluster::camera_picker` corner icon. (2) Replace the top-centre passive
+   camera chip in the authored camera view with a clickable quick-render icon button
+   (photo-camera/shutter icon, tooltip EN/RU 'Quick render / Быстрый рендер' plus explanation,
+   keep the compact lock indicator for pinned and the camera-mode clarity); the click runs the
+   same fast render action with no document mutation. Remove the duplicate text 'Fast render'
+   button from the idle strip. (3) Make the running/ready/outdated strip icon-only: Cancel
+   (danger X), Hide/Show (eye/eye-off), Render again (icon), Clear render (bin/eraser), no text
+   labels on buttons — only progress/status/badge/Out of date text remains; tooltips and
+   accessible names, 24–28 px buttons, correct hit rects, Tab/Enter/Space/Escape; preserve
+   existing actions/states/auto-clear/Out-of-date/measurements. (4) Add or reuse icons
+   following assets/icons/STYLE_GUIDE.md and assets/README.md (new SVG only when necessary,
+   theme table row, empty-file fallback test, role ink, 24 grid); update
+   surfaces-render/surfaces and Y69 note/ADR addendum if needed. (5) Tests: frame/ui_shots for
+   icons/tooltips/clicks EN/RU both themes 640×480 and 200% UI scale, and cargo xtask ci
+   --changed. Result: the top-centre camera icon is a working quick-render button and the strip
+   has no text buttons, all controls clear icons with tooltips.
+  Done: The top-centre camera icon in the authored camera view is a working quick-render button
+   with EN/RU tooltip and clear pinned indicator, the idle duplicate text Fast render button is
+   gone, and the running/ready/outdated overlay strip is icon-only (Cancel, Hide/Show, Render
+   again, Clear render) with accessible names/tooltips, 24–28 px targets, keyboard operation,
+   preserved states/auto-clear/Out-of-date and measurements; icons follow the icon style
+   guide/README with fallback tests; surfaces-render/surfaces and ADR addendum updated;
+   frame/ui_shots cover both themes/languages/640×480/200% and cargo xtask ci --changed is
+   green.
+  `files: app/src/render_overlay.rs,app/src/document.rs,app/src/main.rs,app/src/view_cluster.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs,assets/icons,assets/README.md,assets/icons/STYLE_GUIDE.md,assets/icons/AUDIT.md,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,.pi/skills/ui-design/references/surfaces.md,docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md,plan/notes` — `6c5e8be`
+
+- `[x]` **U241** Optional physical body/lens look profiles for camera presets and render: colour matrix, tone curve, vignetting, T-stop/transmission, noise (spec/decision first)
+  Why: Owner observation (P3): model::CameraPreset currently stores only
+   sensor/focal/fstop/focus/frame size, so nominally identical full-frame 50 mm f/1.8 presets
+   from Sony/Nikon/Canon are optically identical in our renderer. Brand character is not optics
+   — it is CFA/colour matrix/tonal curve/noise/vignetting/lens transmission — and the owner
+   asks to describe the possibility of optional body/lens look profiles without copying anyone
+   else data, with a specification/decision first.
+  Shape: FIRST present a specification/decision to the owner and WAIT for approval before code:
+   design optional body/lens look profile data attached to camera presets and the render
+   (colour matrix, tone curve, vignetting, T-stop/transmission, noise) kept separate from
+   optical geometry, with clean-room generic/licensed data rules (no copied brand data), how
+   presets stay optically identical when no look profile exists, metadata/schema impact, UI
+   selection/clarity, and test/render comparison criteria; do not implement until the owner
+   approves.
+  Done: Owner-approved specification/decision is recorded before code; optional look profiles
+   are separated from optical preset values, use only clean-room/licensed data, scale from
+   identity when absent, show clearly in the camera card/UI and are covered by tests and render
+   checks; if this is only a decision/spec task, the decision and scope are recorded with no
+   unapproved code changes.
+  `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src` — `d8db60d`
+
+- `[x]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
+  Why: Owner: the assistant must have calculator tools for real computation instead of
+   inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
+   with a tool, not in its head. Owner clarification: the current calculator for numeric fields
+   and the planned assistant calculator are ONE AND THE SAME TOOL — do not write a second
+   parser.
+  Shape: Reuse and extract, do not duplicate: move the existing calculator/expression evaluator
+   from `crates/ui/src/scrub.rs` (`parse_number`/`expression`, U138/U206) into a shared
+   lower-layer module, for example `crates/units/src/expression.rs` (L0 crate with no
+   dependency on ui; justify the chosen crate by the layer map), with one API for values,
+   units, typed errors and formatting. `Scrub::parse` and all its wrappers (every numeric
+   card/inspector/tool-card/tool field) and the new MCP/assistant `calculate` tool must call
+   the same evaluator. Extend the grammar once so both fields and the agent get `%`/fractions,
+   sqrt/abs/min/max/floor/ceil/round/pow, sin/cos/tan with explicit degrees/radians, pi,
+   variables/lists in one call, and units through `units` where appropriate (mm/cm/m, deg/rad,
+   explicit conversions), with formatted results and intermediate steps in the tool result.
+   Keep all existing U138/U206 capabilities (`+ - * /`, parentheses, unary minus, decimal
+   comma, exponent notation, refusal of division by zero/overflow, no panics, bounded input
+   length/depth/exponent magnitude against DoS) and widen the field text filter so new
+   functions/operators/units can be typed. Errors must be readable and identical in EN/RU
+   between field and tool (division by zero, non-numeric result, unknown function/variable, bad
+   unit), with no panics or unwrap on input. Add a built-in MCP/assistant tool
+   (`calculate`/`calculator`) and OpenAI schema, wire it through
+   `crates/mcp/src/tools.rs`/server/reads/channel/ACP as needed, and state in the assistant
+   system prompt when the calculator is mandatory (any dimension arithmetic, cutting layouts,
+   areas, angles, percentages). Tests: the same expressions give the same result in the field
+   and in the tool; errors read the same in EN/RU; fields accept the new functions and units;
+   all old U138 tests pass unchanged; parser precision, errors, DoS limits and turn/batch
+   integration; tool available in the in-app assistant and through MCP; cargo xtask ci green.
+  Done: The owner-approved shared calculator exists: the expression evaluator is extracted from
+   crates/ui/src/scrub.rs into a lower-layer units module without a ui dependency, Scrub::parse
+   and the MCP/assistant calculate tool call the same evaluator and produce identical results
+   and errors, the extended grammar and units work in both numeric fields and the agent tool,
+   all U138/U206 behaviours remain, hostile input is bounded without panics, the OpenAI schema
+   and system prompt integrate it, field/tool parity and EN/RU error tests pass, and cargo
+   xtask ci is green.
+  `files: crates/units/src,crates/ui/src/scrub.rs,crates/ui/src,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs,docs/decisions,plan/notes` — `8248bf3`
+
+- `[x]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
+  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
+   render, without breaking the current renderer and without changing its default behaviour.
+   New ideas are allowed only as an opt-in second backend/mode compared against the current
+   reference. This is a research-first task: study and measure candidate exact/unbiased
+   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
+   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
+   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
+   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
+   path guiding/caches) to speed medium/small-sample renders while preserving the
+   integral/converged result; and separately evaluate approximate approaches (guide-aware
+   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
+   change the image and may only be an opt-in mode checked against a converged reference for
+   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
+   of already computed data while the camera moves, and a world-space radiance/irradiance
+   cache.
+  Shape: Research-first, no changes to the current renderer default: build an experiment plan
+   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
+   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
+   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
+   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
+   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
+   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
+   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
+   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
+   trace; separately evaluate a world-space radiance/irradiance cache keyed by
+   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
+   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
+   this only as an opt-in preview/mode (never changing the current renderer default), verified
+   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
+   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
+   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
+   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
+   existing render comparison gates.
+  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
+   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
+   with measured throughput, first-frame, batch timing distributions, memory and quality vs
+   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
+   study (G-buffer with world position/depth/normal/material id/split
+   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
+   blend, and why previous pixels cannot be used directly as radiance) and the world-space
+   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
+   prototype lives only behind an opt-in second mode/backend and leaves the current
+   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
+   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
+   approval.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes` — `0dec18c`
+
+- `[x]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
+  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
+   render the current camera frame as an overlay over the camera viewport (draft/low
+   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
+   on any subsequent action or an explicit Clear render button, without modifying the scene.
+   This is a new UI mode/overlay and needs an owner-approved UI specification first.
+  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
+   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
+   render overlay over the authored camera view that renders the current camera frame
+   (draft/low samples or chosen quality) and composites it aligned to the camera
+   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
+   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
+   existing render engine/pipeline and does not break the U213 full viewport + dashed
+   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
+   EN/RU messages, tests and both-theme ui-shots.
+  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
+   render overlay renders the current camera frame aligned to the camera frame/passepartout,
+   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
+   untouched, integrates with existing render settings/cancel and preserves U213/camera
+   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
+   owner approval before implementation.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs` — `9c581af`
+
+- `[x]` **J47** Persist assistant chat sessions with naming, retention and analysis export
+  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
+   saved over a period: a session's name comes from the saved project when there is one, or is
+   named by the person, or is chosen from the meaning of the chat; the goal is that the
+   assistant can later analyse problems, its train of thought and how it built furniture or
+   carried out tasks, and learn from that.
+  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
+   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
+   audit, open questions with defaults) and WAIT for owner approval before code. Persist
+   assistant chat sessions in a sidecar store outside the document and repository, following
+   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
+   secrets are stored; default under the OS data directory such as
+   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
+   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
+   results/Error/Note, timestamps, model and backend, usage and cost, duration,
+   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
+   and at the end of a turn; restore a session after restart and open/view/continue an old
+   session in the chat. Session name priority: explicit human name (locked) > name of the saved
+   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
+   short title from the meaning of the first message or chat (specify the heuristic or model
+   rule). UI: session list in the assistant window with search, rename, delete, optional pin
+   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
+   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
+   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
+   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
+   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
+   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
+   train of thought; no automatic sending outside and no document change; describe how lessons
+   and errors are extracted from sessions for future learning. Tests: full transcript
+   save/restore including reasoning/tool/error, name priority and project rename,
+   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
+   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
+   default retention period/limit, automatic naming heuristic vs model, whether to store
+   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
+  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
+   sessions persist outside the document/repo/log without keys or secrets, save and restore the
+   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
+   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
+   naming follows explicit locked name > saved project stem following renames > automatic title
+   by chat meaning; retention and owned settings controls prune by period/count/size with
+   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
+   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
+   no automatic external send and no document change, and the note describes extracting
+   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
+   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes` — `4792a1e`
+
+- `[x]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
+  Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
+   height, focus distance and focal length show their effect live through a CoC/depth blur.
+   This is a new camera-view display mode affecting frame cost and the renderer path; it must
+   not touch the final render and needs an owner-approved UI specification, ADR and frame-cost
+   measurements before code.
+  Shape: FIRST present a UI specification and ADR proposal to the owner and WAIT for approval:
+   a viewport-only optional depth-of-field/focus preview (CoC blur from depth, controlled by
+   aperture/sensor/focus/focal) available only in the authored camera view, with an explicit
+   toggle/mode, clear cost/quality limits and no degradation of the final render; measure
+   per-frame cost and interaction FPS, define disabled/unsupported states and interaction with
+   U235/U237/U238/U239 camera handles, and keep U213 full-viewport dashed render frame intact.
+   After approval implement with tests and both-theme screenshots.
+  Done: The owner-approved UI specification and ADR are recorded before code; the optional
+   camera-view DoF/focus preview blurs by depth from aperture/sensor/focus/focal, is off
+   outside the camera view, never alters the final render, has acceptable measured frame cost,
+   tests and both-theme screenshots, preserves camera handles and the U213 frame, and cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `103fd23`
+
+- `[x]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
+  Why: Owner decision after the render-window audit: rework the Render window and live render
+   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
+   and post-render adjustment in one long rail, duplicates preset selection
+   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
+   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
+   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
+   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
+   owner-approved UI specification before any code is written.
+  Shape: FIRST write and show the owner a UI specification in this task using the
+   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
+   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
+   answer/approval before changing code (this is a window rework, not an incremental fix).
+   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
+   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
+   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
+   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
+   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
+   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
+   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
+   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
+   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
+   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
+   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
+   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
+   instead of a plain text ComboBox; update EN/RU messages,
+   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
+   skill and record any non-reversible decisions in an ADR.
+  Done: The UI specification covering
+   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
+   is presented in the task and explicitly approved by the owner before code starts; after
+   approval the Render window and live pane implement the approved Setup/Adjust split with one
+   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
+   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
+   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
+   ADR; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions` — `9ffda8b`
+
+- `[x]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
+  Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
+   were expensive and limited; add a sensible control mechanism that is at hand and makes clear
+   what is happening, and remove restrictions by default. Today MAX_CALLS = 12 in
+   crates/mcp/src/chat.rs cuts a turn off by default, there is no compact always-visible live
+   status of the turn (state, elapsed, model replies, turn/session tokens/cost, current
+   step/checklist, Stop) without opening a hidden info panel, and Settings → Assistant has no
+   explicit optional limits (reply count, soft token/cost warning, idle timeout). Safety
+   confirmations (endpoint/channel consent, dangerous action confirmation, Stop, request
+   cancel) are not token-economy and must stay.
+  Shape: SPEC-FIRST: first write and show the owner a short UI/UX specification in
+   plan/notes/J46.md (surfaces, controls, states, EN/RU strings, interactions with
+   U243/U246/U247 and J45) and WAIT for owner approval before code. Then implement: remove the
+   hard default turn limit — MAX_CALLS = 12 no longer truncates a turn by default (0/None =
+   unlimited replies/calls per turn until Stop; no silent auto-limit), coordinated with J45
+   which removes the global 180s SSE wall-clock (only configurable connect/idle/per-read
+   timeouts as dead-connection protection, not a token budget). Add an always-visible compact
+   live turn-status row above the input/in the chat header showing state (thinking / waiting
+   for model / executing step / stopped), elapsed time, model replies count this turn, turn and
+   session tokens (prompt/completion/total/cached, never inventing absent numbers), current
+   step/checklist and an explicit Stop button, with an expandable detail view of full
+   statistics/activity; visible without opening a hidden info panel, live-updating, not
+   conflicting with U243 Findings/U246 Reasoning/U247 input. In Settings → Assistant add a
+   Limits/Control section (EN/RU) with optional limits OFF by default: a checkbox-enabled turn
+   reply limit (e.g. 12/32/64), an optional soft warning threshold for tokens/cost when backend
+   reports usage/cost, and the configurable idle response timeout (default ~180s); reaching an
+   enabled hard limit shows a clear note and a Continue button preserving unfinished history,
+   approaching the soft threshold warns without stopping. Keep safety confirmations
+   (endpoint/channel consent, dangerous action confirmation, Stop, cancel). Tests: a turn runs
+   beyond 12 steps with default off; an enabled limit stops and Continue keeps history;
+   usage/cost shown and absent values not invented; live status updates; settings serialize
+   with defaults off; RawInput/egui tests and both-theme ui-shots; full ci green.
+  Done: The owner-approved J46 UI/UX specification is recorded in plan/notes/J46.md before
+   code; by default a turn has no artificial MAX_CALLS limit and runs until Stop (no silent
+   auto-limit), J45 timeout behavior has no global wall-clock and keeps configurable
+   connect/idle/per-read timeouts; the chat always shows a compact live turn-status row (state,
+   elapsed, replies, turn/session tokens/cost, current step, Stop) with expandable detail
+   without covering U243/U246/U247; Settings → Assistant has optional Limits disabled by
+   default (turn reply limit, soft token/cost warning, configurable idle timeout) with clear
+   warning/limit and Continue preserving history; usage/cost never invented, safety
+   confirmations preserved; tests cover >12 steps unlimited, enabled limit + Continue, usage
+   display/absence, live status, settings serialization off by default, RawInput/egui +
+   both-theme ui-shots, and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes` — `3e1fe89`
+
+- `[x]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
+   Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
+   interaction is slow on heavy scenes. Preview modes should adapt resolution/sample depth for
+   responsiveness while the explicit Final Render keeps full quality; Y63 GPU load percent is
+   replaced by explicit preview/performance modes.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y68: introduce three modes —
+   Interactive Preview 320–480 px, 1 sample with simplified computations/adaptive resolution;
+   Progressive Preview 480–960 px accumulating samples while the camera is still with a bounded
+   GPU budget; Final Render full resolution/quality started explicitly. Adapt resolution/ray
+   depth only for preview, never degrade the final image without owner agreement. Replace the
+   GPU load percentage setting with explicit performance modes: Interactive (target batch 4 ms,
+   up to 15 FPS preview), Balanced default (8 ms, up to 10 FPS), Maximum performance (32 ms, up
+   to 2 FPS); carry as workspace/view state with EN/RU messages and UI audit/ui-shots. Add
+   tests/measurements for mode transitions, preview resolution/accumulation and final quality
+   unchanged; preserve Y54–Y62 fixes and Y64–Y67 behavior; record criteria in
+   docs/performance.md and the note.
+  Done: Interactive Preview runs at 320–480 px/1 sample, Progressive Preview accumulates
+   480–960 px while still within a bounded GPU budget, and Final Render stays full
+   resolution/quality on explicit start (no preview degradation of final); performance modes
+   Interactive 4 ms/15 FPS, Balanced default 8 ms/10 FPS, Maximum 32 ms/2 FPS replace the GPU
+   load percentage as workspace/view state with EN/RU labels, tests and ui-shots; measured
+   viewport interaction ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU batch p95 Balanced
+   ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
+   updated; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `34d3f0d`
+
+- `[x]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed (task-scoped changed gate + rare full ci)
+  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
+   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
+   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
+   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
+   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
+   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) Add a separate gpu step
+   in the full cargo xtask ci and in the changed gate: detect changed files relative to
+   base/HEAD/merge-base (handle stream worktrees and the merge center, plan base; git diff
+   --name-only plus untracked/uncommitted) and run GPU tests (cargo test -p final --lib --
+   --ignored and matching GPU suites) ONLY when changes touch render/graphics paths, defined
+   precisely in the spec/ADR and covered by xtask tests; provide an explicit manual flag (cargo
+   xtask ci --gpu or cargo xtask test-gpu) and print a clear line: "GPU tests: skipped (no
+   render/graphics changes)" or "running". (3) TASK-SCOPED GATE cargo xtask ci --changed (or
+   cargo xtask check-changed): from changed files relative to base/merge-base (git diff +
+   untracked) map paths to workspace packages and test targets and run only relevant steps —
+   fmt (fast, always), clippy for affected packages plus reverse dependencies from cargo
+   metadata (compilation/lint catches API breaks), tests only for affected packages and their
+   direct consumers; meta-gates (layers/ui-rules/plan/docs/wiki/skills/kb) only when
+   corresponding paths/registries are touched; print selected packages/tests and reasons for
+   skipping. (4) PATH MAPPING: render/graphics paths -> opt-in GPU tests + render/final/app;
+   mcp/chat/assistant/text -> mcp/app/ui; catalog/catalogue -> catalog/ui/app;
+   model/engine/param/mesh/geom/units or Cargo.toml/lock -> broad/full run;
+   plan/docs/AGENTS/skills -> only meta-gates; if more than about 60% of the workspace or a
+   foundation crate is affected -> automatically run full changed coverage. (5) FULL GATE
+   POLICY: full cargo xtask ci runs ONLY before merging to main or before pushing, and manually
+   or when root/global/foundation files change as needed — NOT on every merge to dev and NOT on
+   every commit. In a stream and on a merge to dev use the task-scoped cargo xtask ci --changed
+   (affected packages/tests, GPU only when render/graphics paths changed). State this
+   unambiguously in AGENTS.md and the test-strategy skill. (6) Remove redundant global
+   serialization of all ci runs through /tmp/z3l-ci.lock for CPU-only runs: keep the
+   inter-process GPU lock only on GPU steps/tests (I10/I11), so CPU gates of different
+   workstreams run in parallel; if metadata/plan needs a lock, make it short or separate. (7)
+   Update docs/performance.md §1.10 (two tiers, main ci without GPU now),
+   AGENTS.md/test-strategy skill, and an ADR; add xtask tests for path mapping, affected
+   closure/full fallback, skipped GPU, manual flag, clear output and no wgpu device opened in
+   ordinary ci; no new heavy dependencies. Keep the test GPU lock for explicit GPU runs and ci.
+  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
+   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
+   test runs and run only when render/graphics-related code changed. I12 is the first entry in
+   the Now section and the next task after I11 completes in stream-import. Owner question on
+   test optimisation: think about how to optimise testing — can we split it so only tests
+   related to the task and what it could touch run at task time, with the full run only
+   occasionally?
+  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
+   behind ignore/feature/env and still runs in the dedicated GPU step; the GPU step runs only
+   when render/graphics paths changed (at both merge center and stream worktree), prints
+   skipped or running, and offers an explicit --gpu/test-gpu flag. A task-scoped changed gate
+   maps changed paths (git diff + untracked vs base/merge-base) to packages via cargo metadata
+   and runs fmt always, clippy on affected packages plus reverse dependencies, tests only on
+   affected packages/direct consumers, meta-gates only for matching paths, with full affected
+   coverage when >60% of the workspace or a foundation crate changes; it prints selected
+   packages/tests and skip reasons. Full cargo xtask ci runs only before merging to main or
+   before pushing, or manually/for root/global/foundation changes as needed — never on every
+   merge to dev or every commit; stream work and merges to dev use cargo xtask ci --changed,
+   and AGENTS.md/test-strategy state this unambiguously. The global CPU ci lock is removed
+   while the inter-process GPU lock stays for GPU test runs; docs/performance.md §1.10 and an
+   ADR are updated; xtask tests cover path mapping, closure/full fallback, skipped/running GPU,
+   manual flag, ordinary ci with no wgpu device and clear output; cargo xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes` — `85dea08`
+
+- `[x]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
+  Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
+   another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
+   test binary or ci holds the process-lifetime lock. I10 put acquire_gpu_lock into normal app
+   startup (before the editor/catalogue windows in app/src/main.rs) and into
+   app/src/preview.rs::create_render_state, so an interactive app and ordinary product commands
+   wait for the test GPU lock. Only tests and headless test runs need cross-process GPU
+   serialization; the interactive app must never block on the test lock.
+  Shape: Remove gpu_lock from ordinary window startup and product preview/CLI paths: an
+   interactive app and ordinary product commands must not wait on /tmp/z3l-gpu-test.lock. Keep
+   the inter-process GPU lock only in test processes (cfg(test) device creators in
+   crates/final/src/device_tests.rs, crates/render/src/lib.rs, app frame_tests/ui_shots/preview
+   tests, examples) and in headless test runs such as ui-shots or CLI render launched from
+   tests/CI only through an explicit flag or mode. Keep the cargo xtask ci inter-process ci
+   lock unchanged. A product binary may optionally take a non-blocking try_lock and log a
+   warning, but must never wait. Update the xtask test that required the lock in
+   app/src/main.rs and app/src/preview.rs, update ADR 0397, docs/performance.md and the I10
+   notes, and add a regression test proving an ordinary launch does not block while
+   /tmp/z3l-gpu-test.lock is held (for example the command/function does not call the lock, or
+   z3l --help / a headless GPU-free command returns promptly with the lock held). cargo xtask
+   ci green.
+  Done: Normal interactive app startup and ordinary product CLI/preview never wait on the test
+   GPU lock; cross-process GPU serialization remains for test device creators and explicit
+   headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
+   regression test with a held lock pass cargo xtask ci.
+  `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes` — `8c81eb9`
+
+- `[x]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `c7874ba`
+
+- `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
+  Why: P2 prices/suppliers findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
+   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
+   window, and currency presentation is inconsistent.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
+   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
+   in the window, show freshness/age, keep CSV import working, use one consistent currency
+   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
+   and full ci.
+  Done: Owner-approved UI specification is recorded before code; the window supports
+   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
+   preferred source, and showing freshness while CSV import still works; currency uses one
+   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `02652e8`
+
+- `[x]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
+   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
+   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
+   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
+   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
+   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
+   changes must not rebuild the BVH); cache resources keyed by independent revisions for
+   geometry, materials, lighting and camera; invalidate only the affected resources; add
+   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
+   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
+   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
+  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
+   keyed by geometry/material/light/camera revisions with targeted invalidation so
+   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
+   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
+   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
+   are recorded in docs/performance.md and the note; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `5d0b2b1`
+
+- `[x]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
+  Why: P2 Registries simplification findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
+   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
+   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
+   main flow, and read-only packages still show creation affordances.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then simplify the Registries surface: replace developer wording
+   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
+   localized labels through Message EN/RU; replace comma-separated CSV code fields with
+   pickers/chips and validation plus hints; move/hide technical registries under an
+   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
+   read-only package; add tests and both-theme screenshots; audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
+   labels and localized type names, code lists use pickers/chips with validation/hints,
+   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
+   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
+   is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `fdcb385`
+
+- `[x]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
+  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
+   short: timeout: global" is not from the gateway but from our client. In
+   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
+   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
+   entire request including reading the streaming body, and read_stream wraps the read error as
+   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
+   by our timeout and looks like the agent stopped; the error is also not written to
+   ~/.config/z3l/z3l.log (log has only materials/start).
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
+   chat completions/streaming do not apply a global timeout to the whole response — replace
+   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
+   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
+   (Settings → Assistant, J46) with no overall limit on stream duration
+   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
+   Stop/user cancel must still abort the connection; distinguish in the error message a local
+   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
+   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
+   threshold (or config assertion), idle timeout fires when the server goes silent, long
+   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   record an ADR if the timeout policy decision warrants it; full ci green.
+  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
+   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
+   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
+   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
+   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
+   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
+   cancel; cargo xtask ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions` — `73fa60d`
+
+- `[x]` **I10** Serialize GPU use across test processes and concurrent cargo xtask ci runs with inter-process lock files (P0, no GPU tests on this machine)
+  Why: P0 recurrence after a restart caused by a GPU hang: the previous session hung the
+   computer again at 22:25 during parallel GPU tests/ci with NVRM ... GSP alloc failed,
+   ctxBufPoolReserve, RC watchdog: GPU is probably locked, flip timeout. Y62 serialized GPU
+   tests within one test binary by sharing one device and a process-local mutex, but tests/ci
+   processes from different crates/worktrees and concurrent cargo xtask ci runs can still touch
+   the GPU at the same time. The machine needs protection against another hang.
+  Shape: Serialize GPU use across test processes and concurrent cargo xtask ci runs: add a
+   shared inter-process lock file (for example std::env::temp_dir()/z3l-gpu-test.lock via
+   std::fs::File::lock, MSRV 1.95) held for the life of the process when the first wgpu device
+   is created / GPU tests start, through a testkit helper used by
+   crates/final/src/device_tests.rs gpu_device(), host app frame_tests/ui_shots and any other
+   place creating a wgpu device; additionally add an inter-process lock file for the whole
+   cargo xtask ci run (xtask/src/main.rs) so two streams/processes cannot run ci concurrently;
+   ensure lock acquisition/release is panic-safe, reports contention clearly, and does not
+   deadlock. Add tests/verification that the helper compiles and the lock is actually
+   acquired/released across two processes using a mock/non-GPU lock test — do NOT run heavy GPU
+   probes or wgpu devices on this machine as part of this task; document the mechanism, any
+   timeout/contention behavior and performance/debt notes in docs/performance.md and an ADR if
+   needed. After the fix only one GPU-using process and one cargo xtask ci run exist at a time.
+   Note: during plan filing no cargo xtask ci/GPU tests were run after the crash.
+  Done: A testkit inter-process file lock (std::fs::File::lock, held for process life) guards
+   first wgpu device creation/GPU test entry and is used by final device_tests gpu_device(),
+   host app frame_tests/ui_shots and other wgpu-device creators; cargo xtask ci holds a second
+   inter-process ci lock so concurrent runs serialize; lock compile/acquisition tests pass
+   without launching heavy GPU tests; docs/performance.md and debt/ADR note the mechanism and
+   contention behavior; only one GPU process and one ci run can execute at a time; no GPU/ci
+   process was run during this P0 plan filing.
+  `files: crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,app/src/preview.rs,xtask/src/main.rs,docs/performance.md,plan/debt.md,docs/decisions` — `1c0c428`
+
+- `[x]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
+  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
+   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
+   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
+   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
+   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
+   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
+   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
+   (56k tokens), stretching the chat.
+  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
+   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
+   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
+   it just because new streaming chunks arrive — resume only when the user returns to the
+   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
+   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
+   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
+   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
+   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
+   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
+   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
+   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
+   green.
+  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
+   only when the user is at the bottom, scrolling up pauses follow until the user returns to
+   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
+   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
+   working during streaming; tests cover offset stability while reading above during streaming,
+   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
+   where needed and cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `9ddf3c9`
+
+- `[x]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `132891d`
+
+- `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
+  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
+   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
+   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
+   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
+   worker, but the first interactive frame and full render throughput must be restored without
+   reintroducing pauses or 60 fps idle repaint.
+  Shape: Restore first-frame latency and render throughput without bringing back
+   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
+   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
+   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
+   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
+   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
+   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
+   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
+   default satisfies both, justify and select the optimal targets/modes with measured data.
+   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
+   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
+  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
+   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
+   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
+   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
+   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
+   multi-inflight/larger-tile findings and the chosen default are measured and documented in
+   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
+   is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `67b1971`
+
+- `[x]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
+  Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
+   only when the camera is selected, otherwise it gets in the way. Today
+   Document::focus_target/focus_gizmo::paint show the focus overlay/cube/ray/label/ring both in
+   the look-through view and in free/ordinary views for the active camera even when it is not
+   selected (U236 active-camera fallback, U238 picked ring/quick focus).
+  Shape: Change the camera focus/aim overlay visibility: render the target marker/cube/Focus
+   <mm> label/ray/ring ONLY when the corresponding camera node is selected (selection is that
+   camera), both in the look-through camera view and in the free/ordinary scene view; with no
+   selected camera the overlay paints nothing and intercepts no click/drag; deselecting or
+   selecting another node makes the marker disappear immediately; update Document::focus_target
+   and FocusGizmo gating (including the active-camera fallback from U236) so hidden cameras
+   never draw or hit; preserve U238 behavior when the camera is selected (damped cube drag,
+   picked ring staying at its screen point, quick Focus under cursor button/F context,
+   ring/cube/quick-focus one-undo semantics) and preserve U235/U237 camera-view/free-view
+   behavior; add/adjust headless frame/unit tests and both-theme ui-shots for selected
+   look-through, selected free view, and unselected/other-node no-overlay cases; update docs
+   and UI audit notes; cargo xtask ci green.
+  Done: The camera target cube/Focus label/ray/ring are drawn and interactive only when the
+   corresponding camera is the selected node, in both look-through and free/ordinary views;
+   with no selected camera or another node selected nothing is painted or clicked/dragged; U238
+   selected-camera behaviors (damped drag, persistent picked ring, quick focus button/F, one
+   undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
+   cases, and cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `968d77a`
+
+- `[x]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
+  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
+   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
+   only after the drag/scrub is released. The maker wants to see the live framing/depth
+   response while scrubbing, with the drag still one undo entry. See
+   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
+  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
+   preview live while scrubbing/dragging (write through the existing camera projection/lens
+   commands inside one EditScope per gesture) while keeping a single undo entry for the
+   drag/release and Escape rollback; the viewport must update during the gesture, not only on
+   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
+   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
+   viewport/settings update during the gesture and one undo restores the previous value, and
+   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
+  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
+   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
+   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
+   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `a26fef7`
+
+- `[x]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
+  Why: P1 nomenclature table/card domain rework from the application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
+   .pi/skills/ui-design/SKILL.md with references/controls.md, layout.md, audit.md,
+   checklist.md, furniture-workflows.md, .pi/skills/workshop-output/SKILL.md; domain prior art
+   docs/research/k3/NOMENCLATURE_DB.md and the K3-Mebel wiki: nomenclature is separate from
+   material types/properties, the type defines which properties are required, and fields differ
+   by kind). Today the table shows empty Decor/Thickness for hardware, lacks swatches/pictures
+   for sheet goods/edge bands/materials, confuses cutting board with render material, and the
+   card mixes fields without semantic groups, required markers or kind-specific fields (sheet
+   goods vs hardware vs tools).
+  Shape: FIRST present a UI specification to the owner following the UI skills and domain prior
+   art (docs/research/k3/NOMENCLATURE_DB.md and K3/wiki: nomenclature separate from material
+   types/properties, type drives required properties, fields differ by kind) and WAIT for
+   approval before code. Then redesign the table and card by kind/traits: sheet goods
+   (LDSP/MDF/HDF/plywood/glass) card has Name, Kind, Decor/material with swatch and picker (one
+   visual entity instead of a text Decor field plus a separate Render appearance), Thickness,
+   Sheet size, Price with unit (RUB/sheet), Supplier/availability/freshness, Folder;
+   collapse/hide Slug, ID, Archived and irrelevant Made of/Model (a sheet has no model), empty
+   properties shown as "—"; hardware has article, dimensions, price/piece,
+   supplier/availability, model only for a part, no decor/thickness/render; tools have
+   kerf/diameter/length/angle/price with no model/decor; card sections are
+   Basic/Dimensions/Price and purchase/Render appearance/Advanced, required fields marked,
+   controls chosen as picker/combo/scrub/swatch, price is not duplicated with "Where to buy".
+   The table uses columns per kind/navigator: sheet goods show
+   swatch+name/decor/thickness/sheet size/price/unit/supplier/availability and hardware has no
+   empty columns. Keep O48/O50/O51 spec-first with owner approval, add tests and both-theme
+   ui-shots; audit and full ci.
+  Done: Owner-approved UI specification (with K3/domain references) is recorded before code;
+   by-kind table columns show no empty decor/thickness for hardware and sheet goods carry
+   swatch+key fields; card is split into Basic/Dimensions/Price and purchase/Render
+   appearance/Advanced with kind-appropriate fields, required markers, swatch+picker for
+   decor/material, human price units, empty properties "—", technical fields hidden/Advanced,
+   and price/Where-to-buy not duplicated; hardware and tool cards show only their fields (model
+   only where relevant); RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `477433b`
+
+- `[x]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
+  Why: Owner feedback on the camera-view aim/focus UX (camera view in
+   crates/ui/src/camera_card.rs, app/src/focus_gizmo.rs, app/src/document.rs,
+   app/src/scene_gizmo.rs, app/src/render_place.rs; follow .pi/skills/ui-design/SKILL.md and
+   .pi/skills/design-operation/SKILL.md): (1) dragging the aim cube feels too sensitive/sudden
+   (currently U237 cursor follow); (2) the vertical dashed line from the reticle upward in the
+   look-through view (focus_gizmo::paint, dashed guide from CAMERA_BADGE to the cube) is
+   unnecessary and confusing; (3) after picking a point with the aim ring, the ring snaps back
+   to the centre/focus cube instead of staying on the chosen screen point; (4) there is no
+   quick way to focus the surface under the cursor in the camera view (button/hotkey/gesture).
+   Also verify U213 camera view still shows the full viewport with the dashed future-render
+   frame.
+  Shape: Implement U238 (P1, code now): (1) damp/reduce the aim-cube drag sensitivity in the
+   camera look-through view (apply a sensible ratio/anchor in aim_edit; keep free-view U237 1:1
+   behavior or use a reasonable factor while keeping the cube stable and responsive); (2)
+   remove the vertical dashed guide line from the reticle upward to CAMERA_BADGE in
+   focus_gizmo::paint for the look-through view, keeping cube/ray/ring/label; (3) retain the
+   aim ring at the chosen screen point after a focus pick (view state in FocusGizmo/Document),
+   not returning to the centre/focus cube, and reset it on reset/camera change/view change; (4)
+   add a quick focus-under-cursor action for the camera view (for example F key and/or a button
+   in the camera overlay/toolbar) that focuses the surface under the pointer through the
+   existing camera.lens.set in one undo entry, with a visible hint/tooltip and reusing the
+   existing pick/ray-cast mechanics; preserve U235/U237 ring/cube behavior and the U213
+   full-viewport dashed render frame. Add RawInput/egui and frame tests for each item and
+   both-theme ui-shots; audit and full ci.
+  Done: U238 delivers: camera-view aim-cube drag is damped/less sensitive (free-view U237 still
+   usable/1:1 or rational), the upward dashed guide from the reticle to the camera badge is
+   gone, a completed ring focus pick stays at the chosen screen point and resets on
+   reset/camera/view change, and a quick focus-under-cursor button/hotkey works in one undo
+   with a hint using the existing pick; U235/U237 and U213 full viewport+dashed render frame
+   remain intact; tests and both-theme ui-shots pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `9c73765`
+
+- `[x]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
+   Worker): live rendering currently recreates worker threads/jobs on camera movement or
+   settle, so a heavy full render restarts and old tasks can accumulate or publish stale
+   snapshots. A persistent worker with latest-wins scheduling and generation checks removes the
+   restart storm and keeps stale results out of the UI.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y66: replace recreated render worker
+   threads with one persistent render worker; use a latest-wins queue with
+   generation_id/scene_revision, check freshness at each batch boundary and again before
+   publishing a snapshot, and never accumulate stale tasks. States: opening the panel shows a
+   saved preview or Interactive Preview; after 600–1000 ms of stillness enter Progressive
+   Preview; new movement returns to Interactive Preview; Final Render is explicit and
+   cancelable; a scene/document change marks the picture Out of date. Define draft vs
+   explicitly requested final priority without starving either. Add tests for no restart storm,
+   stale-snapshot rejection and state transitions; preserve Y54–Y62 fixes and Y64/Y65 behavior;
+   record timings in docs/performance.md and the task note.
+  Done: One persistent render worker handles preview/draft/final work with
+   latest-wins/generation checks, no thread churn or stale snapshot publication; opening shows
+   preview/Interactive Preview, 600–1000 ms stillness enters Progressive Preview, movement
+   returns to Interactive Preview, final render is explicit/cancelable, scene changes mark Out
+   of date, and priorities do not starve draft or final; tests cover no restart storm and stale
+   snapshots; measured cancel ≤50 ms, 0 spontaneous full-render restarts, viewport interaction
+   ≥30/60 FPS and UI frame p95 ≤33 ms where measurable; docs/performance.md and note updated;
+   cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `6540d83`
+
+- `[x]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
+  Why: P1 layout/structure findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/layout.md, controls.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md), with owner/lead decisions now recorded: remove the
+   duplicated view ComboBox (keep By folder/By kind + tree), default sort on navigator switch,
+   package management must be safe (Disconnect only, no Delete package; date not invented), the
+   toolbar is overloaded and overflows, Packages is a dead end, sort
+   direction/counters/Registries search/shortcuts are missing. stream-catalog is already
+   implementing O48.
+  Shape: Implement O48 (stream-catalog already coding, no spec wait): remove the duplicated
+   view ComboBox and keep By folder / By kind plus the folder tree; when switching the
+   navigator default the sort to Folder or Kind, and a click on a column header preserves the
+   chosen sort; compact toolbar fitting 720 px (document title/folder with ellipsis+tooltip,
+   Reload, dirty status; labelled package selector, New item, primary Save; price/set import in
+   an overflow/secondary row with ellipsis); Packages shows only safe Disconnect with inline
+   confirmation (no Delete package), Open folder through the shell system opener, manifest
+   without an invented date (show id/version/rules/records/read-only, shared Revision in
+   status/header, date as "—"), plus a read-only catalogue API detecting packages in packages/
+   for Connect; inline confirmation for Disconnect and Import set; remove or explicitly
+   synchronize the duplicated view selector; add sort direction arrow; distinguish All from
+   Found/filtered counts; search/filter in Registries directory with count, empty state and
+   Escape; local Ctrl+N/Ctrl+F/Ctrl+S/Escape with explicit focus rule; add new EN/RU message
+   ids; tests and both-theme ui-shots; audit and full ci.
+  Done: O48 delivers: no duplicated view ComboBox (By folder/By kind + tree only), navigator
+   switch sets default sort Folder/Kind and clicking a column preserves sort, toolbar fits 720
+   px with compact document/dirty/package/New/Save/overflow actions, Packages offers safe
+   Disconnect with inline confirmation (no Delete package), shell Open folder, manifest fields
+   without invented date (id/version/rules/records/read-only, Revision in status/header, date
+   "—") and a read-only package-discovery API for Connect, inline Disconnect/Import-set
+   confirmations, sort direction arrow, total vs filtered counts, Registries search/filter with
+   empty state and Escape, local Ctrl+N/F/S/Escape with focus rule, new EN/RU messages,
+   RawInput/egui tests and both-theme ui-shots pass, cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `fefd440`
+
+- `[x]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
+   Scheduler): one sample on a heavy scene is a single 2–4 s GPU dispatch/one queue.submit, so
+   GPU monopolizes the device and the compositor/UI starve; reducing sample count does not
+   limit per-batch latency and whole-sample duty-cycle pauses (Y63, removed by Y64) do not fix
+   the multi-second peaks. The sample must be broken into bounded GPU batches with one
+   in-flight batch and cancellation checks between batches.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y65: split one sample into bounded
+   strips/tiles with separate submits in crates/final/src/gpu/mod.rs; if a strip is still
+   heavy, split it further; do not submit all strips/tiles up front. Starting experiment
+   parameters: interactive batch 4–8 ms, balanced/background 8–16 ms, shrink threshold 20–25
+   ms, initial tile 64×64 px, in-flight batches 1, artificial pause 0 ms, cancellation check
+   after every batch. Adapt batch size from measured GPU time with min/max bounds and
+   smoothing; compare 4/8/16/32 ms variants and throughput; blocking poll is allowed only in
+   the worker (never UI); do not readback every tile; preserve global coordinates, seed,
+   accumulation, sample count and checkpoints; never publish a partially updated sample as
+   complete; check buffer alignment and uniform-update races; prefer the installed wgpu
+   per-submission completion mechanism and verify API signatures. Add tests for cancellation,
+   stale snapshots, accumulation correctness and tile seams; measure p50/p95/p99/max and
+   throughput and record in docs/performance.md and the task note. Keep Y54–Y62 fixes and Y64
+   changes intact.
+  Done: A heavy-scene sample runs as bounded adaptive batches with in-flight 1, zero artificial
+   pause, per-batch cancellation and no partial-sample publication;
+   image/seed/coordinates/accumulation/sample count/checkpoints are unchanged with no tile
+   seams; measured GPU batch p95 Balanced ≤16 ms, cancel latency ≤50 ms, throughput loss
+   without interaction ≤5–10%, viewport interaction ≥30/60 FPS and UI frame p95 ≤33 ms where
+   measurable, with p50/p95/p99/max timings in docs/performance.md and note; tests cover
+   cancel, stale snapshot, accumulation and seams; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/main.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `e1d927c`
+
+- `[x]` **O47** Fix P0 nomenclature audit defects: registry save routing, bulk values confirmation, currency minor-scale display, dirty drafts, folder delete confirm, read-only gating
+  Why: P0 bugfixes from the nomenclature application audit (crates/ui/src/catalogue.rs,
+   app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md, references/audit.md,
+   references/checklist.md, references/controls.md, references/layout.md,
+   references/furniture-workflows.md and .pi/skills/workshop-output/SKILL.md): (1) save_active
+   on the Registries tab saves via save_rule instead of save_registry_edit, so an open registry
+   row is not saved and Ctrl+S/Save disagree when a rule is open; (2) bulk_bar
+   BulkConfirm::Values shows the archive text instead of an edit-fields confirmation with a
+   count; (3) prices show raw minor units in the table cell(Price), PropertyType::Money card
+   and "Where to buy" block instead of human units using Currency::minor_scale (RUB 100 ->
+   1234.50 RUB, JPY scale 1 -> integer), with lossless major<->minor conversion and untouch
+   price preserving provenance; (4) unsaved draft edits are lost when selecting another record,
+   New item, Reload or closing the window — show the dirty card and confirm/keep edits via an
+   explicit Save/Discard; (5) deleting a folder has no confirmation; (6) the read-only starter
+   package only refuses after a click instead of disabling New item/Save/New*/editors with a
+   reason/tooltip.
+  Shape: Fix the six audited defects in crates/ui/src/catalogue.rs and
+   app/src/catalogue_app.rs, following the UI skills (.pi/skills/ui-design/SKILL.md with
+   references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): save_active must route an open registry row to
+   save_registry_edit and an open rule to save_rule, with Ctrl+S and Save button using the same
+   path; give BulkConfirm::Values its own localized confirmation message with record count
+   (separate from archive text); format and parse prices through Currency::minor_scale in the
+   table cell, Money property card and Where-to-buy block, losslessly major<->minor and
+   preserving untouch provenance; implement dirty-draft tracking with explicit Save/Discard
+   confirmation when switching records/New item/Reload/closing the window and show which card
+   is dirty; add a confirmation dialog before folder deletion; disable creation/editing
+   controls (New item, Save, New catalog/registry/etc, editors) for a read-only starter package
+   with a visible reason/tooltip instead of a late refusal; update EN/RU messages, add
+   RawInput/egui tests for every path and both-theme ui-shots of the card/window; run
+   audit/checklist and full ci.
+  Done: All six P0 defects are fixed with RawInput/egui regression tests and both-theme
+   ui-shots: Registries Save/Ctrl+S save the open registry row (or rule when a rule is open),
+   BulkConfirm::Values shows its own count message, prices display/edit human currency units
+   with minor_scale losslessly and untouch keeps provenance, dirty drafts are shown and never
+   silently lost (Save/Discard confirmation), folder deletion asks confirmation, and a
+   read-only starter package disables creation/editing with an explained reason; EN/RU messages
+   updated, UI audit recorded, cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `158aed2`
+
+- `[x]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
+  Why: Owner decision and the expert analysis in docs/research/render-performance-Y64-Y68.md
+   (Y64 P1: Stabilize Live Render): remove the pauses between samples/renders completely —
+   "убирай паузы между рендерами". Y63 duty-cycle pacing (duty_pause/sleep_unless_cancelled,
+   default 75% GPU load, Advanced GPU load row) only slows every render; the renderer must run
+   continuous full speed. The measured live-render stall also includes: app/src/main.rs
+   poll_render_panes/animating returns is_running() so ctx.request_repaint() runs every frame,
+   keeping the window and both side panels at full frame rate during a background render; the
+   live pane restarts a heavy full render after every camera movement/settle instead of showing
+   a light draft and running the full render only on demand; and opening a Render Pane
+   auto-starts a heavy full render instead of showing a saved preview or light draft. See
+   docs/research/render-performance-Y64-Y68.md for the expert diagnosis and acceptance
+   criteria.
+  Shape: Implement the Y64 P1 recommendations from docs/research/render-performance-Y64-Y68.md
+   together with the owner decision to remove pauses. (a) Remove the Y63 pause completely:
+   duty_pause/sleep_unless_cancelled must not sleep or delay any render; restore the continuous
+   full-speed sample loop; set render_gpu_load default to 100 and remove the Advanced "GPU
+   load" control (update messages/ui-shots); keep metadata/workspace compatibility without
+   breaking already-recorded files (the field may stay in structures, no slowdown). (b) Remove
+   the constant full-FPS repaint during a background render: poll_render_panes/animating must
+   not report is_running() as changed for immediate request_repaint(); update progress at 5–10
+   Hz, live draft at 10–15 Hz, final preview at 2–5 Hz, preferring notifications on a new
+   snapshot/checkpoint or request_repaint_after(100 ms); UI never waits on the GPU. (c) On
+   opening a Render Pane show the saved preview or a light draft, never auto-start a heavy full
+   render; full render runs by default only on the Render button. Freeze a snapshot of the
+   scene and camera for a result; when the document changes mark it Out of date. (d) Coalesce
+   camera movement requests, keep only the latest active request, and do not restart a heavy
+   full render after each settle (light draft while moving, full render only on stop/button per
+   owner decision); no restart storm. (e) Add tests/perf probes and measurements for continuous
+   full-speed rendering with no artificial delay, absent idle full-FPS repaint, no heavy
+   auto-start on pane open, Out of date on document change and coalesced movement, coverage of
+   viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms and GPU batch p95 Balanced ≤16 ms
+   where measurable; preserve Y54–Y62 fixes; update docs/performance.md and the task note.
+  Done: Per docs/research/render-performance-Y64-Y68.md Y64 P1 and owner decision: rendering
+   runs continuously at full speed with no Y63 duty-cycle pauses/throttling (render_gpu_load
+   defaults to 100, Advanced GPU load control removed with messages/ui-shots updated;
+   metadata/workspace remain compatible and recorded files still load); opening a Render Pane
+   shows a saved preview or light draft and never auto-starts a heavy full render (full render
+   by Render button, result tied to a frozen scene/camera snapshot and marked Out of date on
+   document change); camera movement is coalesced with no heavy full-render restart storm after
+   settle; progress refreshes 5–10 Hz, draft 10–15 Hz, final preview 2–5 Hz via new-snapshot
+   notifications or request_repaint_after(100 ms), and the UI never waits on the GPU (no
+   full-FPS repaint from is_running()); tests/probes and measured numbers cover continuous
+   full-speed rendering, absent idle repaint, no auto full-render and Out of date/coalescing,
+   with the acceptance targets viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU
+   batch p95 Balanced ≤16 ms; Y54–Y62 fixes preserved, docs/performance.md and note updated;
+   cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs` — `4298108`
+
+- `[x]` **Y63** Limit GPU load during rendering with an Advanced duty-cycle setting (full render and live draft)
+  Why: Owner request: limit GPU load while rendering so the system does not hang or lag. Today
+   the loop in crates/final/src/gpu/mod.rs submits sample after sample with no pause, keeping
+   the GPU at 100% for the whole render; together with the recent GPU test/driver instability
+   this can freeze the machine.
+  Shape: Add a GPU load limit control (Advanced section of the Render window, e.g. 10–100%,
+   default 75–80%; 100% behaves exactly as today): in the final render worker loop after each
+   sample pause by a duty cycle so the average GPU load does not exceed the chosen percentage
+   (sleep for the remainder of the sample period), without changing samples, the image or the
+   algorithm; progress and Cancel must keep working during the pause and the pause must be
+   interruptible. Apply the limit to both a full render and a live draft; carry it as
+   workspace/render view state, never document data, and reflect it in render
+   metadata/settings. This is a new UI control: follow ui-design skill and either agree the
+   control/spec with the owner before code or record explicitly that it is added on the owner
+   direct request (pre-flight and post-flight audit, EN/RU messages, placements/inventory
+   check, ui-shots). Add tests proving 100% takes no extra pause while a lower percentage
+   sleeps proportionally, cancellation and progress stay responsive, and the rendered picture
+   is byte-identical to 100%; keep Y62 shared-device/serialized GPU test behavior intact.
+   Update docs/performance.md with the mechanism and any measured timing.
+  Done: Rendering (full render and live draft) obeys a configurable GPU load limit stored as
+   workspace/view state and shown in Advanced; 100% keeps the current no-pause behavior, lower
+   values duty-cycle sleep between samples so average GPU load stays under the limit while
+   samples/image are unchanged and progress/Cancel remain responsive; the setting reaches
+   render metadata/settings, has EN/RU labels, UI audit/shots and unit/integration tests
+   (including 100% no pause and image equality), and Y62 shared GPU test device/serialization
+   still works; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,docs/performance.md,app/src/ui_shots.rs,app/src/frame_tests.rs` — `f2607f1`
+
+- `[x]` **U237** Free-view aim cube follows the cursor 1:1 during drag, turning the camera and catching focus
+  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 16-12-33.png:
+   in the free view dragging the camera aim-target cube does not make the target follow the
+   cursor — the blue camera wireframe, orange aim cube with eye ray and the Focus 595.241 mm
+   label are visible, but during the drag the cube/reticle does not track the pointer. Cause in
+   U236: FocusGizmo/aim_edit in app/src/focus_gizmo.rs turns the camera by a fixed delta *
+   AIM_RADIANS_PER_POINT instead of moving the target under the cursor.
+  Shape: Fix the free/ordinary-view aim-cube drag so the target follows the cursor 1:1: project
+   the cursor ray onto the plane of the current target/depth to get the world point under the
+   pointer, keep the cube on the pointer, point the camera from its eye through that target
+   with camera.aim.set, and catch the focus of the surface along the new aim ray through
+   camera.lens.set inside the same single edit scope. Clamp or ignore an extreme target that
+   would go behind the camera or otherwise leave a sane range instead of flying away; Escape
+   rolls back; selection, free view and camera mode remain unchanged; do not break the U235
+   camera-view ring/cube or navigation. Add headless/egui tests for several pointer positions
+   asserting the projected cube follows the cursor and the target lies on the camera eye ray,
+   one undo scope restores aim/focus, and both-theme ui-shots of the free-view drag; follow
+   ui-design/design-operation skills.
+  Done: In the free/ordinary scene view dragging the aim cube keeps it under the cursor 1:1
+   (with sane clamping), turns the camera to look at the new target and catches focus on the
+   surface along the new aim ray in one undo scope; Escape cancels, selection/view/camera mode
+   stay intact, camera-view U235 ring/cube and navigation still work; projection-follow tests
+   for several cursor positions and both-theme visual checks pass, and cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/scene/src/lib.rs` — `35cff75`
+
+- `[x]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
+  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
+   rendering in camera mode renders the view window instead of the camera field (the inner
+   rectangle/passepartout frame shown in the camera view). Camera 1 has frame size 4500x3000
+   (3:2), but the Render window Draft with fit-to-window shows 1568x863 (16:9) and the final
+   picture does not match the camera passepartout frame — black bars appear and the coverage is
+   different.
+  Shape: Fix the camera-mode render framing so a selected authored camera renders its own
+   field/aspect: the camera/frame calculation in camera_for and the render plan must produce
+   exactly the region outlined by the passepartout in the camera view; auto Draft sizing in
+   fit-to-window mode must letterbox/fit the camera frame preserving its aspect (4500x3000 =
+   3:2), not force the window aspect (16:9); verify on Camera 1 with frame 4500x3000 in both
+   the full Render window and a live render pane, and check that manual size entry/presets do
+   not break the camera field correspondence, while the Camera size path and the Draft fit mode
+   yield the same coverage. Add regression tests comparing the render dimensions/aspect/camera
+   ray frame against the camera passepartout field (including non-window aspect) and both-theme
+   ui-shots for the picture vs the camera frame.
+  Done: In camera mode the full Render window and live pane render exactly the authored camera
+   field/passepartout region and aspect (Camera 1 4500x3000 = 3:2) with no mismatched 16:9
+   coverage or unintended black bars; Draft fit-to-window sizes the picture to the camera
+   aspect, Camera size and Draft agree, manual size/presets keep the camera field
+   correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
+   green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `2d9c320`
+
+- `[x]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
+  Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
+   controls review): (a) while rendering, the progress bar, status row and Cancel button drift
+   or get clipped at the bottom edge of the window — the status and Cancel are cut off; (b)
+   camera_section prints RenderCameraFree twice during free orbit; (c) area_control enables the
+   Frame region button with no picture, entering Region mode with no target; (d)
+   Run::is_current checks only width/height/samples, so after a finished render a
+   camera/light/environment/quality change does not mark the picture out of date.
+  Shape: Fix the four urgent render-window defects: (a) anchor a fixed bottom
+   status/progress/Cancel strip inside the window area and reserve its height so the status row
+   and Cancel are never clipped; verify at 1280x840 and 640x480 in both themes. (b) remove the
+   duplicated RenderCameraFree line in camera_section during free orbit. (c) disable the Frame
+   region button in area_control when there is no picture yet, with the readable reason "Render
+   first" (localized Message), and prevent entering Region mode without a target. (d) widen
+   Run::is_current to cover all pre-render parameters (camera, lens/projection, lights,
+   environment, quality, size, samples, pre-render switches such as light_mix, etc.) so any
+   change after a finished render marks the picture out of date — if this conflicts with the
+   planned Adjust split, keep it in this task for setup parameters or coordinate with the next
+   rework task; add RawInput/egui tests for clicks and states (disabled Frame region with
+   reason, stale after camera/light/environment/quality change, duplicate line gone, bottom
+   strip visible/unclipped) and update ui-shots for rendering/empty/done in both themes and
+   both window sizes.
+  Done: All four urgent defects are fixed: bottom status/progress/Cancel strip stays visible
+   and unclipped at 1280x840 and 640x480 in both themes; RenderCameraFree appears once; Frame
+   region is disabled with a localized "Render first" reason without a picture; any pre-render
+   setting change marks a finished picture out of date; RawInput/egui tests and updated
+   both-theme ui-shots cover every case; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `bb2b338`
+
+- `[x]` **Y62** Make parallel cargo xtask ci stable: stop the SIGSEGV in final::device_tests GPU tests without requiring RUST_TEST_THREADS=1
+  Why: Recurring CI failure: a normal parallel cargo xtask ci (without RUST_TEST_THREADS=1)
+   crashed twice in a row with SIGSEGV inside final::device_tests, while RUST_TEST_THREADS=1
+   cargo xtask ci is green. CI must be reliable by default; a developer or gate should not need
+   a manual environment variable to get a stable run.
+  Shape: Reproduce and localise the crash under the normal parallel cargo test invocation:
+   several GPU tests run in one test binary process and create devices/queues concurrently;
+   inspect wgpu device/queue sharing, the TestHarness and adapter acquisition in
+   device_tests/gpu/mod.rs, and whether concurrent device/queue creation or teardown from
+   parallel tests causes the driver SIGSEGV. Fix it so parallel cargo xtask ci is stable by
+   default without manual env variables — for example serialize GPU test execution through a
+   shared mutex/once or an explicit test-harness serial mechanism, share one device/queue
+   safely across tests, or constrain only the GPU tests parallelism while keeping the ordinary
+   test run fast; do not paper over the crash with retries. Add a repeat-run check (run the
+   final test binary in the default parallel mode several times, plus the affected CI path) and
+   document the cause/fix in a task note and docs/performance.md where the test timing is
+   recorded; verify the whole cargo xtask ci passes repeatedly without RUST_TEST_THREADS=1.
+  Done: A normal parallel cargo xtask ci (no RUST_TEST_THREADS=1) passes reliably in repeated
+   runs with no SIGSEGV in final::device_tests; the root cause is documented in the note and
+   the fix does not slow the ordinary non-GPU test suite unnecessarily; docs/performance.md
+   records the cause/timing; cargo xtask ci is green repeatedly by default.
+  `files: crates/final/src/device_tests.rs,crates/final/src/gpu/mod.rs,crates/final/src/lib.rs,xtask/src/main.rs,docs/performance.md` — `2269569`
+
+- `[x]` **U236** Camera aim-target cube and ray are drawn in free/ordinary scene views for the selected camera and drag turns it
+  Why: Owner screenshots /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-02.png
+   (and 14-23-42.png): in the ordinary/free scene view the blue Camera 1 wireframe is visible
+   on the right, but the camera aim-target cube and the ray from the camera to it are missing
+   (the owner drew the expected pink line and square on the screenshot). After U235 the
+   aim-target cube/ray is drawn only in the camera look-through overlay, not in a free/ordinary
+   view of a selected or active camera.
+  Shape: Draw the camera aim target in the ordinary/free scene view and in any view where the
+   camera is not the look-through camera: for the selected/active camera show an aim-target
+   cube on its view axis (at the focus distance or the specified target distance) plus a
+   visible ray/line from the camera position/apex to the cube; dragging that cube turns the
+   camera (pan/tilt around its eye, changing the view-axis direction) and catches focus on the
+   surface it points at through the same camera.aim.set + camera.lens.set in one undo scope,
+   with Escape cancelling; in the camera look-through view keep the current U235
+   overlay/ring/cube without duplicating the marker; show the marker only for the
+   selected/active camera and coordinate cleanly with U235 focus_gizmo and scene_gizmo (no
+   double draw, no stray marker for unselected cameras or lights). Add headless/egui tests for
+   free-view drawing, drag aim/focus rotation and undo, camera-view no-duplication, and
+   both-theme ui-shots covering free view with selected camera, the drag and the camera view.
+  Done: In a free/ordinary scene view the selected/active camera shows its aim-target cube and
+   the ray from the camera to it, and dragging the cube turns the camera and catches focus on
+   the aimed surface with a live label in one undo entry (Esc cancels); the camera look-through
+   view keeps its existing U235 overlay without duplication, the marker appears only for the
+   selected/active camera, and tests plus both-theme ui-shots cover free view, drag and camera
+   view; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `a3aef72`
+
+- `[x]` **Y58** Wheel zoom changes the render camera in the full Render window and live pane without being overwritten by document lens sync
+  Why: Urgent bug: the mouse wheel does not change the render camera zoom in either the full
+   Render window or the live render pane. Cause found: RenderPlace::camera_for (U232) rebuilds
+   the camera on every call with camera.with_projection(document.projection()) plus the
+   document lens, overwriting the fov_y/ortho height that zoom_render changed, so zoom plus
+   settle_zoom has no visible effect on the render camera.
+  Shape: Fix RenderPlace::camera_for so the free camera manual zoom is preserved when pulling
+   the document lens/projection: still apply document projection/lens changes when the document
+   changes, but do not overwrite the free camera own zoom (fov_y or orthographic height) on
+   every call; make sure the wheel zoom path (zoom + settle_zoom) updates the effective render
+   camera in Camera mode of the full Render window and in a live render pane. Add regression
+   tests that a wheel event changes the camera fov/orthographic height, that the new value
+   reaches camera_for and the render frame, that settle requests a redraw, and that a document
+   projection/lens change is still applied without being lost; verify both the full window and
+   live pane paths.
+  Done: In Camera mode of the full Render window and in a live render pane the mouse wheel
+   changes the rendered camera zoom (fov or ortho height) and settle redraws the picture, while
+   document projection/lens edits still apply and do not overwrite manual zoom; regression
+   tests cover wheel-to-fov/height-to-camera_for/render and settle redraw; cargo xtask ci is
+   green.
+  `files: app/src/render_place.rs,app/src/main.rs,crates/scene/src/camera.rs,crates/ui/src/render_page.rs,app/src/frame_tests.rs` — `4ce60cd`
+
+- `[x]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
+  Why: Owner bug found after U232 and re-clarified by the owner: in the view from an authored
+   camera (perspective camera view, owner still_life scene / Camera 1), dragging the focus
+   handle makes the camera icon disappear and it does not come back. The owner likes the
+   focus-aiming ring and wants it kept as it is in U232, but the central square logic is
+   unclear and the previous reading would duplicate the ring pick function. Recalling the
+   earlier task: a camera should have an aim target drawn as a square/cube with a ray from the
+   camera to it; dragging that cube turns the camera to follow the target (so the person does
+   not have to rotate axes), while the cube catches the focus of the object it is aimed at.
+   After U232 the central square was a vertical focus-distance drag and the ring was the
+   pointer pick, so the roles must be separated clearly and the camera-icon disappearance after
+   dragging must be fixed.
+  Shape: Separate the two handles in the camera view and fix the camera-icon loss. (1) Ring:
+   keep the current U232 pointer focus-aiming behaviour — drag along the frame, ray-pick the
+   solid surface under the cursor and set the focus distance, without rotating the camera. (2)
+   Square/cube: make it the camera aim target on a ray from the camera, drawn with a visual ray
+   from the camera eye to the cube; dragging the cube rotates the camera/its aim (yaw/pitch
+   around the eye so the camera looks at the target, no axis-gizmo handles) and along the new
+   aim ray the cube catches the focus of the surface it points at, updating the camera lens
+   focus with a live Focus <mm> label. Do not duplicate the ring pick function on the cube and
+   do not leave the vertical distance drag on the cube (either remove it or move it clearly to
+   another control if still needed). (3) Reproduce in the camera view on the owner still_life
+   scene / Camera 1 and trace/fix why after such a drag the camera icon/halo disappears and
+   never returns (look-through camera omission keyed on the wrong camera id/eye, selection
+   dropped, CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache
+   losing the camera figure), so after release the camera, its selection/figure and camera mode
+   remain or return correctly. Keep camera turns and focus writes through existing commands
+   with one EditScope/undo entry per drag, Escape cancels and rolls back, no document write
+   outside the existing camera aim/lens commands; add headless/egui regression tests for ring
+   pick, cube aim rotation with focus catch, camera figure/selection retention and Escape
+   rollback, and both-theme ui-shots; follow ui-design skill.
+  Done: In the camera view the ring works as in U232 (pointer-follow focus pick of the surface
+   under the cursor, no camera rotation) and the square/cube is the camera aim target on a
+   visible ray from the camera: dragging the cube turns the camera yaw/pitch around its eye to
+   look at the target without axis handles, and along the new aim ray the cube catches focus on
+   the surface it points at with a live distance label and one undo entry; the ring pick is not
+   duplicated on the cube and no vertical distance drag remains on the cube (removed or moved
+   to an explicit control); after the drag the camera icon/figure, selection state and camera
+   mode remain intact and the icon never disappears permanently; Escape cancels and rolls back;
+   regression tests and both-theme visual checks cover ring focus, cube aim/focus and
+   post-release camera visibility; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `1eb2de7`
+
+- `[x]` **Y57** Live render stays responsive and shows intermediate drafts during continuous orbit, pan and wheel zoom (Y54 regression)
+  Why: Owner regression report after Y54 in the live render (camera mode and scene render
+   window): the mouse wheel no longer responds in the render; moving/rotating the scene is very
+   sluggish and the scene movement is not visible in the render; while dragging/rotating in the
+   render there are no intermediate draft results — the picture updates only after release. It
+   used to feel fast. Likely cause in the Y54 code: app/src/render_place.rs request_draft()
+   immediately cancels the running draft on every orbit/pan/zoom (draft.progress.cancel();
+   draft_pending = true) and only starts a new one after the tracker returns, so continuous
+   mouse/wheel events cancel the draft before it can publish its first snapshot/frame
+   (starvation); each wheel notch sends a zoom that triggers the same cancellation.
+  Shape: Fix the Y54 live-render regression in app/src/render_place.rs and the camera/draft
+   scheduling path: coalesce camera moves instead of cancelling the running draft on every
+   orbit/pan/zoom event — let the current draft publish at least its first/subsequent
+   checkpoint or finish and replace its camera with the latest pose, never accumulating a queue
+   of draft jobs; make wheel/zoom responsive so every event or at least every frame updates the
+   camera/picture without the impression that the wheel is dead; preserve the continuous
+   picture from Y54 (no blank frames and no garbage) and fast settling after the hand stops.
+   Verify both a render-window scene leaf and the camera live-render mode, and check the draft
+   scheduling does not stall the frame loop. Add a regression test for a continuous
+   burst/stream of orbit and wheel events (not a stepwise test that waits between moves)
+   proving an intermediate draft snapshot appears during motion and is not cancelled/starved
+   until motion stops, plus headless/performance timing and a visual check; record the
+   decision/fix in docs/decisions or the task note and update docs/performance.md where the
+   timing budget is documented.
+  Done: In the live render (camera mode and scene render window) the wheel responds and zooming
+   is smooth, continuous orbit/pan/zoom shows visible scene movement and intermediate draft
+   frames while the gesture is in flight, no draft starvation or queued jobs/build-up, the
+   picture stays continuous without garbage and settles quickly after release; a
+   continuous-event regression test proves draft snapshots publish during motion, and cargo
+   xtask ci is green.
+  `files: app/src/render_place.rs,app/src/main.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/ui_shots.rs,docs/decisions,crates/final/src,plan/notes` — `5069f83`
+
+- `[x]` **U234** Show the program build version and commit in the window header and full build line in Settings About
+  Why: Owner request: the interface should show the program build number/version so a person
+   can see whether the running binary is fresh. Today build_info::line() (`Z3L 0.1.0 (<commit>,
+   file format 62)`) is printed only by `z3l --version` and as the first line of the log, while
+   the window shows only PRODUCT_NAME.
+  Shape: Use the existing build_info module (VERSION, COMMIT, FORMAT, line()) and invent no new
+   version format — the commit from build.rs already exists and dirty stays. Show the build
+   line in the window: a short version/commit marker in the window title/header/status and the
+   full build string in Settings (an About / О программе section or row beside the existing
+   settings pages), keeping it readable in both themes. Route every new label/prefix through
+   text::Message in EN/RU; add headless tests that the formatted build string appears in the UI
+   (header/status short form and full Settings string), keep build_info formatting tests, and
+   update the offscreen ui-shots with the new header/about display; follow ui-design skill
+   (audit, placement/inventory check, both-theme shots).
+  Done: The running window visibly shows the build/version identifier (short commit/version in
+   the header/status and the full build_info::line() string in Settings About/О программе),
+   values come from the existing build_info constants with dirty preserved, all strings are
+   localized Message entries in EN/RU, headless UI tests and build_info tests cover the
+   presence/format, and ui-shots show the header and About row in both themes; cargo xtask ci
+   is green.
+  `files: app/src/build_info.rs,app/src/main.rs,crates/ui/src/settings.rs,crates/ui/src/home.rs,crates/text/src/messages.rs,app/src/header.rs,app/src/ui_shots.rs` — `541555b`
+
+- `[x]` **Y56** Split device_tests GPU tests into fast tests that stay in ci and heavy opt-in tests that run on demand
+  Why: Owner decision: the GPU tests in crates/final/src/device_tests.rs split into fast
+   correctness tests and heavy opt-in tests. Today there are 77 GPU tests in device_tests (76
+   without an ignore attribute) and every cargo xtask ci / cargo test run executes them,
+   loading the GPU at 100% in parallel and slowing development for every session; the heavy
+   reference benches and convergence checks are needed rarely, not on every gate run.
+  Shape: Split the GPU tests into two tiers without deleting any test. Fast correctness GPU
+   tests stay in the normal cargo xtask ci / cargo test run: small frames such as 16×16, 32×24
+   and 48×32 and short sample counts around 4–16 spp. Heavy tests — reference benches,
+   convergence at 4096 spp or 512 spp, large frames, and the expensive probes such as
+   the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds,
+   the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map,
+   a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference,
+   at_four_thousand_samples_…, a_shadow_ray_crosses_a_pane…, a_window_lights_the_plate…,
+   a_light_mix_recombines…, dispersion_spreads…, a_lacquered_sphere_sheens…, a_reservoir_… and
+   similar — get #[ignore = "<reason and how to run>"] (or an equivalent opt-in env/flag such
+   as Z3L_GPU_HEAVY=1). Both tiers stay runnable: cargo test -- --ignored or the documented
+   opt-in command runs the heavy set (with the needed GPU feature/device), and neither a heavy
+   test is lost nor skipped silently when explicitly requested. Record the fast and heavy lists
+   and the run commands in the task note and the relevant doc/skill (docs/performance.md and/or
+   visual-render-check), and prove that the ordinary cargo xtask ci no longer executes the
+   heavy tests.
+  Done: cargo xtask ci passes without running the heavy GPU tests and is noticeably faster; the
+   fast correctness GPU tests still run in the ordinary gate and cover the small correctness
+   cases; every heavy test is preserved and launches only through the documented opt-in command
+   (e.g. cargo test -p final -- --ignored or the documented env-flag command); the fast/heavy
+   split and commands are documented in the note and docs/skill; no test was deleted and cargo
+   xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/final/src/gpu/mod.rs,xtask/src/main.rs,docs/performance.md,.pi/skills/visual-render-check/SKILL.md` — `f2838d3`
+
+- `[x]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
+  Why: Owner report: when a viewport leaf is switched to the render window
+   (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
+   or content (Scene) or to change the view layout — the normal view/layout cluster and its
+   switcher are unavailable from the render pane, so the person gets stuck in the render
+   window.
+  Shape: Restore access to the view switcher and exit from a render leaf: draw the view/layout
+   cluster (or an equivalent compact bar) over a render pane so the person can switch its
+   content back to Scene, change the layout/view kind, and return to another view exactly as
+   from a scene viewport; keep the existing live render pane controls and picture area clear of
+   the switcher, ensure the action is view state (no document revision or undo entry), works
+   for every layout/leaf and when the render pane is the only or active leaf, and add
+   headless/egui tests plus both-theme visual shots covering switching render->scene and
+   changing layout from a render window; follow ui-design skill (audit, placement, messages in
+   both languages).
+  Done: From a render window the person can see and use the view-content switcher and return to
+   the scene view or another layout/view without leaving the render pane; the control stays
+   clear of the picture and live render controls, works for all layouts and leaf states, is
+   view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `091d6c4`
+
+- `[x]` **Y55** Every enabled light casts its own shadow in the final render, including the area light alongside the sun
+  Why: Owner report on /home/alx/Documents/Z3L/still_life.z3l: the scene has two lights — Light
+   (kind sun, intensity 1.0) and Back light (kind area, 1×1 m, 2000 W). With both enabled the
+   final render shows only the shadow from Light; switching Light off makes the shadow from
+   Back light appear. The owner expects shadows from every light source, so an area light seems
+   to lose, hide or contribute no visible shadow while the sun/key light is present.
+  Shape: Reproduce the report on still_life.z3l with both lights on and with each switched off.
+   Measure whether the area light contribution and its own visibility shadow (a shadow ray to a
+   point on the light face) are still present when the sun/key light is enabled, and whether
+   the shadow is lost, overwritten, mis-weighted, or merely invisible: inspect direct-light
+   accumulation, key/sun and rectangular/area light sampling and MIS weights, light selection
+   and visibility tests in the shader and layout packing, light-mix/per-light channels, and the
+   area light waveform/size transform. Remember sun(key) and rectangular/area light
+   contributions are additive, and a 1×1 m softbox gives a very soft, low-contrast shadow —
+   verify physically whether the area-light shadow is truly there and matches the source
+   size/position, or whether there is a real defect that drops the area shadow when a sun/key
+   is present (and vice versa). Fix any real loss (sampling, weight, light selection,
+   visibility, shadow-ray direction/offset) and add a regression device/headless test with two
+   lights of different kinds where each casts its own shadow and switching one off leaves the
+   other shadow visible; also add a readable check through light-mix/per-light output or direct
+   measurement so the result is not judged by eye alone.
+  Done: On still_life.z3l with Light (sun) and Back light (area 1×1 m, 2000 W) both enabled,
+   the render shows contributions and shadows from both sources (the area light casts its own
+   soft shadow matching its size/position; if the softness makes it subtle, the measured
+   contribution proves it is present), and disabling either light leaves the shadow of the
+   other; any real defect dropping an area shadow in the presence of a sun/key (or vice versa)
+   is fixed with a regression test and measured verification; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/device_tests.rs,crates/final/src/light.rs,app/src/scene_build.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/light.rs` — `846a9d9`
+
+- `[x]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
+  Why: Owner report after U227/U228, reproduced on
+   app/tests/recipes/studio/studio-still-life.z3l: the authored camera icon sometimes
+   disappears from the viewport or turns invisible; selecting a camera draws no selection halo;
+   focus is confusing and wrong — lowering the focus distance changes nothing, Pick focus
+   writes the card value but the final render still uses the old focus, and on the studio still
+   life sphere 2 cannot be brought into focus (rendered blurred while sphere 1 stays sharp);
+   the camera focus-centre marker only changes the distance number when dragged instead of
+   moving and catching the object in front, and there is no separate draggable target marker
+   shown only while a camera is selected; camera presets are a folded section with a search
+   table rather than an ordinary dropdown list.
+  Shape: Fix the camera object and focus end to end, driven by reproduction on
+   studio-still-life.z3l: (1) make the authored camera draw reliably in the viewport — never
+   missing or invisible — and give a selected camera the same selection outline/halo as other
+   selected objects, with picking still hitting the solid camera mesh; (2) trace focus from
+   CameraLens::focus through scene_build lens packing, the render frame/cache and the shader
+   focal plane, so lowering the distance changes the rendered focus, Pick focus/Auto-focus
+   updates the render (no stale cached lens or focus), and a chosen still-life sphere (sphere
+   2) can be focused sharply; cover the pick depth and focal-plane geometry with a regression
+   test; (3) make the camera view focus-centre marker drag move continuously along the aim axis
+   and snap/catch onto the solid surface in front of it (not just bump a number), and add a
+   separate draggable aim-target marker (handle) that appears only when a camera is selected
+   (and in its camera view) and can be dragged to focus on the object under/in front of it
+   through the existing camera.lens.set one-undo path, with live distance label and both-theme
+   visual check; (4) replace the folded Camera presets section/table with a normal
+   dropdown/combo list of the presets placed in the camera card, keeping search only if it
+   lives inside the dropdown, apply-in-one-undo and Custom readout; update messages and tests;
+   follow ui-design skill (audit, inventory/place check, both-theme shots).
+  Done: On studio-still-life.z3l the camera icon stays visible in the viewport and a selected
+   camera shows its selection halo; lowering focus distance visibly moves the focal plane and
+   changes the final render, Pick focus and Auto-focus update the render without stale focus,
+   and sphere 2 can be focused sharply while sphere 1 is outside the plane; the focus-centre
+   marker drags continuously, catches the object in front and a separate target marker appears
+   only with a selected camera and drags focus in one undo entry; camera presets are a normal
+   dropdown list in the camera card (no folded preset section/table), applying in one undo
+   entry with Custom readout; headless and visual tests cover every case and cargo xtask ci is
+   green.
+  `files: app/src/scene_build.rs,app/src/scene_gizmo.rs,app/src/focus_gizmo.rs,app/src/document.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs,crates/final/src/gpu/shader.wgsl,app/src/ui_shots.rs,app/tests/recipes/studio/studio-still-life.z3l` — `5b1af53`
+
+- `[x]` **Y54** The live render updates continuously during camera orbit, pan and zoom with no blank gaps or break-up artifacts
+  Why: Owner report on the live render: while orbiting the scene in the live camera the picture
+   breaks up into video-camera-like artifacts (owner screenshots
+   /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 11-37-21.png and Screenshot from
+   2026-12-22 11-37-31.png); when orbiting stops the picture disappears until the render
+   completes; the owner wants the live render to update the image continuously while the camera
+   moves, like Maxwell Render interactive preview, with no blank gaps and no garbage frames
+   during orbit, pan or zoom.
+  Shape: Reproduce the break-up and blank-gap defects in the live render pane and camera draft
+   path (orbit, pan, zoom in a live camera and in a render-window leaf), then make the
+   interactive picture continuous and Maxwell-like: keep showing the last good or cheap draft
+   frame while a camera gesture is in flight instead of clearing to empty, remove the
+   tearing/mosaic/video-artifact frames produced while the camera moves (check draft snapshot
+   publication, size/aspect/tile/row update ordering, partial-row uploads and texture writes,
+   and shader draft accumulation reset), throttle/schedule draft updates so gestures repaint
+   responsively without stalling, and let the full-quality render settle quickly once the hand
+   stops. Keep the final denoised picture replacing the draft cleanly; add deterministic
+   headless tests for continuous frame availability and no blank/partial frame during simulated
+   camera motion plus a visual/offscreen check of a live-camera orbit sequence, and verify on
+   the owner still-life/kitchen scene.
+  Done: While orbiting, panning or zooming the live camera the picture updates continuously
+   with no blank/empty frame and no break-up/video-artifact garbage, the previous or draft
+   image remains visible until a clean frame replaces it, stopping the hand settles quickly to
+   the full denoised render, interaction feels like Maxwell/interactive preview, and tests plus
+   visual checks cover motion, stop/settle and clean replacement; cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/view_layout.rs,crates/final/src/denoise.rs` — `3374958`
 
 - `[x]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
   Why: Beyond the explicitly requested items the owner asks the session to think through what a

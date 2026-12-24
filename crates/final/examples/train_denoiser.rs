@@ -301,6 +301,10 @@ struct Shot<'a> {
 }
 
 fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    if let Err(error) = testkit::gpu_lock() {
+        eprintln!("cannot take the shared GPU lock: {error}");
+        return None;
+    }
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
@@ -337,6 +341,9 @@ fn trace(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
+                batch_target: r#final::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -348,6 +355,7 @@ fn trace(
                 denoise_levels: r#final::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &r#final::LightIds::default(),
+                volume: r#final::Volume::default(),
             },
         )
         .map_err(|error| error.to_string())

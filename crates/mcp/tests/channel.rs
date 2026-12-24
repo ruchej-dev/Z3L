@@ -73,10 +73,16 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
         Call::Undo => mcp::undo(session),
         Call::Findings => Answer::ok(mcp::findings(session)),
         Call::Preview(request) => mcp::preview(session, request, None),
-        Call::Inspect => Answer::ok(json!(mcp::Window::default())),
+        Call::Inspect(_) => Answer::ok(json!(mcp::Window::default())),
         Call::Materials(request) => mcp::material_request(request, &materials::Workshop::default(), None),
         Call::Open(request) => Answer::ok(json!({ "surface": request.surface.word(), "open": true })),
         Call::Ui(request) => Answer::ok(json!({ "action": format!("{request:?}"), "view_state": true })),
+        Call::Sessions(request) => {
+            mcp::session_request(&mcp::SessionStore::at("/tmp/z3l-channel-test-no-sessions"), request)
+        }
+        Call::Calculate(request) => mcp::calculate_answer(request),
+        Call::BlueprintCheck(request) => Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+        Call::BlueprintVerify(request) => Answer::ok(mcp::blueprint::verify_answer(session, request)),
     }
 }
 
@@ -122,7 +128,15 @@ async fn a_token_reaches_the_commands_and_a_request_without_one_never_does() {
     assert!(names.contains(&mcp::TOOL_MATERIALS), "and it works the material library: {names:?}");
     assert!(names.contains(&mcp::TOOL_OPEN), "and it opens a view surface: {names:?}");
     assert!(names.contains(&mcp::TOOL_ACTION), "and it acts on the window's view state: {names:?}");
-    assert_eq!(names.len(), 11, "the coarse tools, the two view tools and the window report");
+    assert!(names.contains(&mcp::TOOL_CALCULATE), "and it evaluates shared math: {names:?}");
+    assert!(names.contains(&mcp::TOOL_SESSIONS), "and it reads saved assistant chats: {names:?}");
+    assert!(names.contains(&mcp::TOOL_BLUEPRINT_CHECK), "and it validates a Blueprint read-only: {names:?}");
+    assert!(names.contains(&mcp::TOOL_BLUEPRINT_VERIFY), "and it verifies a Blueprint read-only: {names:?}");
+    assert_eq!(
+        names.len(),
+        15,
+        "the coarse tools, the two view tools, calculate, sessions, blueprint checks and the window report"
+    );
 
     // `command_list` is answered by the host, at the moment a frame would answer it.
     let body = called(&mut client, CallToolRequestParams::new(TOOL_LIST), &mut mailbox, &mut session).await;

@@ -42,6 +42,9 @@ pub const MAX_MESH_VERTICES: usize = 8192;
 /// The most triangles one triangle surface may carry.
 pub const MAX_MESH_TRIANGLES: usize = 16384;
 
+/// The most world contact points one pair-detail query may carry.
+pub const MAX_CONTACT_POINTS: usize = 8;
+
 /// A body's own surface, given in its own frame, in millimetres.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -176,6 +179,28 @@ impl Penetration {
     }
 }
 
+/// A penetrating pair's location, in world millimetres, for a report that must name where.
+///
+/// The bounds are the world axis-aligned box of the shared region (the intersection of the two
+/// bodies' world boxes), the depth and normal come from the same answer a refusal reads, and the
+/// points are a capped set of world contact points. It is a reading for explanation, never document
+/// data, and the exact shared volume is deliberately not promised.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContactDetail {
+    /// The minimum corner of the shared world box, in millimetres.
+    pub bounds_min: DVec3,
+    /// The maximum corner of the shared world box, in millimetres.
+    pub bounds_max: DVec3,
+    /// The centre of the shared world box, in millimetres.
+    pub center: DVec3,
+    /// The depth of the overlap, in millimetres.
+    pub depth_mm: f64,
+    /// The contact normal of the first shape, pointing from it towards the second.
+    pub normal: DVec3,
+    /// At most [`MAX_CONTACT_POINTS`] world contact points, in millimetres.
+    pub points: Vec<DVec3>,
+}
+
 /// Where a ray meets a body's own surface, in world millimetres.
 ///
 /// It is the answer a probe reads: the distance along the ray, the point it stopped at and that
@@ -236,6 +261,15 @@ pub trait Solid: fmt::Debug + Any {
     /// `None` when they only touch or stand apart: a face is contact and never an overlap, exactly as
     /// the document's placement guard reads it (ADR 0162).
     fn penetration(&self, other: &dyn Solid) -> Option<Penetration>;
+
+    /// The same penetration answer with its world location: the shared box, its centre, the depth and
+    /// normal, and a capped set of contact points.
+    ///
+    /// An adapter that can name the location answers it; the default is `None` so an old stub keeps
+    /// compiling and a caller falls back to its box reading rather than guessing a point.
+    fn contact_detail(&self, _other: &dyn Solid) -> Option<ContactDetail> {
+        None
+    }
 }
 
 /// A prepared body, shared by the rule it belongs to.
@@ -249,6 +283,11 @@ pub type Shared = Arc<dyn Solid>;
 /// millimetres; the document converts its own unit before asking.
 pub fn overlap(a: &dyn Solid, b: &dyn Solid, slack_mm: f64) -> bool {
     a.penetration(b).is_some_and(|penetration| penetration.depth_mm > slack_mm)
+}
+
+/// The detailed location of a penetrating pair, when `a`'s adapter can describe it.
+pub fn detail(a: &dyn Solid, b: &dyn Solid) -> Option<ContactDetail> {
+    a.contact_detail(b)
 }
 
 /// The adapter: what turns a [`Shape`] into a body it can measure.
@@ -380,6 +419,29 @@ mod tests {
                 }
             }
             (least > 0.0).then_some(Penetration { depth_mm: least, normal })
+        }
+
+        fn contact_detail(&self, other: &dyn Solid) -> Option<ContactDetail> {
+            let other = as_block(other)?;
+            let reach = other.pose.translation - self.pose.translation;
+            let mut least = f64::INFINITY;
+            let mut normal = DVec3::X;
+            for axis in 0..3 {
+                let depth = self.half[axis] + other.half[axis] - reach[axis].abs();
+                if depth < least {
+                    least = depth;
+                    normal = if reach[axis] < 0.0 { -DVec3::AXES[axis] } else { DVec3::AXES[axis] };
+                }
+            }
+            if least <= 0.0 {
+                return None;
+            }
+            let (low_a, high_a) = self.bounds();
+            let (low_b, high_b) = other.bounds();
+            let bounds_min = low_a.max(low_b);
+            let bounds_max = high_a.min(high_b);
+            let center = (bounds_min + bounds_max) / 2.0;
+            Some(ContactDetail { bounds_min, bounds_max, center, depth_mm: least, normal, points: vec![center] })
         }
     }
 

@@ -1,6 +1,6 @@
 # 0126. The point being placed shows its numbers at the cursor, and one of them holds the keys
 
-- Status: Accepted
+- Status: Accepted; zero-release clause superseded by 0409
 - Date: 2026-11-15
 
 ## Context

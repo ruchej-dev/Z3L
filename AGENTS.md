@@ -110,7 +110,10 @@ Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 `.pi/skills/ui-design/references/audit.md` is mandatory before and after adding or changing any
 panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
 pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
-is called done. A context menu carries only the actions the object under the pointer owns and an
+is called done. The ownership map is `.pi/skills/ui-design/references/surfaces.md`, an index into
+`surfaces-cards.md`, `surfaces-render.md`, `surfaces-materials.md` and `surfaces-tools.md`; read the
+matching area, not the whole table. `references/render-screen.md` is the unapproved Y60 proposal,
+not a live specification until the owner approves it. A context menu carries only the actions the object under the pointer owns and an
 engineer expects there; a new form, button or menu row that was not audited is not finished.
 **A new kind of object ships with its creation control.** A feature that introduces a new body, part
 or document entity is not finished until the interface has a control that creates one — a ribbon
@@ -132,7 +135,14 @@ viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materi
 before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
 family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render
 check; read `.pi/skills/material-library/SKILL.md` for the asset, texture, emboss, external-library
-and package operations through the `z3l materials` command line and the MCP `materials` tool. Naming another program
+and package operations through the `z3l materials` command line and the MCP `materials` tool. Read
+`.pi/skills/drafting/SKILL.md` for drawings, dimensions, views and drafting icons;
+`.pi/skills/interior-assets/SKILL.md` and `.pi/skills/interior-placement/SKILL.md` for interior
+assets and contact-plane placement; `.pi/skills/enforce-architecture/SKILL.md` before changing crate
+layers or dependencies. For workshop output and the order package read
+`.pi/skills/workshop-output/SKILL.md`; for bug reproduction, logs and layer triage read
+`.pi/skills/debugging-runbook/SKILL.md`; when choosing or adding tests, GUI evidence or GPU/CI gates
+read `.pi/skills/test-strategy/SKILL.md`. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by
@@ -168,8 +178,12 @@ their tests is not started until the first link compiles. This is what prevents 
 - **Narrow gate before propagation.** After a structural decision, run
   `cargo clippy -p <crate> --all-targets` and that crate's tests, then update the callers. The same
   gate at the end is a confirmation, not the first look.
-- **`ci` once.** The full `cargo xtask ci` runs when the task is finished. After a green run, a
-  commit that touches only `plan/` needs `cargo xtask plan`, not a second full pass.
+- **Task-scoped gate; full `ci` rarely.** In a stream and on a merge to `dev`, finish with the
+  task-scoped `cargo xtask ci --changed` (affected packages and tests from the changed paths, plus
+  the GPU step only when render/graphics paths changed), not the full workspace run. The full
+  `cargo xtask ci` runs only before a merge to `main` or before a push, and manually or when
+  root/global/foundation files change as needed — never on every merge to `dev` or every commit.
+  After a green gate, a commit that touches only `plan/` needs `cargo xtask plan`, not another pass.
 
 ## 2. Non-negotiable constraints
 
@@ -350,13 +364,29 @@ runtime.
 ## 6. Before you finish a task
 
 ```sh
+cargo xtask ci --changed
+# Full gate only before merging to main or before pushing, or manually/foundation changes:
 cargo xtask ci
 ```
 
-`cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
-`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki` and
-`cargo xtask skills`, in that order,
+In a stream or on a merge to `dev` the task-scoped `cargo xtask ci --changed` (alias
+`cargo xtask check-changed`) is the gate: it diffs against the plan base or merge-base plus
+untracked files, maps paths through `cargo metadata` to changed packages, reverse dependents and
+meta gates, runs `fmt` always, clippy/tests for the affected closure, and prints selected and
+skipped steps; `--dry-run` prints the selection without running commands. It falls back to full
+coverage above about 60% of workspace packages affected, for foundation/global/unknown paths, or
+when the base cannot resolve. The GPU step (opt-in `#[ignore]` tests in `final`, `render` and the
+shell) runs only when render/graphics paths changed, or with `--gpu`; run all GPU suites explicitly
+with `cargo xtask test-gpu`. Ordinary `cargo test` and the CPU ci steps open no GPU device. The
+global `z3l-ci.lock` is gone: CPU-only gates do not serialize across worktrees; only GPU test
+processes take the shared test GPU lock. The full `cargo xtask ci` is for a merge to `main`, a
+push, or a manual/foundation/root/global check — not for every merge to `dev` or every commit.
+
+The full `cargo xtask ci` runs `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib --tests`,
+`cargo test -p state-contract --doc`, `cargo xtask layers`, `cargo xtask ui-rules`,
+`cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki`, `cargo xtask skills` and
+`cargo xtask kb --check`, then the conditional GPU step, in that order,
 stopping at the first failure. The test step builds no doctest target — a doctest target links a
 crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
 doctest is added to the `doc` step in the same change. Run the steps individually while
@@ -494,7 +524,7 @@ the streams deliver (ADR 0359).
 | importing another program's formats: the Basis-Mebelshchik hardware sets, its scenes and the mounting information a fragment carries | stream/import | z3l-wt/import | I |
 
 - `main` holds only verified, merge-ready work and moves forward only through a `--no-ff` merge of `dev`, so the merge point is explicit. Nothing is committed directly to `main`.
-- A stream branches from `dev` and merges back into `dev` when its task is finished and `cargo xtask ci` is green there. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
+- A stream branches from `dev` and merges back into `dev` when its task is finished and the task-scoped `cargo xtask ci --changed` is green there; the full `cargo xtask ci` belongs to a merge into `main` or a push (or a manual/foundation check), not to every `dev` merge. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
 - **The primary checkout collects.** The merge center on `dev` works no task: its letters belong to the `core` stream, its `STATE:` stays `state=idle task=-` and its `## Next` opens with `Nothing is scheduled`. It takes a task from `## Next` into `## Now` for the streams (`task take <ID>`), folds their close markers into the backlog after the merge, and indexes their ADR rows. A stream pulls `dev` in from its own worktree; the primary pulls a stream back, because git will not move a branch another worktree has checked out and only this checkout writes `plan/`. The integration session merges every finished stream before it takes the next task, and closes the entry with the merged hash. The `base` freshness rule is therefore judged here alone: a stream worktree's own commits leave its copy of `plan/` stale by design, so `cargo xtask status` and `cargo xtask plan` say which checkout the rule belongs to instead of refusing to print the state.
 - The stream's letter is the phase of its tasks: `J`, `O`, `Q` and `Y` are declared by `cargo xtask task phase`, and the application stream keeps the area letters because the order may not be renumbered. A stream is declared in one place, the `STREAMS:` line of `plan/STATUS.md`, with the line's only writer: `cargo xtask state streams agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X` (an undeclared checkout cannot mark its own task, because its letters still belong to `app`). A task runs in the checkout of its letter's stream.
 - **`plan/` has one writer for its shared files: the primary checkout on `dev`.** Filing, `take`, `defer`, `state`, `phase` and the reference files (`map`, `debt`, `questions`, `CHANGELOG`) happen there and nowhere else, so six branches do not fight over one order. A stream commits code and never those files.

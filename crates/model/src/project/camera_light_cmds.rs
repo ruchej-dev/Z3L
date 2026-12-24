@@ -144,6 +144,23 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Replaces or clears a camera's physical look profile and bumps the revision once.
+    ///
+    /// The look is validated before anything changes; an id that is not a camera is
+    /// [`ProjectError::CameraNotFound`].
+    pub fn set_camera_look(&mut self, id: Id, look: Option<CameraLook>) -> Result<Revision, ProjectError> {
+        if let Some(look) = &look {
+            look.validate()?;
+        }
+        let next_revision = self.next_revision()?;
+        let Some(camera) = self.node_mut(id).and_then(Node::as_camera_mut) else {
+            return Err(ProjectError::CameraNotFound { id });
+        };
+        camera.set_look(look)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces a camera's frame size and bumps the revision once.
     ///
     /// The size is validated before anything changes; an id that is not a camera is

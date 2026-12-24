@@ -33,6 +33,7 @@ use text::{Lang, Message};
 use thiserror::Error;
 
 use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
+use crate::sessions::{Captured, StoredSpeaker, now_millis};
 use crate::tools::{Answer, TOOL_BATCH};
 
 /// The tool a model calls to make one batch of changes.
@@ -57,12 +58,6 @@ const TOOL_LINE_CHARS: usize = 120;
 /// building a duplicate (X130).
 const REPEAT_SENTENCE: &str = "these steps already ran in this turn; nothing was dispatched a second time";
 
-/// The most backend replies one turn may ask for, so a model that loops cannot run forever.
-///
-/// It is a call budget and not a deadline (ADR 0187 leaves both to settings): a refusal is a result,
-/// and the budget is what stops a model that keeps retrying one.
-pub const MAX_CALLS: u32 = 12;
-
 /// Who said one line of the conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
@@ -81,6 +76,11 @@ pub enum Speaker {
     ///
     /// It is the shell's voice, so it is a [`Message`] like every other word of the interface.
     Note,
+    /// The backend failed: a local timeout, a gateway cut, a refusal or a transport error.
+    ///
+    /// The panel draws it apart from a work note so a person sees that the answer failed and why
+    /// (J45); it ends the turn and never claims a document change.
+    Error,
     /// The model's reasoning/thinking, drawn in a separate collapsible block and never sent back as
     /// an assistant answer (J40).
     Reasoning,
@@ -134,7 +134,7 @@ impl ToolCall {
 ///
 /// It is owned by the shell, before, during and after a turn, so the backend reads the same history
 /// a person does and a stopped turn leaves the words it already said.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Conversation {
     lines: Vec<Line>,
     /// The same conversation as the wire carries it: one message per line, plus the tool calls and
@@ -161,6 +161,9 @@ pub struct Conversation {
     /// The images of the last person message, for a backend that speaks its own protocol and reads
     /// only the latest message (J38). The wire messages carry their own copies.
     last_person_images: Vec<ImageAttachment>,
+    /// Structured events captured for the local session sidecar (J47): drawn lines, streamed
+    /// snapshots and tool calls/results, drained by the shell when it saves a turn.
+    captured: Vec<Captured>,
 }
 
 impl Conversation {
@@ -173,6 +176,8 @@ impl Conversation {
     pub fn push(&mut self, speaker: Speaker, text: impl Into<String>) {
         let text = text.into();
         self.messages.push(message_of(speaker, &text));
+        let at = now_millis();
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: text.clone(), at });
         self.lines.push(Line { speaker, text });
         self.open = None;
         self.open_reasoning = None;
@@ -219,6 +224,7 @@ impl Conversation {
         } else {
             format!("{text}\n[images: {}]", names.join(", "))
         };
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: line.clone(), at: now_millis() });
         self.lines.push(Line { speaker, text: line });
         self.open = None;
         self.last_person_images = images.to_vec();
@@ -240,7 +246,9 @@ impl Conversation {
         if speaker != Speaker::Reasoning {
             self.open_reasoning = None;
         }
-        self.lines.push(Line { speaker, text: text.into() });
+        let text = text.into();
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: text.clone(), at: now_millis() });
+        self.lines.push(Line { speaker, text });
     }
 
     /// Adds lines the backend already wrote, in their own order.
@@ -280,10 +288,30 @@ impl Conversation {
         if !reply.text.trim().is_empty() {
             self.draw_so_far(&reply.text);
         }
+        let at = now_millis();
+        if !reply.reasoning.trim().is_empty() {
+            self.captured.push(Captured::Stream {
+                speaker: StoredSpeaker::Reasoning,
+                text: reply.reasoning.clone(),
+                at,
+            });
+        }
+        if !reply.text.trim().is_empty() {
+            self.captured.push(Captured::Stream { speaker: StoredSpeaker::Agent, text: reply.text.clone(), at });
+        }
         if reply.more {
             // Nothing enters the history yet: the wire says one assistant message per answer, and
             // half a sentence is not one.
             return;
+        }
+        for call in &reply.tool_calls {
+            self.captured.push(Captured::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                fault: call.fault.clone(),
+                at,
+            });
         }
         self.open = None;
         self.open_reasoning = None;
@@ -332,6 +360,12 @@ impl Conversation {
 
     /// Records what one tool call answered, tied to it by the wire's id.
     pub fn push_tool_result(&mut self, call: &ToolCall, answer: &Value) {
+        self.captured.push(Captured::ToolResult {
+            id: call.id.clone(),
+            ok: answer.get("error").is_none(),
+            result: answer.clone(),
+            at: now_millis(),
+        });
         self.messages.push(json!({
             "role": "tool",
             "tool_call_id": call.id,
@@ -347,6 +381,20 @@ impl Conversation {
         self.open = None;
         self.open_reasoning = None;
         self.last_person_images.clear();
+        self.captured.clear();
+    }
+
+    /// Drains the structured events captured since the last call for the session sidecar (J47).
+    pub fn take_captured(&mut self) -> Vec<Captured> {
+        std::mem::take(&mut self.captured)
+    }
+
+    /// Restores a saved conversation for viewing and continuation (J47): drawn lines and the
+    /// rebuilt wire history, keeping the given session id when one is provided.
+    pub fn restore(&mut self, lines: Vec<Line>, messages: Vec<Value>) {
+        self.clear();
+        self.lines = lines;
+        self.messages = messages;
     }
 
     /// Whether the conversation holds nothing yet.
@@ -365,12 +413,31 @@ impl Conversation {
     }
 }
 
-/// Token usage one backend reported for one reply, or the running total of a turn (J39).
+/// A cost one backend reported alongside usage: an amount and the currency it is in (J46).
+///
+/// Both parts are optional by absence: a backend that reports no cost, or an amount without its
+/// currency, leaves the whole cost absent so the panel never invents one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cost {
+    /// Amount in the backend's own currency; finite and non-negative.
+    pub amount: f64,
+    /// The currency label the backend reported with the amount.
+    pub currency: String,
+}
+
+impl Cost {
+    /// Whether the cost carries a finite non-negative amount and a non-empty currency.
+    pub fn is_valid(&self) -> bool {
+        self.amount.is_finite() && self.amount >= 0.0 && !self.currency.trim().is_empty()
+    }
+}
+
+/// Token usage and optional cost one backend reported for one reply, or the running total of a turn (J39, J46).
 ///
 /// Every field is optional because a backend may report only some of them: a missing number is
 /// shown as missing and never invented as zero (the panel prints a dash). The wire's own names are
 /// read when a response carries them; a backend that reports nothing leaves the whole value absent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     /// Input (prompt) tokens.
     pub prompt_tokens: Option<u64>,
@@ -380,6 +447,42 @@ pub struct Usage {
     pub total_tokens: Option<u64>,
     /// Cached input tokens when reported.
     pub cached_tokens: Option<u64>,
+    /// Cost reported by the backend, with its currency; never estimated from tokens.
+    pub cost: Option<Cost>,
+}
+
+/// Reads a finite non-negative cost amount from a JSON number or numeric string.
+fn cost_amount(value: &Value) -> Option<f64> {
+    let amount = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (amount.is_finite() && amount >= 0.0).then_some(amount)
+}
+
+/// Reads a non-empty currency label, bounded so a hostile backend cannot grow the panel.
+fn cost_currency(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(16).collect())
+}
+
+/// Reads an optional backend-reported cost from the usage object or its surrounding value.
+fn cost_of(source: &Value) -> Option<Cost> {
+    let raw = source.get("cost").or_else(|| source.get("total_cost"))?;
+    let cost = match raw {
+        Value::Object(object) => {
+            let amount = object.get("amount").or_else(|| object.get("value")).and_then(cost_amount)?;
+            let currency = object.get("currency").or_else(|| object.get("unit")).and_then(cost_currency)?;
+            Cost { amount, currency }
+        }
+        _ => {
+            let amount = cost_amount(raw)?;
+            let currency = source.get("currency").or_else(|| source.get("cost_currency")).and_then(cost_currency)?;
+            Cost { amount, currency }
+        }
+    };
+    cost.is_valid().then_some(cost)
 }
 
 impl Usage {
@@ -396,6 +499,7 @@ impl Usage {
             completion_tokens: number(&["completion_tokens", "output_tokens", "outputTokens"]),
             total_tokens: number(&["total_tokens", "totalTokens"]),
             cached_tokens: number(&["cached_tokens", "cachedTokens", "cache_read_input_tokens"]).or(cached_nested),
+            cost: cost_of(source),
         };
         (!usage.is_empty()).then_some(usage)
     }
@@ -411,6 +515,18 @@ impl Usage {
         add(&mut self.completion_tokens, other.completion_tokens);
         add(&mut self.total_tokens, other.total_tokens);
         add(&mut self.cached_tokens, other.cached_tokens);
+        if let Some(cost) = other.cost {
+            match &mut self.cost {
+                Some(total) if total.currency.eq_ignore_ascii_case(&cost.currency) => {
+                    let sum = total.amount + cost.amount;
+                    if sum.is_finite() {
+                        total.amount = sum;
+                    }
+                }
+                Some(_) => {}
+                None => self.cost = Some(cost),
+            }
+        }
     }
 
     /// Whether the backend reported no number at all.
@@ -419,6 +535,7 @@ impl Usage {
             && self.completion_tokens.is_none()
             && self.total_tokens.is_none()
             && self.cached_tokens.is_none()
+            && self.cost.is_none()
     }
 
     /// The total, the reported one when it exists and the sum of the two halves otherwise.
@@ -647,10 +764,19 @@ impl Scripted {
 #[derive(Debug)]
 pub struct Turn {
     calls: u32,
-    budget: u32,
+    /// Absolute reply count at which the current allowance pauses; `None` is unlimited until Stop.
+    budget: Option<u32>,
+    /// The configured allowance granted to this turn (copied into `budget` when it starts or resumes).
+    limit: Option<u32>,
     asked: bool,
     stopped: bool,
     done: bool,
+    /// The turn paused because its configured reply allowance ran out, not because it finished or failed.
+    paused_at_limit: bool,
+    /// The last reply is arriving in pieces, so the panel says thinking rather than waiting.
+    streaming: bool,
+    /// The backend failed; the turn ended with an error line.
+    failed: bool,
     checklist: Vec<String>,
     /// The batch this turn has already dispatched, so an answer that repeats it verbatim does not
     /// build the same parts twice.
@@ -679,10 +805,14 @@ impl Turn {
     pub fn new() -> Self {
         Self {
             calls: 0,
-            budget: MAX_CALLS,
+            budget: None,
+            limit: None,
             asked: false,
             stopped: false,
             done: false,
+            paused_at_limit: false,
+            streaming: false,
+            failed: false,
             checklist: Vec::new(),
             landed: None,
             current: None,
@@ -690,10 +820,51 @@ impl Turn {
         }
     }
 
-    /// The same turn with a budget of `calls` replies, which a test uses to reach the limit quickly.
-    pub fn with_budget(mut self, calls: u32) -> Self {
-        self.budget = calls;
+    /// A turn with an optional reply limit; `None` or zero means unlimited until Stop (J46).
+    pub fn with_limit(mut self, limit: Option<u32>) -> Self {
+        self.limit = limit.filter(|calls| *calls > 0);
+        self.budget = self.limit;
         self
+    }
+
+    /// The same turn with a budget of `calls` replies, which a test uses to reach the limit quickly.
+    pub fn with_budget(self, calls: u32) -> Self {
+        self.with_limit(Some(calls))
+    }
+
+    /// The configured reply allowance of this turn, or `None` when unlimited.
+    pub fn limit(&self) -> Option<u32> {
+        self.limit
+    }
+
+    /// Whether the turn paused because its configured reply allowance ran out (J46).
+    pub fn is_paused_at_limit(&self) -> bool {
+        self.paused_at_limit
+    }
+
+    /// Whether the turn ended because the backend failed.
+    pub fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Whether the latest reply is streaming in pieces (thinking) rather than only waiting.
+    pub fn is_thinking(&self) -> bool {
+        self.asked && self.streaming
+    }
+
+    /// Grants a fresh reply allowance to a turn paused at its limit, keeping its history and usage.
+    pub fn resume_at_limit(&mut self) -> bool {
+        if !self.paused_at_limit {
+            return false;
+        }
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        self.budget = Some(self.calls.saturating_add(limit));
+        self.paused_at_limit = false;
+        self.done = false;
+        self.stopped = false;
+        true
     }
 
     /// The person's stop. It lands at the next call boundary, never inside a batch.
@@ -727,9 +898,9 @@ impl Turn {
         self.calls
     }
 
-    /// Token usage accumulated from this turn's replies, empty when no backend reported any (J39).
-    pub const fn usage(&self) -> Usage {
-        self.usage
+    /// Token usage and cost accumulated from this turn's replies, empty when no backend reported any (J39, J46).
+    pub fn usage(&self) -> Usage {
+        self.usage.clone()
     }
 
     /// What the turn last did — the step it dispatched or the read it made — while it runs.
@@ -769,7 +940,8 @@ impl Turn {
             self.asked = false;
             match answer {
                 Err(error) => {
-                    conversation.push(Speaker::Note, error.sentence().to_owned());
+                    conversation.push(Speaker::Error, error.sentence().to_owned());
+                    self.failed = true;
                     self.done = true;
                 }
                 Ok(reply) => {
@@ -778,13 +950,17 @@ impl Turn {
             }
             return;
         }
-        if self.calls >= self.budget {
-            conversation.push(Speaker::Note, Message::AssistantBudgetLine.text(lang));
+        if let Some(budget) = self.budget
+            && self.calls >= budget
+        {
+            conversation.push(Speaker::Note, Message::AssistantLimitNotice.with(lang, [budget.to_string()]));
+            self.paused_at_limit = true;
             self.done = true;
             return;
         }
         backend.ask(conversation);
         self.asked = true;
+        self.streaming = false;
         self.calls = self.calls.saturating_add(1);
     }
 
@@ -798,13 +974,18 @@ impl Turn {
     fn receive(&mut self, reply: Reply, conversation: &mut Conversation, lang: Lang, tools: &mut dyn Tools) {
         conversation.push_answer(&reply);
         conversation.extend(reply.lines.clone());
-        if reply.more {
-            self.asked = true;
-            return;
-        }
         if let Some(usage) = reply.usage {
             self.usage.accumulate(usage);
         }
+        if reply.more {
+            if !reply.checklist.is_empty() {
+                self.checklist = reply.checklist;
+            }
+            self.streaming = true;
+            self.asked = true;
+            return;
+        }
+        self.streaming = false;
         self.checklist = reply.checklist;
         if reply.tool_calls.is_empty() {
             // The model spoke and asked for nothing: the answer is the answer.
@@ -855,6 +1036,18 @@ impl Turn {
     }
 }
 
+/// The stored spelling of a drawn speaker (J47).
+pub(crate) const fn stored_speaker(speaker: Speaker) -> StoredSpeaker {
+    match speaker {
+        Speaker::Person => StoredSpeaker::Person,
+        Speaker::Agent => StoredSpeaker::Agent,
+        Speaker::Tool => StoredSpeaker::Tool,
+        Speaker::Note => StoredSpeaker::Note,
+        Speaker::Error => StoredSpeaker::Error,
+        Speaker::Reasoning => StoredSpeaker::Reasoning,
+    }
+}
+
 /// One line of the conversation as the wire's message with the same content.
 ///
 /// The two speakers that are the program's own reports travel as `user` turns that say so, because
@@ -862,12 +1055,13 @@ impl Turn {
 fn message_of(speaker: Speaker, text: &str) -> Value {
     let role = match speaker {
         Speaker::Agent => "assistant",
-        Speaker::Person | Speaker::Tool | Speaker::Note | Speaker::Reasoning => "user",
+        Speaker::Person | Speaker::Tool | Speaker::Note | Speaker::Error | Speaker::Reasoning => "user",
     };
     let content = match speaker {
         Speaker::Person | Speaker::Agent => text.to_owned(),
         Speaker::Tool => format!("The program reports a tool call: {text}"),
         Speaker::Note => format!("The program reports: {text}"),
+        Speaker::Error => format!("The program reports a backend error: {text}"),
         Speaker::Reasoning => format!("The program reports reasoning: {text}"),
     };
     json!({ "role": role, "content": content })
@@ -916,6 +1110,9 @@ fn describe(report: &BatchReport, lang: Lang) -> String {
     if let Some((_, error)) = report.refusal() {
         sentence.push_str(" · ");
         sentence.push_str(&Message::AssistantRefusedPart.with(lang, [error.to_string()]));
+    }
+    if !report.warnings().is_empty() {
+        sentence.push_str(&format!(" · {}", Message::StatusWarnings.with(lang, [report.warnings().len()])));
     }
     sentence
 }
@@ -1022,6 +1219,39 @@ pub(crate) mod tests {
                 .any(|line| line.speaker == Speaker::Tool && line.text.contains(crate::tools::TOOL_LIST)),
             "the person sees the work without reading the transport"
         );
+    }
+
+    #[test]
+    fn a_calculation_read_answers_in_the_turn_and_the_batch_lands_once() {
+        // J48: the calculator is a read on the same door as every other tool, and a calculation in
+        // the same turn as a batch leaves the history readable and the document with one entry.
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::reading(
+                crate::tools::TOOL_CALCULATE,
+                json!({ "expressions": ["width / 2", "width * depth"], "variables": { "width": "1200 mm", "depth": "600 mm" } }),
+            ),
+            Reply::calling(vec![rename(panel, "Left")]),
+            Reply::saying("calculated and renamed"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "calculate and rename");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 8);
+
+        assert!(turn.is_done());
+        assert_eq!(name(&session, panel).as_deref(), Some("Left"));
+        let messages = conversation.messages();
+        let answered =
+            messages.iter().find(|message| message["role"] == "tool").expect("the calculation answer is in history");
+        let content = answered["content"].as_str().unwrap_or_default();
+        assert!(content.contains("600 mm"), "the first result is in the answer: {content}");
+        assert!(content.contains("720000 mm²"), "the area with units is in the answer: {content}");
+        assert!(content.contains("steps"), "the intermediate steps are in the answer: {content}");
+        session.undo().expect("the batch is one entry");
+        assert_eq!(name(&session, panel).as_deref(), Some("Side"));
     }
 
     #[test]
@@ -1142,7 +1372,9 @@ pub(crate) mod tests {
         drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 4);
 
         assert!(turn.is_done());
-        assert_eq!(conversation.lines().last().map(|line| line.text.as_str()), Some("the endpoint did not answer"));
+        let last = conversation.lines().last().expect("the failure is drawn");
+        assert_eq!(last.speaker, Speaker::Error, "a backend failure is an error line, not a work note");
+        assert_eq!(last.text, "the endpoint did not answer");
         session.undo().expect("the fixture's creation is the only entry in the history");
         assert!(!session.can_undo(), "a turn that could not answer wrote nothing");
     }
@@ -1158,10 +1390,11 @@ pub(crate) mod tests {
         drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 16);
 
         assert!(turn.is_done(), "the budget ends it");
+        assert!(turn.is_paused_at_limit(), "the turn paused at its configured reply limit");
         assert!(turn.calls() <= 2, "the turn asked for no more than its budget: {}", turn.calls());
         assert_eq!(
             conversation.lines().last().map(|line| line.text.as_str()),
-            Some(Message::AssistantBudgetLine.text(Lang::En))
+            Some(Message::AssistantLimitNotice.with(Lang::En, ["2".to_owned()]).as_str())
         );
         assert!(backend.remaining() > 0, "the script still had answers the budget refused");
         session.undo().expect("what the turn did land is one entry");
@@ -1478,6 +1711,84 @@ pub(crate) mod tests {
         assert_eq!(total.completion_tokens, Some(40));
         assert_eq!(total.total_tokens, Some(150), "a reported total stays what the backend said");
         assert_eq!(total.cached_tokens, Some(80), "a missing cached count never invents one");
+        assert_eq!(total.cost, None, "a backend report without a cost leaves cost absent");
+    }
+
+    #[test]
+    fn cost_is_read_only_when_both_amount_and_currency_are_reported_and_accumulates_in_one_currency() {
+        let scalar = Usage::from_wire(&json!({
+            "prompt_tokens": 10,
+            "cost": 0.0125,
+            "currency": "USD"
+        }))
+        .expect("usage with a cost");
+        let cost = scalar.cost.clone().expect("both amount and currency report the cost");
+        assert_eq!(cost.amount, 0.0125);
+        assert_eq!(cost.currency, "USD");
+        let nested = Usage::from_wire(&json!({
+            "cost": { "amount": "1.50", "currency": "EUR" }
+        }))
+        .expect("nested cost");
+        assert_eq!(nested.cost.as_ref().expect("nested cost").amount, 1.5);
+        assert_eq!(Usage::from_wire(&json!({ "cost": 0.5 })), None, "an amount without currency is absent");
+        assert_eq!(Usage::from_wire(&json!({ "currency": "USD" })), None, "a currency without amount is absent");
+        assert_eq!(Usage::from_wire(&json!({ "cost": -1, "currency": "USD" })), None, "negative cost is refused");
+
+        let mut total = scalar.clone();
+        total.accumulate(nested);
+        let summed = total.cost.expect("same-currency costs add");
+        assert_eq!(summed.currency, "USD", "a different currency is not summed into the reported one");
+        assert!((summed.amount - 0.0125).abs() < 1e-12);
+
+        let mut same = scalar;
+        same.accumulate(Usage { cost: Some(Cost { amount: 0.5, currency: "USD".to_owned() }), ..Default::default() });
+        assert!((same.cost.expect("USD totals").amount - 0.5125).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_turn_with_no_limit_runs_past_twelve_replies_until_it_finishes_or_stops() {
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let mut answers = Vec::new();
+        for _ in 0..14 {
+            answers.push(Reply::calling(vec![rename(panel, "Left")]));
+        }
+        answers.push(Reply::saying("done"));
+        let mut backend = Scripted::new(answers);
+        let mut conversation = Conversation::new();
+        let mut turn = Turn::new();
+        assert_eq!(turn.limit(), None, "a fresh turn has no artificial reply limit");
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 120);
+        assert!(turn.is_done(), "the turn ends on its final answer");
+        assert!(!turn.is_paused_at_limit(), "never paused by an artificial default limit");
+        assert_eq!(turn.calls(), 15, "all fourteen calls and the final reply ran");
+    }
+
+    #[test]
+    fn continue_resumes_a_limit_paused_turn_with_a_fresh_allowance_and_keeps_its_history() {
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::calling(vec![rename(panel, "Left")]),
+            Reply::calling(vec![rename(panel, "Middle")]),
+            Reply::calling(vec![rename(panel, "Right")]),
+            Reply::saying("done"),
+        ]);
+        let mut conversation = Conversation::new();
+        let mut turn = Turn::new().with_limit(Some(2));
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 16);
+        assert!(turn.is_paused_at_limit(), "two replies pause the turn");
+        assert_eq!(turn.calls(), 2);
+        let before = conversation.lines().len();
+        assert!(turn.resume_at_limit(), "Continue grants a fresh allowance");
+        assert_eq!(turn.limit(), Some(2), "the configured limit stays the turn's");
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 40);
+        assert!(turn.is_done());
+        assert!(!turn.is_paused_at_limit());
+        assert_eq!(turn.calls(), 4, "two more replies ran after Continue");
+        assert_eq!(conversation.lines().len(), before + 3, "no duplicate Person message was added");
+        assert_eq!(conversation.lines().last().map(|line| line.speaker), Some(Speaker::Agent));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::{FinalError, Look, Settings};
 pub const METADATA_KEY: &str = "z3l:render";
 
 /// The version of the line format [`RenderMetadata::encode`] writes.
-pub const METADATA_VERSION: u32 = 1;
+pub const METADATA_VERSION: u32 = 3;
 
 /// The largest metadata block the reader accepts from a file, in bytes.
 ///
@@ -193,6 +193,9 @@ pub struct RenderMetadata {
     pub light_mix: bool,
     /// The run's time budget in seconds; zero is no limit.
     pub time_budget: f32,
+    /// The recorded GPU load value in percent (Y63); kept for metadata compatibility, 100 is
+    /// full speed and no value pauses the tracer (Y64).
+    pub gpu_load_limit: u32,
     /// The look's filmic curve name (`filmic` or `agx`).
     pub look_curve: String,
     /// White balance in kelvin.
@@ -213,6 +216,24 @@ pub struct RenderMetadata {
     pub vignette: f32,
     /// Chromatic aberration in percent.
     pub aberration: f32,
+    /// The camera look's linear colour matrix, row-major.
+    pub look_matrix: [f32; 9],
+    /// The camera look's five-point tone curve.
+    pub look_tone: [f32; 5],
+    /// The camera look's vignette strength.
+    pub look_vignette_strength: f32,
+    /// The camera look's vignette start radius.
+    pub look_vignette_radius: f32,
+    /// The camera look's vignette falloff exponent.
+    pub look_vignette_falloff: f32,
+    /// The camera look's lens transmission ratio.
+    pub look_transmission: f32,
+    /// The camera look's luminance grain amplitude.
+    pub look_grain_luminance: f32,
+    /// The camera look's chroma grain amplitude.
+    pub look_grain_chroma: f32,
+    /// The camera look's grain cell size.
+    pub look_grain_size: f32,
     /// The area rendered: `full`, `crop` or `region`.
     pub area: String,
     /// The output rectangle in full-frame pixels, when the picture is a crop or a region.
@@ -262,6 +283,7 @@ impl RenderMetadata {
             reservoir_lights: settings.reservoir_lights(),
             light_mix: settings.light_mix(),
             time_budget: settings.time_budget(),
+            gpu_load_limit: settings.gpu_load_limit(),
             look_curve: look.curve().name().to_owned(),
             temperature: look.temperature(),
             tint: look.tint(),
@@ -272,6 +294,15 @@ impl RenderMetadata {
             saturation: look.saturation(),
             vignette: look.vignette(),
             aberration: look.aberration(),
+            look_matrix: look.color_matrix(),
+            look_tone: look.tone_curve(),
+            look_vignette_strength: look.profile_vignette().0,
+            look_vignette_radius: look.profile_vignette().1,
+            look_vignette_falloff: look.profile_vignette().2,
+            look_transmission: look.transmission(),
+            look_grain_luminance: look.grain().0,
+            look_grain_chroma: look.grain().1,
+            look_grain_size: look.grain().2,
             area: "full".to_owned(),
             crop: None,
             region: None,
@@ -324,6 +355,17 @@ impl RenderMetadata {
         self.saturation = look.saturation();
         self.vignette = look.vignette();
         self.aberration = look.aberration();
+        self.look_matrix = look.color_matrix();
+        self.look_tone = look.tone_curve();
+        let (strength, radius, falloff) = look.profile_vignette();
+        self.look_vignette_strength = strength;
+        self.look_vignette_radius = radius;
+        self.look_vignette_falloff = falloff;
+        self.look_transmission = look.transmission();
+        let (luminance, chroma, size) = look.grain();
+        self.look_grain_luminance = luminance;
+        self.look_grain_chroma = chroma;
+        self.look_grain_size = size;
         self
     }
 
@@ -386,6 +428,7 @@ impl RenderMetadata {
         line("reservoir_lights", self.reservoir_lights.to_string());
         line("light_mix", self.light_mix.to_string());
         line("time_budget", self.time_budget.to_string());
+        line("gpu_load_limit", self.gpu_load_limit.to_string());
         line("look_curve", escape(&self.look_curve));
         line("temperature", self.temperature.to_string());
         line("tint", self.tint.to_string());
@@ -396,6 +439,15 @@ impl RenderMetadata {
         line("saturation", self.saturation.to_string());
         line("vignette", self.vignette.to_string());
         line("aberration", self.aberration.to_string());
+        line("look_matrix", self.look_matrix.map(|value| value.to_string()).join(","));
+        line("look_tone", self.look_tone.map(|value| value.to_string()).join(","));
+        line("look_vignette_strength", self.look_vignette_strength.to_string());
+        line("look_vignette_radius", self.look_vignette_radius.to_string());
+        line("look_vignette_falloff", self.look_vignette_falloff.to_string());
+        line("look_transmission", self.look_transmission.to_string());
+        line("look_grain_luminance", self.look_grain_luminance.to_string());
+        line("look_grain_chroma", self.look_grain_chroma.to_string());
+        line("look_grain_size", self.look_grain_size.to_string());
         line("area", escape(&self.area));
         line(
             "crop",
@@ -492,6 +544,7 @@ impl RenderMetadata {
         let reservoir_lights = parse_u32(next("reservoir_lights")?, "reservoir_lights")?;
         let light_mix = parse_bool(next("light_mix")?, "light_mix")?;
         let time_budget = parse_f32(next("time_budget")?, "time_budget")?;
+        let gpu_load_limit = parse_u32(next("gpu_load_limit")?, "gpu_load_limit")?;
         let look_curve = unescape(next("look_curve")?, "look_curve")?;
         let temperature = parse_f32(next("temperature")?, "temperature")?;
         let tint = parse_f32(next("tint")?, "tint")?;
@@ -502,6 +555,15 @@ impl RenderMetadata {
         let saturation = parse_f32(next("saturation")?, "saturation")?;
         let vignette = parse_f32(next("vignette")?, "vignette")?;
         let aberration = parse_f32(next("aberration")?, "aberration")?;
+        let look_matrix = parse_f32_array::<9>(next("look_matrix")?, "look_matrix")?;
+        let look_tone = parse_f32_array::<5>(next("look_tone")?, "look_tone")?;
+        let look_vignette_strength = parse_f32(next("look_vignette_strength")?, "look_vignette_strength")?;
+        let look_vignette_radius = parse_f32(next("look_vignette_radius")?, "look_vignette_radius")?;
+        let look_vignette_falloff = parse_f32(next("look_vignette_falloff")?, "look_vignette_falloff")?;
+        let look_transmission = parse_f32(next("look_transmission")?, "look_transmission")?;
+        let look_grain_luminance = parse_f32(next("look_grain_luminance")?, "look_grain_luminance")?;
+        let look_grain_chroma = parse_f32(next("look_grain_chroma")?, "look_grain_chroma")?;
+        let look_grain_size = parse_f32(next("look_grain_size")?, "look_grain_size")?;
         let area = unescape(next("area")?, "area")?;
         let crop_word = next("crop")?;
         let crop = if crop_word == "none" {
@@ -563,6 +625,7 @@ impl RenderMetadata {
             reservoir_lights,
             light_mix,
             time_budget,
+            gpu_load_limit,
             look_curve,
             temperature,
             tint,
@@ -573,6 +636,15 @@ impl RenderMetadata {
             saturation,
             vignette,
             aberration,
+            look_matrix,
+            look_tone,
+            look_vignette_strength,
+            look_vignette_radius,
+            look_vignette_falloff,
+            look_transmission,
+            look_grain_luminance,
+            look_grain_chroma,
+            look_grain_size,
             area,
             crop,
             region,
@@ -589,7 +661,7 @@ impl RenderMetadata {
         };
         format!(
             "Z3L {}: {}x{} ({}x{} frame), {} of {} samples, exposure {}, studio {}, {}, bounces {}, \
-             denoise {} ({} levels, strength {}), {}, look {}, area {}",
+             denoise {} ({} levels, strength {}), {}, GPU load {}%, look {}, area {}",
             self.app_version,
             self.width,
             self.height,
@@ -605,6 +677,7 @@ impl RenderMetadata {
             self.denoise_levels,
             self.denoise_strength,
             if self.spectral { "spectral" } else { "RGB" },
+            self.gpu_load_limit,
             self.look_curve,
             self.area,
         )
@@ -796,6 +869,13 @@ fn parse_bool(text: &str, key: &str) -> Result<bool, FinalError> {
     }
 }
 
+fn parse_f32_array<const N: usize>(text: &str, key: &str) -> Result<[f32; N], FinalError> {
+    let values = text.split(',').map(|part| parse_f32(part, key)).collect::<Result<Vec<_>, _>>()?;
+    values.try_into().map_err(|values: Vec<f32>| {
+        metadata_error(format!("`{key}={text}` carries {} values instead of {N}", values.len()))
+    })
+}
+
 fn parse_vec3(text: &str, key: &str) -> Result<[f64; 3], FinalError> {
     let values = text.split(',').map(|part| parse_f64(part, key)).collect::<Result<Vec<_>, _>>()?;
     let [x, y, z] = match values.as_slice() {
@@ -821,13 +901,26 @@ mod tests {
             .expect("bounces")
             .with_denoise_levels(1)
             .expect("levels")
+            .with_gpu_load_limit(60)
+            .expect("GPU load")
             .with_retire(false)
             .with_spectral(false);
         let camera = scene::Camera::new(geom::DVec3::new(1000.0, -2000.0, 800.0), 4000.0)
             .expect("a camera")
             .with_lens(2.0, 3500.0)
             .expect("a lens");
-        RenderMetadata::from_settings(&settings, 31, Format::Png8, &Look::new())
+        let look = Look::new()
+            .with_color_matrix([1.04, 0.0, 0.0, 0.0, 0.99, 0.0, 0.0, 0.0, 0.93])
+            .expect("matrix")
+            .with_tone_curve([0.0, 0.24, 0.5, 0.77, 1.0])
+            .expect("tone")
+            .with_profile_vignette(0.22, 0.5, 2.0)
+            .expect("vignette")
+            .with_transmission(0.93)
+            .expect("transmission")
+            .with_grain(0.016, 0.008, 1.0)
+            .expect("grain");
+        RenderMetadata::from_settings(&settings, 31, Format::Png8, &look)
             .with_app("0.1.0", "abc123")
             .with_camera(camera, "scene")
             .with_environment(EnvironmentMetadata {
@@ -851,8 +944,9 @@ mod tests {
         assert_eq!(parsed, metadata);
         let second = parsed.encode();
         assert_eq!(encoded, second, "encoding the parsed record is byte-identical");
-        assert!(encoded.contains("z3l_render=1\n"));
+        assert!(encoded.contains("z3l_render=3\n"));
         assert!(encoded.contains("denoise=true\n"));
+        assert!(encoded.contains("gpu_load_limit=60\n"));
         assert!(encoded.contains("camera_kind=scene\n"));
         assert!(encoded.contains("environment_path=studio%20room%2050%25.hdr\n"));
     }
@@ -877,9 +971,9 @@ mod tests {
         let error = RenderMetadata::parse(&bad_number).expect_err("a bad number is refused");
         assert!(error.to_string().contains("bounces"), "{error}");
 
-        let bad_version = encoded.replacen("z3l_render=1", "z3l_render=2", 1);
+        let bad_version = encoded.replacen("z3l_render=3", "z3l_render=4", 1);
         let error = RenderMetadata::parse(&bad_version).expect_err("another version is refused");
-        assert!(error.to_string().contains("version 2") && error.to_string().contains("version 1"), "{error}");
+        assert!(error.to_string().contains("version 4") && error.to_string().contains("version 3"), "{error}");
 
         let extra = format!("{encoded}extra=1\n");
         let error = RenderMetadata::parse(&extra).expect_err("an extra line is refused");

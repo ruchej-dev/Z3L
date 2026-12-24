@@ -25,6 +25,16 @@ pub fn line() -> String {
     describe(VERSION, COMMIT, FORMAT)
 }
 
+/// The short form the window shows: `0.1.0 (5574772)`, or `0.1.0` when git could not stamp a commit.
+pub fn short() -> String {
+    describe_short(VERSION, COMMIT)
+}
+
+/// The short sentence for the numbers a caller names, so a test holds its shape without a repository.
+fn describe_short(version: &str, commit: &str) -> String {
+    if commit.is_empty() { version.to_owned() } else { format!("{version} ({commit})") }
+}
+
 /// The same sentence for the numbers a caller names, so a test holds its shape without a repository.
 fn describe(version: &str, commit: &str, format: u32) -> String {
     let name = ui::theme::PRODUCT_NAME;
@@ -50,11 +60,24 @@ mod tests {
     }
 
     #[test]
+    fn the_short_form_keeps_the_version_and_the_dirty_commit() {
+        assert_eq!(describe_short("0.1.0", "5574772"), "0.1.0 (5574772)", "the short marker names version and commit");
+        assert_eq!(describe_short("0.1.0", "5574772-dirty"), "0.1.0 (5574772-dirty)", "dirty stays in the marker");
+        assert_eq!(describe_short("0.1.0", ""), "0.1.0", "a build without git still names the version");
+    }
+
+    #[test]
     fn this_build_prints_its_own_numbers() {
         let line = line();
         assert!(line.starts_with(ui::theme::PRODUCT_NAME), "the line leads with the product name: {line}");
         assert!(line.contains(VERSION), "the workspace version is in it: {line}");
         assert!(line.contains(&FORMAT.to_string()), "and the format this build reads: {line}");
+        let short = short();
+        assert!(short.starts_with(VERSION), "the short marker names the version: {short}");
+        if !COMMIT.is_empty() {
+            assert!(line.contains(COMMIT), "the commit is in the full line: {line}");
+            assert!(short.contains(COMMIT), "and in the short marker: {short}");
+        }
         assert!(line.chars().all(|character| !character.is_control()), "one printable line: {line}");
         assert!(
             !COMMIT.contains(char::is_whitespace),

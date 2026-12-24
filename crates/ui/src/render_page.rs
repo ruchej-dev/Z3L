@@ -30,6 +30,7 @@ use core::time::Duration;
 use std::path::PathBuf;
 
 use egui::{RichText, Ui};
+use serde::{Deserialize, Serialize};
 use text::Message;
 
 use crate::scrub::{CommitPolicy, Scrub};
@@ -63,6 +64,13 @@ const STATUS_HEIGHT: f32 = theme::STATUS_HEIGHT;
 /// The thickness of the progress bar above the status row.
 const BAR_HEIGHT: f32 = theme::STEP * 1.5;
 
+/// The line a stale-picture note keeps under the status row, reserved even while empty so the
+/// picture room does not jump when the note appears.
+const STATUS_NOTE_HEIGHT: f32 = theme::STEP * 5.0;
+
+/// The whole fixed strip under the picture: progress bar, readings/Cancel row and stale note.
+const STATUS_STRIP_HEIGHT: f32 = BAR_HEIGHT + theme::STEP + STATUS_HEIGHT + theme::STEP + STATUS_NOTE_HEIGHT;
+
 /// What separates two readings of the status row. Punctuation, not a sentence: the readings are
 /// messages of their own.
 const SEPARATOR: &str = "  ·  ";
@@ -86,6 +94,19 @@ const VIEW_ZOOM_PER_SCROLL_POINT: f32 = 0.002;
 /// a cabinet is photographed in; past it the field would be offering a light the picture cannot use
 /// without an exposure the person has to correct afterwards.
 pub const MAX_STUDIO_PERCENT: f32 = 100.0;
+
+/// The volume density bounds in `1/m` (Y72).
+pub const MIN_VOLUME_DENSITY: f32 = 0.0;
+/// The largest extinction coefficient the Render page offers, in `1/m`.
+pub const MAX_VOLUME_DENSITY: f32 = 2.0;
+/// The default extinction coefficient the page opens with, in `1/m`.
+pub const DEFAULT_VOLUME_DENSITY: f32 = 0.05;
+/// The volume brightness bounds in percent of the tracer's multiplier (Y72).
+pub const MAX_VOLUME_BRIGHTNESS_PERCENT: f32 = 400.0;
+/// The volume anisotropy bounds in percent of the Henyey-Greenstein `g` (Y72).
+pub const MIN_VOLUME_ANISOTROPY_PERCENT: f32 = -90.0;
+/// The largest forward anisotropy the page offers, in percent.
+pub const MAX_VOLUME_ANISOTROPY_PERCENT: f32 = 90.0;
 
 /// The studio a page opens with: a soft room behind the scene.
 ///
@@ -156,26 +177,102 @@ pub const MAX_MIX_STRENGTH_PERCENT: f32 = 400.0;
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
 const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
 
+/// The largest whole-pixel frame with `camera`'s aspect that fits inside `width` by `height`.
+///
+/// An authored camera's film aspect is part of its field (Y61): a render from it uses this shape
+/// instead of the window's, so the picture covers exactly the region its passepartout outlines.
+/// The arithmetic is in whole numbers, so a 4500 × 3000 camera is exactly 3:2 rather than a rounded
+/// float ratio that drifts by a pixel at print sizes.
+pub fn camera_frame_size(width: u32, height: u32, camera: model::CameraSize) -> (u32, u32) {
+    let width = u64::from(width.max(1));
+    let height = u64::from(height.max(1));
+    let (camera_width, camera_height) = (u64::from(camera.width().max(1)), u64::from(camera.height().max(1)));
+    // The reduced ratio lets a common camera (4500 × 3000 = 3:2) keep an exact integer aspect in
+    // the fitting frame instead of drifting by half a pixel when an odd room height is rounded.
+    let gcd = |mut a: u64, mut b: u64| {
+        while b != 0 {
+            let next = a % b;
+            a = b;
+            b = next;
+        }
+        a.max(1)
+    };
+    let divisor = gcd(camera_width, camera_height);
+    let (ratio_width, ratio_height) = (camera_width / divisor, camera_height / divisor);
+    let scale = (width / ratio_width).min(height / ratio_height);
+    if scale >= 1 {
+        let fitted_width = u32::try_from(scale.saturating_mul(ratio_width)).ok();
+        let fitted_height = u32::try_from(scale.saturating_mul(ratio_height)).ok();
+        if let (Some(fitted_width), Some(fitted_height)) = (fitted_width, fitted_height) {
+            return (fitted_width, fitted_height);
+        }
+    }
+    // An arbitrary camera frame whose reduced ratio is larger than the room still fits by
+    // rounding to whole pixels: the closest aspect that fits inside the requested rectangle.
+    if width.saturating_mul(camera_height) >= height.saturating_mul(camera_width) {
+        let fitted = height.saturating_mul(camera_width).saturating_add(camera_height / 2) / camera_height;
+        (fitted.clamp(1, width) as u32, height as u32)
+    } else {
+        let fitted = width.saturating_mul(camera_height).saturating_add(camera_width / 2) / camera_width;
+        (width as u32, fitted.clamp(1, height) as u32)
+    }
+}
+
+/// The frame height that keeps `camera`'s aspect for a chosen `width`.
+pub fn camera_frame_height(width: u32, camera: model::CameraSize) -> u32 {
+    (u64::from(width.max(1))
+        .saturating_mul(u64::from(camera.height().max(1)))
+        .saturating_add(u64::from(camera.width().max(1)) / 2)
+        / u64::from(camera.width().max(1)))
+    .max(1) as u32
+}
+
+/// The frame width that keeps `camera`'s aspect for a chosen `height`.
+pub fn camera_frame_width(height: u32, camera: model::CameraSize) -> u32 {
+    (u64::from(height.max(1))
+        .saturating_mul(u64::from(camera.width().max(1)))
+        .saturating_add(u64::from(camera.height().max(1)) / 2)
+        / u64::from(camera.height().max(1)))
+    .max(1) as u32
+}
+
 /// Fits a draft that follows the window to the picture's room in physical pixels.
 ///
 /// The field numbers are what a run uses, so they are updated to the room's own size: the preview is
-/// then exactly one pixel per pixel and no scaling blurs it. The long side is capped and the bounds
-/// are applied, so a large display or a strange window can never ask for an image the tracer refuses.
-fn fit_draft_to_room(settings: &mut Settings, room: egui::Rect, pixels_per_point: f32, bounds: Bounds) {
+/// then exactly one pixel per pixel and no scaling blurs it. When an authored camera is chosen the
+/// draft fits that camera's film aspect inside the room instead of taking the window's shape (Y61).
+/// The long side is capped and the bounds are applied, so a large display or a strange window can
+/// never ask for an image the tracer refuses.
+fn fit_draft_to_room(
+    settings: &mut Settings,
+    room: egui::Rect,
+    pixels_per_point: f32,
+    bounds: Bounds,
+    camera: Option<model::CameraSize>,
+) {
     if !settings.auto_size || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
         return;
     }
     let encoded = |points: f32| (points * pixels_per_point).round().max(1.0) as u32;
     let (mut width, mut height) = (encoded(room.width()), encoded(room.height()));
+    if let Some(camera) = camera {
+        (width, height) = camera_frame_size(width, height, camera);
+    }
     let longest = width.max(height);
     if longest > AUTO_DRAFT_LONG_SIDE {
         let scale = AUTO_DRAFT_LONG_SIDE as f32 / longest as f32;
         width = ((width as f32 * scale).round() as u32).max(1);
         height = ((height as f32 * scale).round() as u32).max(1);
+        if let Some(camera) = camera {
+            (width, height) = camera_frame_size(width, height, camera);
+        }
     }
     settings.width = width;
     settings.height = height;
     settings.clamp(bounds);
+    if let Some(camera) = camera {
+        (settings.width, settings.height) = camera_frame_size(settings.width, settings.height, camera);
+    }
 }
 
 /// The limits a render's numbers are kept inside.
@@ -257,20 +354,19 @@ impl Preset {
         Self::Photo13x18,
     ];
 
-    /// The size and the sample count the preset sets.
-    pub fn values(self) -> (u32, u32, u32) {
+    /// The image size the preset sets in pixels. Quality is chosen separately (Y60), so changing
+    /// a size preset never changes the sample count or bounces.
+    pub fn values(self) -> (u32, u32) {
         match self {
-            // The window's own room is fitted before the numbers are read; this is the fallback
-            // size and the sample count that finishes in about a second.
-            Self::Draft => (1920, 1080, 32),
-            Self::Screen720 => (1280, 720, 32),
-            Self::ScreenFullHd => (1920, 1080, 32),
-            Self::ScreenQhd => (2560, 1440, 32),
-            Self::Screen4k => (3840, 2160, 32),
-            Self::PrintA5 => (1748, 2480, 512),
-            Self::Print => (2480, 3508, 512),
-            Self::Photo10x15 => (1181, 1772, 512),
-            Self::Photo13x18 => (1535, 2126, 512),
+            Self::Draft => (1920, 1080),
+            Self::Screen720 => (1280, 720),
+            Self::ScreenFullHd => (1920, 1080),
+            Self::ScreenQhd => (2560, 1440),
+            Self::Screen4k => (3840, 2160),
+            Self::PrintA5 => (1748, 2480),
+            Self::Print => (2480, 3508),
+            Self::Photo10x15 => (1181, 1772),
+            Self::Photo13x18 => (1535, 2126),
         }
     }
 
@@ -294,7 +390,7 @@ impl Preset {
         if let Self::Draft = self {
             return Message::RenderPresetWindow.text(lang).to_owned();
         }
-        let (width, height, _) = self.values();
+        let (width, height) = self.values();
         format!("{width} × {height}")
     }
 
@@ -303,15 +399,30 @@ impl Preset {
         Message::RenderPreset.with(lang, [self.label().text(lang), self.detail(lang).as_str()])
     }
 
+    /// The size and sample count this preset stands for with `camera` selected (Y61): a non-draft
+    /// preset fits the camera's film aspect inside its nominal rectangle.
+    fn values_for(self, camera: Option<model::CameraSize>) -> (u32, u32) {
+        let (width, height) = self.values();
+        match camera {
+            Some(camera) if !matches!(self, Self::Draft) => camera_frame_size(width, height, camera),
+            _ => (width, height),
+        }
+    }
+
     /// The preset the settings currently stand for, or `None` for a custom size or sample count.
     pub fn matching(settings: &Settings) -> Option<Self> {
+        Self::matching_with(settings, None)
+    }
+
+    /// The preset the settings currently stand for when `camera` is the chosen authored camera.
+    pub fn matching_with(settings: &Settings, camera: Option<model::CameraSize>) -> Option<Self> {
         if settings.auto_size {
             return Some(Self::Draft);
         }
         Self::ALL
             .into_iter()
             .filter(|preset| *preset != Self::Draft)
-            .find(|preset| preset.values() == (settings.width, settings.height, settings.samples))
+            .find(|preset| preset.values_for(camera) == (settings.width, settings.height))
     }
 }
 
@@ -445,6 +556,121 @@ impl EnvironmentEdit {
     }
 }
 
+/// The preview performance policy the workspace remembers (Y68).
+///
+/// It selects the preview batch budget and the adaptive resolution band; an explicit Final Render
+/// never changes its full resolution, sample count or quality because of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceMode {
+    /// The smallest adaptive preview and the shortest 8 ms GPU batches for the quickest response.
+    Interactive,
+    /// The default: 8 ms interactive and 16 ms progressive preview batches, adaptive 320–960 px.
+    #[default]
+    Balanced,
+    /// The largest adaptive preview and 256 ms preview batches for maximum throughput.
+    Maximum,
+}
+
+impl PerformanceMode {
+    /// Every mode, in selector order.
+    pub const ALL: [Self; 3] = [Self::Interactive, Self::Balanced, Self::Maximum];
+
+    /// The words the selector prints for this mode.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Interactive => Message::RenderPerformanceInteractive,
+            Self::Balanced => Message::RenderPerformanceBalanced,
+            Self::Maximum => Message::RenderPerformanceMaximum,
+        }
+    }
+
+    /// What the mode means for preview and what it never does to Final Render.
+    pub fn hint(self) -> Message {
+        match self {
+            Self::Interactive => Message::RenderPerformanceInteractiveHint,
+            Self::Balanced => Message::RenderPerformanceBalancedHint,
+            Self::Maximum => Message::RenderPerformanceMaximumHint,
+        }
+    }
+}
+
+/// Which tab of the Render rail is showing (Y60): Setup holds every pre-render choice, Adjust
+/// holds the post-render picture controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderTab {
+    /// Before render: shot, light, quality and materials.
+    #[default]
+    Setup,
+    /// After render: brightness, noise, kept light mix, effects and reset.
+    Adjust,
+}
+
+impl RenderTab {
+    /// Both tabs, in bar order.
+    pub const ALL: [Self; 2] = [Self::Setup, Self::Adjust];
+    /// The word the tab prints.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Setup => Message::RenderTabSetup,
+            Self::Adjust => Message::RenderTabAdjust,
+        }
+    }
+}
+
+/// One quality preset for the render (Y60): Draft, Good (default) or Final; any Advanced edit
+/// makes the settings Custom without rewriting the stored numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QualityPreset {
+    /// Quick framing draft.
+    Draft,
+    /// The fresh default.
+    #[default]
+    Good,
+    /// Final plate quality.
+    Final,
+}
+
+impl QualityPreset {
+    /// Every preset, in segmented order.
+    pub const ALL: [Self; 3] = [Self::Draft, Self::Good, Self::Final];
+    /// The preset's own name.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Draft => Message::RenderQualityDraft,
+            Self::Good => Message::RenderQualityGood,
+            Self::Final => Message::RenderQualityFinal,
+        }
+    }
+    /// The tooltip with the preset's values.
+    pub fn hint(self) -> Message {
+        match self {
+            Self::Draft => Message::RenderQualityDraftHint,
+            Self::Good => Message::RenderQualityGoodHint,
+            Self::Final => Message::RenderQualityFinalHint,
+        }
+    }
+    /// The samples and bounces this preset sets; budget, clamp and neural are zero/off.
+    pub const fn values(self) -> (u32, u32) {
+        match self {
+            Self::Draft => (8, 8),
+            Self::Good => (32, 24),
+            Self::Final => (512, 24),
+        }
+    }
+    /// The preset the current numbers stand for, or `None` for Custom.
+    pub fn matching(settings: &Settings) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| {
+            let (samples, bounces) = preset.values();
+            settings.samples == samples
+                && settings.bounces == bounces
+                && settings.budget_seconds == 0
+                && settings.sample_clamp == 0.0
+                && !settings.neural
+        })
+    }
+}
+
 /// What one render is asked for, as the page edits it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -454,6 +680,8 @@ pub struct Settings {
     pub height: u32,
     /// The samples taken per pixel.
     pub samples: u32,
+    /// Which rail tab is showing (view state, never a render input).
+    pub tab: RenderTab,
     /// The exposure multiplier applied before the filmic curve: `1.0` is the picture as metered,
     /// `2.0` is one photographic stop more light.
     pub exposure: f32,
@@ -481,6 +709,9 @@ pub struct Settings {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub sample_clamp: f32,
+    /// The preview performance policy (Y68): batch budget and adaptive preview resolution;
+    /// the explicit Final Render keeps full quality regardless of this choice.
+    pub performance: PerformanceMode,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -508,6 +739,16 @@ pub struct Settings {
     /// Whether the next run keeps one radiance channel per scene light (Y27), off by default;
     /// the kept picture's Scene lights rows then switch and scale a light without tracing again.
     pub light_mix: bool,
+    /// Whether the render's global fog/haze volume is on (Y72), off by default.
+    pub volume_enabled: bool,
+    /// The volume extinction coefficient in `1/m`.
+    pub volume_density: f32,
+    /// The volume's linear RGB scattering albedo.
+    pub volume_color: [f32; 3],
+    /// The volume's in-scatter brightness in percent (100 is the tracer's 1.0).
+    pub volume_brightness: f32,
+    /// The volume's Henyey-Greenstein anisotropy in percent (-90..=90 is -0.9..=0.9).
+    pub volume_anisotropy: f32,
     /// Which part of the camera frame the render outputs (Y28).
     pub area: RenderArea,
     /// The crop rectangle's first column, in whole pixels of the frame.
@@ -528,16 +769,19 @@ pub struct Settings {
     pub save_format: SaveFormat,
     /// The path Save writes to, when the person chose or typed one; empty asks the file manager.
     pub save_path: String,
+    /// The read-only name of the chosen camera's look profile, when it carries one (U241).
+    pub camera_look: Option<String>,
 }
 
 impl Settings {
     /// The settings a page opens with: a draft, one stop and a soft studio.
     pub fn draft() -> Self {
-        let (width, height, samples) = Preset::Draft.values();
+        let (width, height) = Preset::Draft.values();
         Self {
             width,
             height,
-            samples,
+            samples: 32,
+            tab: RenderTab::Setup,
             exposure: 1.0,
             global_light: false,
             studio: SOFT_STUDIO_PERCENT,
@@ -547,6 +791,7 @@ impl Settings {
             budget_seconds: 0,
             bounces: 24,
             sample_clamp: 0.0,
+            performance: PerformanceMode::Balanced,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -559,6 +804,11 @@ impl Settings {
             vignette: 0.0,
             aberration: 0.0,
             light_mix: false,
+            volume_enabled: false,
+            volume_density: DEFAULT_VOLUME_DENSITY,
+            volume_color: [1.0; 3],
+            volume_brightness: 100.0,
+            volume_anisotropy: 0.0,
             area: RenderArea::Full,
             crop_x: 0,
             crop_y: 0,
@@ -569,6 +819,7 @@ impl Settings {
             environment_error: None,
             save_format: SaveFormat::Png,
             save_path: String::new(),
+            camera_look: None,
         }
     }
 
@@ -594,10 +845,9 @@ impl Settings {
     /// The draft follows the window again, because that is what a draft is for; the print plate
     /// stands at A4's own size and turns the following off.
     pub fn apply(&mut self, preset: Preset) {
-        let (width, height, samples) = preset.values();
+        let (width, height) = preset.values();
         self.width = width;
         self.height = height;
-        self.samples = samples;
         self.auto_size = matches!(preset, Preset::Draft);
         if self.area == RenderArea::Full {
             self.crop_x = 0;
@@ -605,6 +855,54 @@ impl Settings {
             self.crop_width = width;
             self.crop_height = height;
         }
+    }
+
+    /// Applies `preset` while keeping an authored camera's film aspect (Y61). The draft keeps its
+    /// fallback size until the page fits it to the room; every other preset fits inside its nominal
+    /// rectangle so manual sizes and presets never break the camera field.
+    pub fn apply_for_camera(&mut self, preset: Preset, camera: Option<model::CameraSize>) {
+        self.apply(preset);
+        if let (Some(camera), false) = (camera, matches!(preset, Preset::Draft)) {
+            (self.width, self.height) = camera_frame_size(self.width, self.height, camera);
+        }
+        if self.area == RenderArea::Full {
+            self.crop_width = self.width;
+            self.crop_height = self.height;
+        }
+    }
+
+    /// Fits the current size inside an authored camera's film aspect (Y61).
+    pub fn fit_to_camera(&mut self, camera: Option<model::CameraSize>) {
+        if let Some(camera) = camera {
+            (self.width, self.height) = camera_frame_size(self.width, self.height, camera);
+        }
+    }
+
+    /// Applies one quality preset, leaving size, exposure, look, denoise and light mix alone (Y60).
+    pub fn apply_quality(&mut self, preset: QualityPreset) {
+        let (samples, bounces) = preset.values();
+        self.samples = samples;
+        self.bounces = bounces;
+        self.budget_seconds = 0;
+        self.sample_clamp = 0.0;
+        self.neural = false;
+    }
+
+    /// Resets every post-render adjustment to neutral, without tracing or touching the document.
+    pub fn reset_adjustments(&mut self) {
+        self.exposure = 1.0;
+        self.look_curve = LookCurve::Filmic;
+        self.temperature = NEUTRAL_TEMPERATURE;
+        self.tint = 0.0;
+        self.glare = 0.0;
+        self.glare_threshold = 1.0;
+        self.glare_radius = 16.0;
+        self.contrast = 100.0;
+        self.saturation = 100.0;
+        self.vignette = 0.0;
+        self.aberration = 0.0;
+        self.denoise = true;
+        self.denoise_strength = 100.0;
     }
 
     /// Keeps every number inside `bounds`, so the page can never ask for an image the tracer refuses.
@@ -643,6 +941,14 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
+        self.volume_density =
+            finite_or(self.volume_density, DEFAULT_VOLUME_DENSITY).clamp(MIN_VOLUME_DENSITY, MAX_VOLUME_DENSITY);
+        for channel in &mut self.volume_color {
+            *channel = finite_or(*channel, 1.0).clamp(0.0, 1.0);
+        }
+        self.volume_brightness = finite_or(self.volume_brightness, 100.0).clamp(0.0, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        self.volume_anisotropy =
+            finite_or(self.volume_anisotropy, 0.0).clamp(MIN_VOLUME_ANISOTROPY_PERCENT, MAX_VOLUME_ANISOTROPY_PERCENT);
         self.crop_x = self.crop_x.min(bounds.max_side);
         self.crop_y = self.crop_y.min(bounds.max_side);
         self.crop_width = self.crop_width.min(bounds.max_side);
@@ -780,6 +1086,101 @@ pub struct FrameRect {
     pub height: u32,
 }
 
+/// The scene-side identity of the frame a picture was traced from.
+///
+/// The fields mirror the cache key the shell builds when it evaluates a render frame: any edit to
+/// the document, a hidden node, a material or an instance changes one of them and makes the kept
+/// picture a picture of another scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStamp {
+    /// The document revision the frame was built at.
+    pub revision: u64,
+    /// The editor visibility revision.
+    pub visibility: u64,
+    /// The working product, or zero for the root scene.
+    pub product: u64,
+    /// The catalogue directory version.
+    pub directory: u64,
+    /// The material library version.
+    pub materials: u64,
+    /// The interior asset library version.
+    pub interior: u64,
+}
+
+/// The scene inputs a run traced from, other than the page's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneTrace {
+    /// The exact render camera: eye basis, projection and lens.
+    pub camera: scene::Camera,
+    /// The identity of the evaluated render frame.
+    pub frame: FrameStamp,
+}
+
+/// Every pre-render input of a finished picture.
+///
+/// Exposure, the look curve, denoise and the kept per-light mix edit the finished radiance and are
+/// deliberately absent: they re-tone or re-blend the kept picture without tracing another sample.
+/// Everything here changes what the tracer must draw, so changing any field marks the picture out of
+/// date until Render runs again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderInputs {
+    width: u32,
+    height: u32,
+    samples: u32,
+    bounces: u32,
+    sample_clamp: f32,
+    budget_seconds: u32,
+    neural: bool,
+    studio: f32,
+    global_light: bool,
+    light_mix: bool,
+    volume_enabled: bool,
+    volume_density: f32,
+    volume_color: [f32; 3],
+    volume_brightness: f32,
+    volume_anisotropy: f32,
+    area: RenderArea,
+    crop: Option<FrameRect>,
+    region: Option<model::Id>,
+    camera: scene::Camera,
+    frame: FrameStamp,
+    environment: model::Environment,
+}
+
+impl RenderInputs {
+    /// The pre-render inputs `settings` asks for, with the scene trace and document environment.
+    pub fn of(settings: &Settings, trace: SceneTrace, environment: &model::Environment) -> Self {
+        Self {
+            width: settings.width,
+            height: settings.height,
+            samples: settings.samples,
+            bounces: settings.bounces,
+            sample_clamp: settings.sample_clamp,
+            budget_seconds: settings.budget_seconds,
+            neural: settings.neural,
+            studio: settings.studio,
+            global_light: settings.global_light,
+            light_mix: settings.light_mix,
+            volume_enabled: settings.volume_enabled,
+            volume_density: settings.volume_density,
+            volume_color: settings.volume_color,
+            volume_brightness: settings.volume_brightness,
+            volume_anisotropy: settings.volume_anisotropy,
+            area: settings.area,
+            crop: (settings.area == RenderArea::Crop).then_some(FrameRect {
+                x: settings.crop_x,
+                y: settings.crop_y,
+                width: settings.crop_width,
+                height: settings.crop_height,
+            }),
+            region: (settings.area == RenderArea::Region).then_some(settings.region).flatten(),
+            camera: trace.camera,
+            frame: trace.frame,
+            environment: environment.clone(),
+        }
+    }
+}
+
 /// What one run of the place has taken and where it got to: the numbers the status row prints.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -795,6 +1196,8 @@ pub struct Run {
     pub elapsed: Duration,
     /// How much longer it needs, from the samples it has taken; `None` before the first one.
     pub estimate: Option<Duration>,
+    /// Every pre-render input this run traced from.
+    pub inputs: RenderInputs,
 }
 
 impl Run {
@@ -806,10 +1209,11 @@ impl Run {
         self.done.min(self.total) as f32 / self.total as f32
     }
 
-    /// Whether the picture this run published is of the numbers the page offers now: a size or a
-    /// sample count that moved needs another run, while the exposure only re-tones the picture.
-    fn is_current(&self, settings: &Settings) -> bool {
-        (self.width, self.height, self.total) == (settings.width, settings.height, settings.samples)
+    /// Whether the picture this run published is still what the page's current pre-render inputs
+    /// would draw: camera, lens/projection, lights and scene frame, environment, quality, size,
+    /// samples, area and the pre-render switches.
+    fn is_current(&self, settings: &Settings, trace: SceneTrace, environment: &model::Environment) -> bool {
+        self.inputs == RenderInputs::of(settings, trace, environment)
     }
 }
 
@@ -1140,6 +1544,8 @@ pub struct Page<'a> {
     pub camera_free: bool,
     /// The scene's lighting environment from the document (Y32).
     pub environment: &'a model::Environment,
+    /// The camera and frame identity the page would trace right now.
+    pub trace: SceneTrace,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -1150,6 +1556,8 @@ pub struct Page<'a> {
     pub picture: Option<Picture>,
     /// Whether the place holds a finished image the Save button can write.
     pub has_image: bool,
+    /// Whether the kept picture carries a filtered pair that Denoise can blend live (Y60).
+    pub denoise_available: bool,
     /// What the last save of that image did, if one was asked for.
     pub saved: Option<&'a Saved>,
     /// What the picture's drag and wheel do now.
@@ -1297,6 +1705,8 @@ pub enum Action {
     SetMode(PictureMode),
     /// Drop the free camera and return to the scene's own.
     ResetCamera,
+    /// Reset the post-render adjustments and the kept light mix (Y60).
+    ResetAdjustments,
     /// Leave the place and go back to the document.
     Close,
 }
@@ -1309,7 +1719,6 @@ pub enum Action {
 /// takes everything the rail does not (ADR 0250).
 pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
-    let mut action = None;
     let Page {
         scene: _,
         cameras,
@@ -1321,11 +1730,13 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         camera_size,
         camera_free,
         environment,
+        trace,
         settings,
         bounds,
         stage,
         picture,
         has_image,
+        denoise_available,
         saved,
         mode,
         view,
@@ -1333,7 +1744,42 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     } = page;
     settings.sync_environment(environment);
     settings.clamp(bounds);
+    if !has_image && settings.tab == RenderTab::Adjust {
+        settings.tab = RenderTab::Setup;
+    }
+    let mut action = None;
+    let mut mode = mode;
+    let denoise_pending = has_image && settings.denoise && !denoise_available;
+    let stale = !stage.is_running()
+        && (denoise_pending || stage.run().is_some_and(|run| !run.is_current(settings, trace, environment)));
+    if picture.is_none() && mode == PictureMode::Region {
+        // A region needs a picture to drag over: never stay armed without one.
+        mode = PictureMode::View;
+        action = Some(Action::SetMode(PictureMode::View));
+    }
+    let has_picture = picture.is_some();
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            crate::targets::ids::SURFACE_RENDER,
+            Message::RenderTitle.text(lang),
+            crate::targets::TargetKind::Surface,
+        )
+        .value(format!(
+            "tab={} mode={}",
+            match settings.tab {
+                RenderTab::Setup => "setup",
+                RenderTab::Adjust => "adjust",
+            },
+            match mode {
+                PictureMode::View => "view",
+                PictureMode::Region => "region",
+                PictureMode::Camera => "camera",
+            }
+        ))
+        .rect(area.is_positive().then_some(area)),
+    );
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
         ui.set_clip_rect(ui.clip_rect().intersect(area));
@@ -1345,7 +1791,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         // the field and the picture say the same thing, and the picture is never a small render
         // stretched over a big room (U164).
         if !stage.is_running() {
-            fit_draft_to_room(settings, fit_room, ppp, bounds);
+            fit_draft_to_room(settings, fit_room, ppp, bounds, camera_size);
         }
         let base = picture.map(|picture| {
             if draft {
@@ -1363,9 +1809,20 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
             .iter()
             .find(|option| option.choice == camera_selected)
             .map_or_else(|| Message::RenderViewCameraName.text(lang).to_owned(), |option| option.name.clone());
-        if let Some(rect) =
-            paint_picture(ui, room, base, picture, draft, view, settings, region_frame, stage, &camera_name, lang)
-            && let Some(base) = base
+        if let Some(rect) = paint_picture(
+            ui,
+            room,
+            base,
+            picture,
+            draft,
+            view,
+            settings,
+            region_frame,
+            stage,
+            &camera_name,
+            stale,
+            lang,
+        ) && let Some(base) = base
             && let Some(picture) = picture
             && let Some(next) = picture_navigation(
                 ui,
@@ -1379,7 +1836,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         {
             action = Some(next);
         }
-        status_row(ui, status_rect(area), StatusRow { stage, settings, mode, draft, action: &mut action, lang });
+        status_row(ui, status_rect(area), StatusRow { stage, mode, draft, stale, lang });
         let rail = rail_rect(area).shrink2(egui::vec2(GAP, GAP));
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -1397,6 +1854,8 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
                     bounds,
                     stage,
                     has_image,
+                    has_picture,
+                    denoise_available,
                     saved,
                     action: &mut action,
                     lang,
@@ -1416,9 +1875,8 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         }
     }
     if stage.is_running() {
-        // The counter moves on the worker's thread; the page asks for the next frame itself so the
-        // bar keeps up without the shell repainting for the whole run.
-        ui.ctx().request_repaint_after(Duration::from_millis(120));
+        // Y64: progress refreshes at 10 Hz; new snapshots and finished answers notify the shell.
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
     action
 }
@@ -1443,13 +1901,19 @@ fn header_row(ui: &mut Ui, rect: egui::Rect, action: &mut Option<Action>, lang: 
             ui.set_width(width);
             ui.spacing_mut().item_spacing.x = theme::STEP * 2.0;
             ui.add_space(theme::STEP * 2.0);
-            if ui
-                .add_sized(
-                    egui::vec2(back_width, theme::HEADER_CONTROL_HEIGHT),
-                    egui::Button::new(Message::RenderBack.text(lang)),
-                )
-                .clicked()
-            {
+            let back = ui.add_sized(
+                egui::vec2(back_width, theme::HEADER_CONTROL_HEIGHT),
+                egui::Button::new(Message::RenderBack.text(lang)),
+            );
+            crate::targets::register_control(
+                ui.ctx(),
+                "ui.render.back",
+                Message::RenderBack.text(lang),
+                true,
+                None,
+                &back,
+            );
+            if back.clicked() {
                 *action = Some(Action::Close);
             }
             theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT - theme::STEP * 2.0);
@@ -1495,9 +1959,8 @@ fn picture_fit_room(room: egui::Rect) -> egui::Rect {
 /// The status row's own rectangle: one line under the picture, with the progress bar above it.
 pub(crate) fn status_rect(area: egui::Rect) -> egui::Rect {
     let column = picture_column(area);
-    let height = STATUS_HEIGHT + BAR_HEIGHT + GAP;
     egui::Rect::from_min_max(
-        egui::pos2(column.left(), (column.bottom() - height).max(column.top())),
+        egui::pos2(column.left(), (column.bottom() - STATUS_STRIP_HEIGHT).max(column.top())),
         egui::pos2(column.right(), column.bottom()),
     )
 }
@@ -1744,6 +2207,7 @@ fn paint_picture(
     region_frame: Option<FrameRect>,
     stage: &Stage,
     camera_name: &str,
+    stale: bool,
     lang: text::Lang,
 ) -> Option<egui::Rect> {
     paint_backdrop(ui, room);
@@ -1796,6 +2260,17 @@ fn paint_picture(
             Message::RenderRenderingBadge.text(lang).to_owned(),
             theme::accent_fill(ui),
             theme::accent(ui),
+        );
+    }
+    if stale {
+        let offset = if draft { egui::vec2(0.0, 26.0) } else { egui::vec2(0.0, 0.0) };
+        paint_badge(
+            ui,
+            &painter,
+            badge_at + offset,
+            Message::RenderOutOfDate.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::warn(ui),
         );
     }
     Some(rect)
@@ -2049,6 +2524,12 @@ fn picture_navigation(
 /// The largest the pane's floating control bar grows, in points.
 pub(crate) const PANE_BAR_MAX_WIDTH: f32 = 680.0;
 
+/// The largest the compact view switcher above the control bar grows, in points.
+pub(crate) const PANE_SWITCHER_MAX_WIDTH: f32 = 280.0;
+
+/// The height of the compact view switcher band above the control bar (U233).
+pub(crate) const PANE_SWITCHER_HEIGHT: f32 = 32.0;
+
 /// Below this bar width the controls stack onto two centred rows (Y49).
 const PANE_BAR_COMPACT_WIDTH: f32 = 480.0;
 
@@ -2056,38 +2537,48 @@ const PANE_BAR_COMPACT_WIDTH: f32 = 480.0;
 const PANE_BAR_HEIGHT: f32 = 42.0;
 const PANE_COMPACT_BAR_HEIGHT: f32 = 78.0;
 
-/// The live render pane's two rectangles: the room the picture is fitted into and the floating
-/// control bar centred under it (Y49).
+/// The live render pane's three rectangles: the room the picture is fitted into, the compact view
+/// switcher and the floating control bar, each centred under the one above it (Y49, U233).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PaneLayout {
+pub struct PaneLayout {
     /// The picture, empty state and badges live here; the picture is centred and letterboxed in it.
-    pub(crate) room: egui::Rect,
+    pub room: egui::Rect,
+    /// The compact view switcher band clear above the control bar and below the room (U233).
+    pub switcher: egui::Rect,
     /// The compact control bar, centred horizontally in the leaf and clear of the room.
-    pub(crate) bar: egui::Rect,
+    pub bar: egui::Rect,
 }
 
 /// Lays out a live render pane in its leaf rectangle.
 ///
 /// The bar is capped at [`PANE_BAR_MAX_WIDTH`] and centred in the leaf so side panels that cover the
 /// leaf's edges never cover the controls; it stacks into two rows under [`PANE_BAR_COMPACT_WIDTH`].
-/// The picture room takes the rest above the bar, so the floating controls never sit on the image.
-pub(crate) fn pane_layout(area: egui::Rect) -> PaneLayout {
+/// The compact view switcher sits in a fixed band above the bar, and the picture room takes the rest
+/// above them both, so no floating control ever sits on the image (U233).
+pub fn pane_layout(area: egui::Rect) -> PaneLayout {
     let pad = theme::STEP * 2.0;
     let inner = area.shrink(pad);
     if !inner.is_positive() {
-        return PaneLayout { room: area, bar: area };
+        return PaneLayout { room: area, switcher: area, bar: area };
     }
     let width = inner.width().min(PANE_BAR_MAX_WIDTH);
     let compact = width < PANE_BAR_COMPACT_WIDTH;
     let wanted = if compact { PANE_COMPACT_BAR_HEIGHT } else { PANE_BAR_HEIGHT };
-    let height = wanted.min(inner.height() * 0.6);
+    let available = inner.height();
+    let height = wanted.min(available * 0.45);
+    let switcher_height = PANE_SWITCHER_HEIGHT.min(available * 0.2);
+    let gap = theme::STEP;
     let bar = egui::Rect::from_center_size(
         egui::pos2(area.center().x, inner.bottom() - height * 0.5),
         egui::vec2(width, height),
     );
-    let room_bottom = (bar.top() - theme::STEP).max(inner.top());
+    let switcher = egui::Rect::from_center_size(
+        egui::pos2(area.center().x, bar.top() - gap - switcher_height * 0.5),
+        egui::vec2(inner.width().min(PANE_SWITCHER_MAX_WIDTH), switcher_height),
+    );
+    let room_bottom = (switcher.top() - gap).max(inner.top());
     let room = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), room_bottom));
-    PaneLayout { room, bar }
+    PaneLayout { room, switcher, bar }
 }
 
 /// The live render pane a viewport leaf can become: the render image fitted and letterboxed in the
@@ -2108,14 +2599,16 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         camera_settings: _,
         region_frame,
         camera_selected,
-        camera_size: _,
+        camera_size,
         camera_free: _,
         environment,
+        trace,
         settings,
         bounds,
         stage,
         picture,
-        has_image: _,
+        has_image,
+        denoise_available,
         saved: _,
         mode,
         view,
@@ -2135,6 +2628,9 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     painter.rect_filled(area, egui::CornerRadius::ZERO, panel_fill);
     paint_backdrop(ui, room);
     let fit_room = picture_fit_room(room);
+    if !stage.is_running() {
+        fit_draft_to_room(settings, fit_room, ui.ctx().pixels_per_point(), bounds, camera_size);
+    }
     let camera_name = cameras
         .iter()
         .find(|option| option.choice == camera_selected)
@@ -2176,6 +2672,9 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     }
     // Badges: Draft preview / Rendering / Settled, top-left of the picture room.
     let badge_at = egui::pos2(room.left() + theme::STEP, room.top() + theme::STEP);
+    let stale = !stage.is_running()
+        && ((has_image && settings.denoise && !denoise_available)
+            || stage.run().is_some_and(|run| !run.is_current(settings, trace, environment)));
     if draft {
         paint_badge(
             ui,
@@ -2193,6 +2692,20 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
             Message::RenderRenderingBadge.text(lang).to_owned(),
             theme::accent_fill(ui),
             theme::accent(ui),
+        );
+    }
+    if stale {
+        // Y64, Y66: a finished pane picture is tied to the frozen scene and camera snapshot;
+        // changing the document marks it Out of date instead of presenting it as current, even
+        // while it is the interactive or progressive preview picture.
+        let offset = if draft { egui::vec2(0.0, 26.0) } else { egui::vec2(0.0, 0.0) };
+        paint_badge(
+            ui,
+            &painter,
+            badge_at + offset,
+            Message::RenderOutOfDate.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::warn(ui),
         );
     }
     // Picture navigation when this leaf is the active view.
@@ -2254,8 +2767,8 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
                     egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
-                        pane_preset_control(ui, id, settings, lang, &mut action);
-                        pane_samples_control(ui, settings, bounds, lang);
+                        pane_preset_control(ui, id, settings, camera_size, lang, &mut action);
+                        pane_quality_control(ui, id, settings, lang);
                     },
                 );
             } else {
@@ -2264,8 +2777,8 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
                     egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
-                        pane_preset_control(ui, id, settings, lang, &mut action);
-                        pane_samples_control(ui, settings, bounds, lang);
+                        pane_preset_control(ui, id, settings, camera_size, lang, &mut action);
+                        pane_quality_control(ui, id, settings, lang);
                         pane_back_control(ui, lang, &mut action);
                         pane_settings_control(ui, false, lang, &mut action);
                         pane_render_control(ui, stage, lang, &mut action);
@@ -2275,7 +2788,8 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         },
     );
     if stage.is_running() {
-        ui.ctx().request_repaint_after(Duration::from_millis(120));
+        // Y64: pane progress refreshes at 10 Hz; new snapshots notify the shell.
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
     action
 }
@@ -2313,11 +2827,12 @@ fn pane_preset_control(
     ui: &mut Ui,
     id: egui::Id,
     settings: &mut Settings,
+    camera_size: Option<model::CameraSize>,
     lang: text::Lang,
     action: &mut Option<Action>,
 ) {
     let _ = action;
-    let preset_text = Preset::matching(settings)
+    let preset_text = Preset::matching_with(settings, camera_size)
         .map(|preset| preset.label().text(lang).to_owned())
         .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
     egui::ComboBox::from_id_salt(("render.pane.preset", id))
@@ -2328,26 +2843,45 @@ fn pane_preset_control(
                 let row = ui
                     .add(
                         egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
-                            .selected(Preset::matching(settings) == Some(preset))
+                            .selected(Preset::matching_with(settings, camera_size) == Some(preset))
                             .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
                     )
                     .on_hover_text(preset.headline(lang));
                 if row.clicked() {
-                    settings.apply(preset);
+                    settings.apply_for_camera(preset, camera_size);
                     ui.close();
                 }
             }
         });
 }
 
-fn pane_samples_control(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, lang: text::Lang) {
-    ui.label(RichText::new(Message::RenderPaneSamples.text(lang)).small().color(theme::text_dim(ui)));
-    Scrub::new(&mut settings.samples)
-        .decimals(0)
-        .speed(1.0)
-        .range(bounds.min_samples..=bounds.max_samples)
-        .policy(CommitPolicy::Live)
-        .show(ui);
+/// The live pane's one compact Quality preset selector (Y60), replacing the old Samples scrub.
+/// `Custom` appears when the shared Settings carry values outside Draft/Good/Final; the exact
+/// numbers remain in the full Render place's Advanced group.
+fn pane_quality_control(ui: &mut Ui, id: egui::Id, settings: &mut Settings, lang: text::Lang) {
+    ui.label(RichText::new(Message::RenderPaneQuality.text(lang)).small().color(theme::text_dim(ui)));
+    let matching = QualityPreset::matching(settings);
+    let selected_text = matching
+        .map(|preset| preset.label().text(lang).to_owned())
+        .unwrap_or_else(|| Message::RenderQualityCustom.text(lang).to_owned());
+    egui::ComboBox::from_id_salt(("render.pane.quality", id))
+        .width(78.0)
+        .selected_text(RichText::new(selected_text).color(theme::text(ui)))
+        .show_ui(ui, |ui| {
+            for preset in QualityPreset::ALL {
+                let row = ui
+                    .add(
+                        egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
+                            .selected(matching == Some(preset))
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    )
+                    .on_hover_text(preset.hint().text(lang));
+                if row.clicked() {
+                    settings.apply_quality(preset);
+                    ui.close();
+                }
+            }
+        });
 }
 
 fn pane_back_control(ui: &mut Ui, lang: text::Lang, action: &mut Option<Action>) {
@@ -2396,15 +2930,14 @@ fn pane_render_control(ui: &mut Ui, stage: &Stage, lang: text::Lang, action: &mu
 /// running render has one stop and not two.
 struct StatusRow<'a> {
     stage: &'a Stage,
-    settings: &'a Settings,
     mode: PictureMode,
     draft: bool,
-    action: &'a mut Option<Action>,
+    stale: bool,
     lang: text::Lang,
 }
 
 fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
-    let StatusRow { stage, settings, mode, draft, action, lang } = row;
+    let StatusRow { stage, mode, draft, stale, lang } = row;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         ui.spacing_mut().item_spacing.y = theme::STEP;
@@ -2434,32 +2967,11 @@ fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
                 Stage::Failed(reason) => (Message::RenderFailed.with(lang, [reason.clone()]), theme::danger(ui)),
             }
         };
-        ui.horizontal(|ui| {
-            if stage.is_running() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let button =
-                        egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).color(theme::danger(ui)))
-                            .min_size(egui::vec2(84.0, theme::STATUS_HEIGHT));
-                    if ui.add(button).clicked() {
-                        *action = Some(Action::Cancel);
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate())
-                            .on_hover_text(text);
-                    });
-                });
-            } else {
-                ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
-            }
-        });
-        // A size or a sample count that moved after the run is a picture of other numbers: say so
-        // rather than letting a person read the plate as the settings above it (Y6).
-        if !draft
-            && let Some(run) = stage.run()
-            && !run.is_current(settings)
-        {
-            let note = Message::RenderPictureOlder
-                .with(lang, [run.width.to_string(), run.height.to_string(), run.total.to_string()]);
+        ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
+        // A pre-render change marks the held picture out of date; the one Cancel lives in the
+        // fixed action row (Y60).
+        if stale {
+            let note = Message::RenderPictureOlder.text(lang).to_owned();
             ui.add(egui::Label::new(RichText::new(note.clone()).color(theme::warn(ui))).truncate()).on_hover_text(note);
         }
     });
@@ -2498,6 +3010,8 @@ struct Rail<'a> {
     bounds: Bounds,
     stage: &'a Stage,
     has_image: bool,
+    has_picture: bool,
+    denoise_available: bool,
     saved: Option<&'a Saved>,
     action: &'a mut Option<Action>,
     lang: text::Lang,
@@ -2510,6 +3024,12 @@ fn section(ui: &mut Ui, id: &str, title: &str, default_open: bool, add: impl FnO
     let mut open = ui.memory(|memory| memory.data.get_temp::<bool>(state_id)).unwrap_or(default_open);
     let width = ui.available_width().max(0.0);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::click());
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(format!("ui.render.section.{id}"), title, crate::targets::TargetKind::Section)
+            .value(if open { "open" } else { "closed" })
+            .rect(rect.is_positive().then_some(rect)),
+    );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
         let ink = if response.hovered() { theme::text(ui) } else { theme::text_dim(ui) };
@@ -2568,71 +3088,172 @@ fn short_label(text: &str, limit: usize) -> String {
     out
 }
 
-/// The rail beside the picture: the sticky primary action at the bottom and the collapsible
-/// inspector sections above it in the order a render is made (U219).
+/// The rail beside the picture: the Setup/Adjust tabs at the top, the active tab's cards in one
+/// scrolling body, and the fixed action row (Save and Render/Cancel) at the bottom (Y60).
 fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     let lang = rail.lang;
     let rail_width = ui.available_width().max(0.0);
+    render_tabs(ui, rail.settings, rail.has_image, lang);
+    ui.add_space(theme::STEP);
     let remaining = (ui.available_height() - RUN_ROW_HEIGHT).max(0.0);
-    egui::ScrollArea::vertical().id_salt("render.rail").max_height(remaining).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
+    let tab = rail.settings.tab;
+    egui::ScrollArea::vertical()
+        .id_salt(("render.rail", tab as u8))
+        .max_height(remaining)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
             ui.set_width(rail_width);
             ui.spacing_mut().item_spacing.y = theme::STEP;
-            section(ui, "output", Message::RenderCardOutput.text(lang), true, |ui| output_card(ui, rail));
-            section(ui, "camera", Message::RenderCardCamera.text(lang), true, |ui| camera_section(ui, rail));
-            section(ui, "quality", Message::RenderCardQuality.text(lang), true, |ui| {
-                quality_card(ui, rail.settings, rail.bounds, rail.stage, lang);
-            });
-            section(ui, "light", Message::RenderCardLightEnvironment.text(lang), true, |ui| {
-                light_card(ui, rail.settings, lang);
-                ui.add_space(theme::STEP * 2.0);
-                ui.separator();
-                ui.add_space(theme::STEP);
-                environment_card(ui, rail.settings, rail.action, lang);
-                ui.add_space(theme::STEP * 2.0);
-                ui.separator();
-                ui.add_space(theme::STEP);
-                scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang);
-            });
-            section(ui, "save", Message::RenderCardSave.text(lang), true, |ui| {
-                save_card(ui, rail.settings, rail.has_image, rail.saved, rail.action, lang);
-            });
-            section(ui, "materials", Message::MaterialsTitle.text(lang), true, |ui| {
-                materials_card(ui, rail.action, lang);
-            });
-            section(ui, "look", Message::RenderCardLook.text(lang), true, |ui| look_card(ui, rail.settings, lang));
-        },
-    );
+            match tab {
+                RenderTab::Setup => setup_body(ui, rail),
+                RenderTab::Adjust => adjust_body(ui, rail),
+            }
+        });
     ui.set_width(rail_width);
     ui.add_space(theme::STEP);
-    // The one primary action stays fixed at the bottom of the panel: Render while nothing runs,
-    // and the status strip carries Stop/Cancel while it does (U219).
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(rail_width, RUN_ROW_HEIGHT)))
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             ui.set_max_width(rail_width);
-            run_row(ui, rail.settings, rail.bounds, rail.stage, rail.action, lang);
+            run_row(ui, rail.settings, rail.bounds, rail.stage, rail.has_image, rail.action, lang);
         },
     );
 }
 
-/// The Output section: frame area at the top, then resolution/aspect, the three work presets and
-/// the ready sizes (Y50).
-fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
+/// The two tabs at the top of the rail (Y60): Setup always, Adjust only when a finished picture
+/// exists; the disabled reason is the localized `Render first` tooltip and note.
+fn render_tabs(ui: &mut Ui, settings: &mut Settings, has_image: bool, lang: text::Lang) {
+    let width = ui.available_width().max(0.0);
+    let gap = theme::STEP;
+    let cell = ((width - gap) / 2.0).max(48.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for tab in RenderTab::ALL {
+            let selected = settings.tab == tab;
+            let button = egui::Button::new(RichText::new(tab.label().text(lang)).color(theme::text(ui)))
+                .selected(selected)
+                .min_size(egui::vec2(cell, 26.0));
+            let response = ui.add_enabled(tab != RenderTab::Adjust || has_image, button);
+            let response = if tab == RenderTab::Adjust && !has_image {
+                response.on_disabled_hover_text(Message::RenderAdjustDisabledHint.text(lang))
+            } else {
+                response
+            };
+            crate::targets::register(
+                ui.ctx(),
+                crate::targets::Target::new(
+                    format!(
+                        "ui.render.tab.{}",
+                        match tab {
+                            RenderTab::Setup => "setup",
+                            RenderTab::Adjust => "adjust",
+                        }
+                    ),
+                    tab.label().text(lang),
+                    crate::targets::TargetKind::Tab,
+                )
+                .value(if selected { "active" } else { "inactive" })
+                .enabled(tab != RenderTab::Adjust || has_image)
+                .maybe_tooltip(
+                    (tab == RenderTab::Adjust && !has_image)
+                        .then(|| Message::RenderAdjustDisabledHint.text(lang).to_owned()),
+                )
+                .rect(response.rect.is_positive().then_some(response.rect)),
+            );
+            if response.clicked() && (tab != RenderTab::Adjust || has_image) {
+                settings.tab = tab;
+            }
+        }
+    });
+    if !has_image {
+        ui.label(RichText::new(Message::RenderAdjustDisabled.text(lang)).small().color(theme::text_dim(ui)));
+    }
+}
+
+/// The Setup tab body: Shot, Light, Quality and Materials in that order.
+fn setup_body(ui: &mut Ui, rail: &mut Rail<'_>) {
+    let lang = rail.lang;
+    section(ui, "shot", Message::RenderCardShot.text(lang), true, |ui| shot_card(ui, rail));
+    section(ui, "light", Message::RenderCardLight.text(lang), true, |ui| {
+        light_card(ui, rail.settings, lang);
+        ui.add_space(theme::STEP * 2.0);
+        ui.separator();
+        ui.add_space(theme::STEP);
+        let action = &mut *rail.action;
+        environment_card(ui, rail.settings, action, lang);
+        ui.add_space(theme::STEP * 2.0);
+        ui.separator();
+        ui.add_space(theme::STEP);
+        let action = &mut *rail.action;
+        scene_lights_card(ui, rail.settings, rail.lights, action, lang);
+        ui.add_space(theme::STEP * 2.0);
+        ui.separator();
+        ui.add_space(theme::STEP);
+        section(ui, "volume", Message::RenderVolume.text(lang), true, |ui| {
+            volume_card(ui, rail.settings, lang);
+        });
+    });
+    section(ui, "quality", Message::RenderCardQuality.text(lang), true, |ui| {
+        quality_card(ui, rail.settings, rail.bounds, rail.stage, lang);
+    });
+    section(ui, "materials", Message::MaterialsTitle.text(lang), true, |ui| {
+        materials_card(ui, rail.action, lang);
+    });
+}
+
+/// The Adjust tab body: brightness/colour, noise, kept light mix, collapsed effects, reset and
+/// Save options (Y60). The caller only draws it when a finished picture exists.
+fn adjust_body(ui: &mut Ui, rail: &mut Rail<'_>) {
+    let lang = rail.lang;
+    let look_label = match &rail.settings.camera_look {
+        Some(name) => Message::RenderCameraLook.with(lang, [name.clone()]),
+        None => Message::RenderCameraLookOff.text(lang).to_owned(),
+    };
+    ui.label(egui::RichText::new(look_label).small().color(theme::text_dim(ui)));
+    section(ui, "brightness", Message::RenderCardBrightnessColour.text(lang), true, |ui| {
+        adjust_colour_card(ui, rail.settings, lang);
+    });
+    section(ui, "noise", Message::RenderCardNoise.text(lang), true, |ui| {
+        noise_card(ui, rail.settings, rail.denoise_available, lang);
+    });
+    if rail.lights.iter().any(|light| light.mix.is_some()) {
+        let action = &mut *rail.action;
+        section(ui, "light_mix", Message::RenderLightMix.text(lang), true, |ui| {
+            light_mix_card(ui, rail.settings, rail.lights, action, lang);
+        });
+    }
+    section(ui, "effects", Message::RenderCardEffects.text(lang), false, |ui| {
+        effects_card(ui, rail.settings, lang);
+    });
+    ui.add_space(theme::STEP);
+    let reset = egui::Button::new(Message::RenderResetAdjustments.text(lang))
+        .min_size(egui::vec2(ui.available_width().max(0.0), 24.0));
+    if ui.add(reset).on_hover_text(Message::RenderResetAdjustmentsHint.text(lang)).clicked() {
+        rail.settings.reset_adjustments();
+        *rail.action = Some(Action::ResetAdjustments);
+    }
+    section(ui, "save_options", Message::RenderCardSaveOptions.text(lang), true, |ui| {
+        save_card(ui, rail.settings, rail.has_image, rail.saved, rail.action, lang);
+    });
+}
+
+/// The Shot section (Y60): camera, one size preset selector, exact Width/Height and the frame area.
+fn shot_card(ui: &mut Ui, rail: &mut Rail<'_>) {
+    camera_section(ui, rail);
+    ui.add_space(theme::STEP * 2.0);
+    ui.separator();
+    ui.add_space(theme::STEP);
     let settings = &mut *rail.settings;
     let bounds = rail.bounds;
     let action = &mut *rail.action;
     let lang = rail.lang;
     let width = ui.available_width().max(0.0);
-    area_control(ui, settings, action, lang);
-    ui.add_space(theme::STEP * 1.5);
-    ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).strong().small());
-    preset_cards(ui, settings, lang);
-    ui.add_space(theme::STEP);
-    let current = Preset::matching(settings);
+    let has_picture = rail.has_picture;
+    let camera_size = rail.camera_size;
+    ui.label(RichText::new(Message::RenderSize.text(lang)).strong().small());
+    let current = Preset::matching_with(settings, camera_size);
     let selected_text = current
         .map(|preset| preset.headline(lang))
         .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
@@ -2651,19 +3272,12 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
                     );
                     let row = if row.hovered() { row.on_hover_text(text) } else { row };
                     if row.clicked() {
-                        settings.apply(preset);
+                        settings.apply_for_camera(preset, camera_size);
                         ui.close();
                     }
                 }
             });
     });
-    let summary = if settings.auto_size {
-        Message::RenderWindowSummary.with(lang, [settings.samples.to_string()])
-    } else {
-        Message::RenderSizeSummary
-            .with(lang, [settings.width.to_string(), settings.height.to_string(), settings.samples.to_string()])
-    };
-    ui.label(RichText::new(summary).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP);
     let typed_before = (settings.width, settings.height);
     egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
@@ -2684,10 +3298,25 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
         let tallest = bounds.widest(settings.width);
         number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
     });
-    // A size a person typed is theirs: the draft stops following the window.
-    if (settings.width, settings.height) != typed_before {
+    let typed_after = (settings.width, settings.height);
+    if typed_after != typed_before {
         settings.auto_size = false;
+        if let Some(camera) = camera_size {
+            let (width, height) = if typed_after.0 != typed_before.0 && typed_after.1 == typed_before.1 {
+                (settings.width, camera_frame_height(settings.width, camera))
+            } else if typed_after.1 != typed_before.1 && typed_after.0 == typed_before.0 {
+                (camera_frame_width(settings.height, camera), settings.height)
+            } else {
+                camera_frame_size(settings.width, settings.height, camera)
+            };
+            settings.width = width;
+            settings.height = height;
+            settings.clamp(bounds);
+            (settings.width, settings.height) = camera_frame_size(settings.width, settings.height, camera);
+        }
     }
+    ui.add_space(theme::STEP);
+    area_control(ui, settings, has_picture, action, lang);
     if let Some(reason) = settings.area_error(bounds, lang) {
         ui.add(
             egui::Label::new(RichText::new(reason).small().color(theme::danger(ui)))
@@ -2698,7 +3327,13 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
 
 /// The frame-area choice at the top of the rail (Y50): the whole scene, or the region drawn as a
 /// frame over the picture. There are no typed crop numbers and no node dropdown.
-fn area_control(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
+fn area_control(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    has_picture: bool,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
     ui.label(RichText::new(Message::RenderArea.text(lang)).strong().small());
     ui.horizontal_wrapped(|ui| {
         let region = settings.area != RenderArea::Full;
@@ -2706,7 +3341,13 @@ fn area_control(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action
             [(Message::RenderAreaFull.text(lang), !region, false), (Message::RenderAreaCrop.text(lang), region, true)]
         {
             let button = egui::Button::new(label).selected(selected).min_size(egui::vec2(0.0, 24.0));
-            if ui.add(button).clicked() {
+            let response = ui.add_enabled_ui(!is_region || has_picture, |ui| ui.add(button)).inner;
+            let response = if is_region && !has_picture {
+                response.on_disabled_hover_text(Message::RenderAreaNeedsPicture.text(lang))
+            } else {
+                response
+            };
+            if response.clicked() && (!is_region || has_picture) {
                 if is_region {
                     if settings.area != RenderArea::Crop {
                         settings.crop_x = 0;
@@ -2795,7 +3436,12 @@ fn camera_section(ui: &mut Ui, rail: &mut Rail<'_>) {
                 ui,
                 settings.session,
                 *id,
-                crate::ViewCameraState { camera: Some(*id), pinned: false, focus_pick: settings.focus_pick },
+                crate::ViewCameraState {
+                    camera: Some(*id),
+                    pinned: false,
+                    focus_pick: settings.focus_pick,
+                    ..crate::ViewCameraState::default()
+                },
             );
             if let Some(focus) = outcome.focus {
                 **action = Some(Action::Focus(focus));
@@ -2812,138 +3458,105 @@ fn camera_section(ui: &mut Ui, rail: &mut Rail<'_>) {
     }
 }
 
-/// The three work presets as cards with a short description: Draft (window), Preview (Full HD) and
-/// Final (A4 print); the ready-size selector below still reaches every other plate (U219).
-fn preset_cards(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
-    let current = Preset::matching(settings);
-    let choices = [
-        (Preset::Draft, Message::RenderPresetDraft, Message::RenderPresetDraftDesc),
-        (Preset::ScreenFullHd, Message::RenderPresetPreview, Message::RenderPresetPreviewDesc),
-        (Preset::Print, Message::RenderPresetFinal, Message::RenderPresetFinalDesc),
-    ];
-    let width = ui.available_width().max(0.0);
-    for (preset, name, description) in choices {
-        let selected = current == Some(preset);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
-        if ui.is_rect_visible(rect) {
-            let painter = ui.painter().with_clip_rect(rect);
-            let fill = if selected {
-                theme::mix(theme::control(ui), theme::accent(ui), 22)
-            } else if response.hovered() {
-                theme::control_hover(ui)
-            } else {
-                theme::mix(theme::panel(ui), theme::control(ui), 35)
-            };
-            painter.rect(
-                rect,
-                egui::CornerRadius::same(theme::RADIUS),
-                fill,
-                egui::Stroke::new(1.0, if selected { theme::accent(ui) } else { theme::line(ui) }),
-                egui::StrokeKind::Inside,
-            );
-            let inner_width = (rect.width() - theme::STEP * 3.0).max(20.0);
-            let title =
-                painter.layout_no_wrap(name.text(lang).to_owned(), egui::FontId::proportional(12.5), theme::text(ui));
-            let _ = inner_width;
-            painter.galley(
-                egui::pos2(rect.left() + theme::STEP * 1.5, rect.top() + theme::STEP * 1.25),
-                title.clone(),
-                theme::text(ui),
-            );
-            let desc = painter.layout(
-                description.text(lang).to_owned(),
-                egui::FontId::proportional(10.5),
-                theme::text_dim(ui),
-                inner_width,
-            );
-            painter.galley(
-                egui::pos2(rect.left() + theme::STEP * 1.5, rect.bottom() - theme::STEP * 1.25 - desc.size().y),
-                desc.clone(),
-                theme::text_dim(ui),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name.text(lang))
-            });
-        }
-        let response = response.on_hover_text(description.text(lang));
-        if response.clicked() {
-            settings.apply(preset);
-        }
-        ui.add_space(theme::STEP);
-    }
-}
-
-/// The Quality section: samples, bounces, time budget and the denoise pair, with the sample clamp
-/// and the learned pass under Advanced (U219).
+/// The Quality section (Y60): one Draft/Good/Final preset selector (Custom when an Advanced value
+/// differs) and a collapsed Advanced group with the engineering fields.
 fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &Stage, lang: text::Lang) {
-    egui::Grid::new("render.quality").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
-        let number = |ui: &mut Ui,
-                      name: Message,
-                      value: &mut u32,
-                      range: core::ops::RangeInclusive<u32>,
-                      unit: &str,
-                      hint: Option<Message>| {
-            let label = ui.label(name.text(lang));
-            if let Some(hint) = hint {
-                label.on_hover_text(hint.text(lang));
+    let _ = stage;
+    let matching = QualityPreset::matching(settings);
+    let width = ui.available_width().max(0.0);
+    let gap = theme::STEP;
+    let cell = ((width - gap * 2.0) / 3.0).max(48.0);
+    ui.label(RichText::new(Message::RenderQuality.text(lang)).strong().small());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for preset in QualityPreset::ALL {
+            let selected = matching == Some(preset);
+            let response = ui
+                .add(
+                    egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
+                        .selected(selected)
+                        .min_size(egui::vec2(cell, 24.0)),
+                )
+                .on_hover_text(preset.hint().text(lang));
+            if response.clicked() {
+                settings.apply_quality(preset);
             }
-            ui.horizontal(|ui| {
-                let mut scrub = Scrub::new(value).decimals(0).speed(1.0).range(range).policy(CommitPolicy::Live);
-                if !unit.is_empty() {
-                    scrub = scrub.unit(unit);
-                }
-                scrub.show(ui);
-            });
-            ui.end_row();
-        };
-        let _ = stage;
-        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "", None);
-        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s", None);
-        number(
-            ui,
-            Message::RenderBounces,
-            &mut settings.bounces,
-            bounds.min_bounces..=bounds.max_bounces,
-            "",
-            Some(Message::RenderBouncesHint),
-        );
-        ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
-            .on_hover_text(Message::RenderDenoiseHint.text(lang));
-        ui.end_row();
-        ui.label(Message::RenderDenoiseStrength.text(lang));
-        ui.horizontal(|ui| {
-            let enabled = settings.denoise;
-            let outcome = ui
-                .add_enabled_ui(enabled, |ui| {
-                    Scrub::new(&mut settings.denoise_strength)
-                        .decimals(0)
-                        .speed(1.0)
-                        .range(0.0..=100.0)
-                        .unit("%")
-                        .policy(CommitPolicy::Live)
-                        .show(ui)
-                })
-                .inner;
-            if !enabled {
-                outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
-            }
-        });
-        ui.end_row();
+        }
     });
-    if !settings.denoise {
-        ui.add(
-            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
+    let custom = matching.is_none();
+    if custom {
+        ui.label(RichText::new(Message::RenderQualityCustom.text(lang)).small().color(theme::warn(ui)))
+            .on_hover_text(Message::RenderQualityCustomHint.text(lang));
     }
     ui.add_space(theme::STEP);
     egui::CollapsingHeader::new(
         RichText::new(Message::RenderCardAdvanced.text(lang)).strong().small().color(theme::text_dim(ui)),
     )
     .id_salt("render.section.advanced")
-    .default_open(true)
+    .default_open(false)
     .show(ui, |ui| {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderPerformanceMode.text(lang)).color(theme::text(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        )
+        .on_hover_text(settings.performance.hint().text(lang));
+        egui::ComboBox::from_id_salt("render.performance")
+            .width(ui.available_width())
+            .selected_text(settings.performance.label().text(lang))
+            .show_ui(ui, |ui| {
+                for mode in PerformanceMode::ALL {
+                    let selected = settings.performance == mode;
+                    let row = ui
+                        .add(
+                            egui::Button::new(mode.label().text(lang))
+                                .selected(selected)
+                                .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                        )
+                        .on_hover_text(mode.hint().text(lang));
+                    if row.clicked() {
+                        settings.performance = mode;
+                        ui.close();
+                    }
+                }
+            });
+        ui.add_space(theme::STEP);
         egui::Grid::new("render.advanced").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+            let number = |ui: &mut Ui,
+                          name: Message,
+                          value: &mut u32,
+                          range: core::ops::RangeInclusive<u32>,
+                          unit: &str,
+                          hint: Option<Message>| {
+                let label = ui.label(name.text(lang));
+                if let Some(hint) = hint {
+                    label.on_hover_text(hint.text(lang));
+                }
+                ui.horizontal(|ui| {
+                    let mut scrub = Scrub::new(value).decimals(0).speed(1.0).range(range).policy(CommitPolicy::Live);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    scrub.show(ui);
+                });
+                ui.end_row();
+            };
+            number(
+                ui,
+                Message::RenderSamples,
+                &mut settings.samples,
+                bounds.min_samples..=bounds.max_samples,
+                "",
+                None,
+            );
+            number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s", None);
+            number(
+                ui,
+                Message::RenderBounces,
+                &mut settings.bounces,
+                bounds.min_bounces..=bounds.max_bounces,
+                "",
+                Some(Message::RenderBouncesHint),
+            );
             ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
             ui.horizontal(|ui| {
                 Scrub::new(&mut settings.sample_clamp)
@@ -2972,12 +3585,10 @@ fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &St
             ui.end_row();
         });
         if !settings.denoise {
-            for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
-                ui.add(
-                    egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
-                        .wrap_mode(egui::TextWrapMode::Wrap),
-                );
-            }
+            ui.add(
+                egui::Label::new(RichText::new(Message::RenderNeuralOff.text(lang)).small().color(theme::text_dim(ui)))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
         }
     });
 }
@@ -3010,13 +3621,89 @@ fn builtin_hdri_set_label(set: model::BuiltinHdriSet) -> Message {
     }
 }
 
-/// The environment card: the scene's own HDRI map or physical sky (Y32, Y53).
+/// The raw 64 × 32 RGBA preview of a bundled HDRI map, generated from `assets/hdr/<map>.hdr`
+/// into `assets/hdr/previews/` for the standard HDRI picker (Y60).
+fn builtin_hdri_preview(map: model::BuiltinHdri) -> &'static [u8] {
+    match map {
+        model::BuiltinHdri::BrightDaylight => include_bytes!("../../../assets/hdr/previews/01_bright_daylight.rgba"),
+        model::BuiltinHdri::OvercastSoft => include_bytes!("../../../assets/hdr/previews/02_overcast_soft.rgba"),
+        model::BuiltinHdri::WarmSunrise => include_bytes!("../../../assets/hdr/previews/03_warm_sunrise.rgba"),
+        model::BuiltinHdri::BlueHour => include_bytes!("../../../assets/hdr/previews/04_blue_hour.rgba"),
+        model::BuiltinHdri::DarkStudioSoftboxes => {
+            include_bytes!("../../../assets/hdr/previews/05_dark_studio_softboxes.rgba")
+        }
+        model::BuiltinHdri::HighKeyStudio => include_bytes!("../../../assets/hdr/previews/06_high_key_studio.rgba"),
+        model::BuiltinHdri::GoldenWindowLight => {
+            include_bytes!("../../../assets/hdr/previews/07_golden_window_light.rgba")
+        }
+        model::BuiltinHdri::RainyCoolDay => include_bytes!("../../../assets/hdr/previews/08_rainy_cool_day.rgba"),
+        model::BuiltinHdri::VerticalStripReflections => {
+            include_bytes!("../../../assets/hdr/previews/09_vertical_strip_reflections.rgba")
+        }
+        model::BuiltinHdri::HorizontalStripReflections => {
+            include_bytes!("../../../assets/hdr/previews/10_horizontal_strip_reflections.rgba")
+        }
+        model::BuiltinHdri::OverheadSoftboxAndSides => {
+            include_bytes!("../../../assets/hdr/previews/11_overhead_softbox_and_sides.rgba")
+        }
+        model::BuiltinHdri::FourCornerReflectionStudio => {
+            include_bytes!("../../../assets/hdr/previews/12_four_corner_reflection_studio.rgba")
+        }
+        model::BuiltinHdri::WarmCoolSplitStudio => {
+            include_bytes!("../../../assets/hdr/previews/13_warm_cool_split_studio.rgba")
+        }
+        model::BuiltinHdri::SatinMaterialStudio => {
+            include_bytes!("../../../assets/hdr/previews/14_satin_material_studio.rgba")
+        }
+    }
+}
+
+/// The cached egui texture of one bundled HDRI preview (Y60).
+fn builtin_hdri_texture(ctx: &egui::Context, map: model::BuiltinHdri) -> egui::TextureHandle {
+    let id = egui::Id::unique(("render.hdri.preview", map.file_name()));
+    if let Some(handle) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return handle;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([64, 32], builtin_hdri_preview(map));
+    let handle =
+        ctx.load_texture(format!("render.hdri.preview.{}", map.file_name()), image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+    handle
+}
+
+/// Paints a preview swatch for the current environment mode at `size`, returning the hover area.
+fn environment_swatch(ui: &mut Ui, mode: EnvironmentMode, path: &str, size: egui::Vec2) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let builtin = model::BuiltinHdri::from_path(path);
+    if mode == EnvironmentMode::Hdri
+        && let Some(map) = builtin
+    {
+        let texture = builtin_hdri_texture(ui.ctx(), map);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(texture.id(), rect, uv, theme::picture(ui));
+    } else {
+        let fill = match mode {
+            EnvironmentMode::None => theme::control(ui),
+            EnvironmentMode::Hdri => theme::mix(theme::control(ui), theme::accent(ui), 35),
+            EnvironmentMode::Sky => theme::mix(theme::control(ui), theme::warn(ui), 35),
+        };
+        painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    }
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    response
+}
+
+/// The environment card: the scene's own HDRI map or physical sky (Y32, Y53, Y60).
 ///
-/// Every mode's rows stay in place and disabled when another mode is chosen, so switching a mode
-/// never moves a sibling row: one label column, one field width, and the mode row is the only
-/// segmented choice. A committed field dispatches the record through `scene.environment.set`; the
-/// shell owns the command and its undo entry. A bundled standard map is chosen from one labelled
-/// list above the custom path field and commits at once, keeping the draft's rotation and intensity.
+/// The HDRI choice is a picker field with a preview swatch; its popup lists every bundled map with
+/// a 64 × 32 equirect thumbnail, grouped by standard set, and Custom file last. Built-in picks
+/// keep the existing commit-on-pick behavior (one undo entry); a custom file commits on Apply.
 fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
     let mut edit = settings.environment.clone();
     let mut edited = false;
@@ -3032,8 +3719,6 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
                 edit.touch();
                 edited = true;
                 settings.environment_error = None;
-                // None and Sky are ready at once; HDRI waits for a path before Apply commits it,
-                // and stays selected while the person types or browses for the map (U219).
                 if mode == EnvironmentMode::None || mode == EnvironmentMode::Sky || !edit.path.trim().is_empty() {
                     commit_now = true;
                 }
@@ -3044,83 +3729,76 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
     let hdri = edit.mode == EnvironmentMode::Hdri;
     let sky = edit.mode == EnvironmentMode::Sky;
     ui.add_enabled_ui(hdri, |ui| {
-        ui.label(Message::RenderEnvironmentStandard.text(lang))
-            .on_hover_text(Message::RenderEnvironmentStandardHint.text(lang));
-    });
-    ui.add_enabled_ui(hdri, |ui| {
-        let selected_builtin = model::BuiltinHdri::from_path(&edit.path);
-        let selected_text = selected_builtin
-            .map(|map| builtin_hdri_label(map).text(lang))
-            .unwrap_or_else(|| Message::RenderEnvironmentCustomMap.text(lang));
-        let mut chosen: Option<&'static str> = None;
-        egui::ComboBox::from_id_salt("render.environment.standard")
-            .width(ui.available_width())
-            // Every bundled map and both set captions fit without scrolling the list.
-            .height(theme::STEP * 125.0)
-            .selected_text(selected_text)
-            .show_ui(ui, |ui| {
-                ui.set_max_width(ui.available_width().max(160.0));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let row = |ui: &mut Ui, label: &str, selected: bool| -> bool {
-                    ui.add(
-                        egui::Button::new(RichText::new(label).color(theme::text(ui)))
-                            .selected(selected)
-                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
-                    )
-                    .clicked()
-                };
-                let custom = Message::RenderEnvironmentCustomMap.text(lang);
-                if row(ui, custom, selected_builtin.is_none()) {
-                    chosen = Some("");
-                }
-                for set in [model::BuiltinHdriSet::Lighting, model::BuiltinHdriSet::Studio] {
-                    ui.label(RichText::new(builtin_hdri_set_label(set).text(lang)).small().color(theme::text_dim(ui)));
-                    for map in model::BuiltinHdri::ALL.into_iter().filter(|map| map.set() == set) {
-                        let name = builtin_hdri_label(map).text(lang);
-                        if row(ui, name, selected_builtin == Some(map)) {
-                            chosen = Some(map.path());
+        ui.horizontal(|ui| {
+            environment_swatch(ui, edit.mode, &edit.path, egui::vec2(56.0, 28.0))
+                .on_hover_text(Message::RenderEnvironmentSwatch.text(lang));
+            let selected_builtin = model::BuiltinHdri::from_path(&edit.path);
+            let selected_text = selected_builtin
+                .map(|map| builtin_hdri_label(map).text(lang))
+                .unwrap_or_else(|| Message::RenderEnvironmentCustomMap.text(lang));
+            let width = (ui.available_width() - 28.0).max(100.0);
+            let mut chosen: Option<&'static str> = None;
+            egui::ComboBox::from_id_salt("render.environment.picker")
+                .width(width)
+                .height(theme::STEP * 500.0)
+                .selected_text(selected_text)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(width.max(180.0));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let custom = Message::RenderEnvironmentCustomMap.text(lang);
+                    ui.horizontal(|ui| {
+                        environment_swatch(ui, EnvironmentMode::Hdri, "custom.hdr", egui::vec2(40.0, 20.0));
+                        if ui.selectable_label(selected_builtin.is_none(), custom).clicked() {
+                            chosen = Some("");
+                            ui.close();
+                        }
+                    });
+                    for set in [model::BuiltinHdriSet::Lighting, model::BuiltinHdriSet::Studio] {
+                        ui.label(
+                            RichText::new(builtin_hdri_set_label(set).text(lang)).small().color(theme::text_dim(ui)),
+                        );
+                        for map in model::BuiltinHdri::ALL.into_iter().filter(|map| map.set() == set) {
+                            let selected = selected_builtin == Some(map);
+                            let name = builtin_hdri_label(map).text(lang);
+                            ui.horizontal(|ui| {
+                                let texture = builtin_hdri_texture(ui.ctx(), map);
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::hover());
+                                let painter = ui.painter().with_clip_rect(rect);
+                                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                                painter.image(texture.id(), rect, uv, theme::picture(ui));
+                                if ui.selectable_label(selected, name).clicked() {
+                                    chosen = Some(map.path());
+                                    ui.close();
+                                }
+                            });
                         }
                     }
-                }
-            });
-        if let Some(path) = chosen {
-            let path = path.to_owned();
-            if path != edit.path {
-                let builtin = model::BuiltinHdri::from_path(&path).is_some();
-                edit.path = path;
-                edit.touch();
-                edited = true;
-                settings.environment_error = None;
-                if builtin {
-                    commit_now = true;
+                });
+            if let Some(path) = chosen {
+                let path = path.to_owned();
+                if path != edit.path {
+                    let builtin = model::BuiltinHdri::from_path(&path).is_some();
+                    edit.path = path;
+                    edit.touch();
+                    edited = true;
+                    settings.environment_error = None;
+                    if builtin {
+                        commit_now = true;
+                    }
                 }
             }
-        }
-    });
+        });
+    })
+    .response
+    .on_hover_text(Message::RenderEnvironmentPickerHint.text(lang));
     ui.add_enabled_ui(hdri, |ui| {
         ui.label(Message::RenderEnvironmentPath.text(lang));
     });
     ui.horizontal(|ui| {
-        // A swatch beside the path names the chosen source at a glance (U219).
-        let swatch_size = egui::vec2(24.0, 24.0);
-        let (swatch, _) = ui.allocate_exact_size(swatch_size, egui::Sense::hover());
-        let fill = match edit.mode {
-            EnvironmentMode::None => theme::control(ui),
-            EnvironmentMode::Hdri => theme::mix(theme::control(ui), theme::accent(ui), 35),
-            EnvironmentMode::Sky => theme::mix(theme::control(ui), theme::warn(ui), 35),
-        };
-        ui.painter().rect(
-            swatch,
-            egui::CornerRadius::same(theme::RADIUS),
-            fill,
-            egui::Stroke::new(1.0, theme::line(ui)),
-            egui::StrokeKind::Inside,
-        );
-        let swatch_response =
-            ui.interact(swatch, ui.make_persistent_id("render.environment.swatch"), egui::Sense::hover());
-        swatch_response.on_hover_text(Message::RenderEnvironmentSwatch.text(lang));
         let spacing = ui.spacing().item_spacing.x;
-        let fixed = 24.0 + 76.0 + 70.0 + spacing * 4.0;
+        let browse_width = 78.0;
+        let apply_width = 104.0;
+        let fixed = browse_width + apply_width + spacing * 2.0;
         let width = (ui.available_width() - fixed).max(36.0);
         let response = ui.add_enabled(
             hdri,
@@ -3136,13 +3814,13 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             settings.environment_error = None;
         }
         let browse = ui.add_enabled_ui(hdri, |ui| {
-            ui.add_sized(egui::vec2(76.0, 24.0), egui::Button::new(Message::RenderEnvironmentBrowse.text(lang)))
+            ui.add_sized(egui::vec2(browse_width, 24.0), egui::Button::new(Message::RenderEnvironmentBrowse.text(lang)))
         });
         if browse.inner.clicked() {
             *action = Some(Action::BrowseEnvironment);
         }
         let apply = ui.add_enabled_ui(edit.build().is_ok(), |ui| {
-            ui.add_sized(egui::vec2(70.0, 24.0), egui::Button::new(Message::RenderEnvironmentApply.text(lang)))
+            ui.add_sized(egui::vec2(apply_width, 24.0), egui::Button::new(Message::RenderEnvironmentApply.text(lang)))
         });
         if apply.inner.clicked() {
             commit_now = true;
@@ -3258,7 +3936,8 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
     }
 }
 
-/// The lights and the film: the atmosphere, the studio percentage, the exposure and the denoiser.
+/// The lights: global light, atmosphere and studio percentage. Exposure and the film look live in
+/// Adjust (Y60).
 fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
     ui.checkbox(&mut settings.global_light, Message::RenderGlobalLight.text(lang))
         .on_hover_text(Message::RenderGlobalLightHint.text(lang));
@@ -3288,49 +3967,105 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
         });
     });
     ui.add_space(theme::STEP);
-    egui::Grid::new("render.light").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+    ui.horizontal(|ui| {
         ui.label(Message::RenderStudio.text(lang));
-        ui.horizontal(|ui| {
-            let response = ui
-                .add_enabled_ui(settings.global_light, |ui| {
-                    Scrub::new(&mut settings.studio)
-                        .decimals(0)
-                        .speed(1.0)
-                        .range(0.0..=MAX_STUDIO_PERCENT)
-                        .unit("%")
-                        .policy(CommitPolicy::Live)
-                        .show(ui)
-                        .response
-                })
-                .inner;
-            if !settings.global_light {
-                response.on_disabled_hover_text(Message::RenderGlobalLightOff.text(lang));
-            }
-        });
-        ui.end_row();
-        ui.label(Message::RenderExposure.text(lang));
-        ui.horizontal(|ui| {
-            Scrub::new(&mut settings.exposure)
-                .decimals(2)
-                .speed(0.02)
-                .range(0.01..=64.0)
-                .unit("×")
-                .policy(CommitPolicy::Live)
-                .show(ui);
-        });
-        ui.end_row();
+        let response = ui
+            .add_enabled_ui(settings.global_light, |ui| {
+                Scrub::new(&mut settings.studio)
+                    .decimals(0)
+                    .speed(1.0)
+                    .range(0.0..=MAX_STUDIO_PERCENT)
+                    .unit("%")
+                    .policy(CommitPolicy::Live)
+                    .show(ui)
+                    .response
+            })
+            .inner;
+        if !settings.global_light {
+            response.on_disabled_hover_text(Message::RenderGlobalLightOff.text(lang));
+        }
     });
 }
 
-/// The look card: the filmic curve, white balance, glare, contrast and the lens (Y22).
-///
-/// All defaults are neutral and reproduce today's picture; every number is a shared `Scrub` with its
-/// unit outside the box, and the curve is the page's own selector. The card lives in the rail beside
-/// The global light switch and the scene's own lamps, each with its switch.
-///
-/// The built-in global light is off at start: a scene's own lights are the whole lighting until the
-/// person asks for the studio fill or the built-in key. Every light row is the session's visibility
-/// flag, so a switch here and the eye in the tree are the same fact.
+/// The Setup Volume section (Y72): a global fog/haze switch, density, colour, brightness and a
+/// collapsed Advanced anisotropy row. Off by default; fields appear only when switched on.
+fn volume_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    ui.checkbox(&mut settings.volume_enabled, Message::RenderVolumeEnable.text(lang))
+        .on_hover_text(Message::RenderVolumeHint.text(lang));
+    if !settings.volume_enabled {
+        return;
+    }
+    ui.add_space(theme::STEP);
+    egui::Grid::new("render.volume").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderVolumeDensity.text(lang)).on_hover_text(Message::RenderVolumeDensityHint.text(lang));
+        ui.horizontal(|ui| {
+            let response = Scrub::new(&mut settings.volume_density)
+                .decimals(3)
+                .speed(0.01)
+                .range(MIN_VOLUME_DENSITY..=MAX_VOLUME_DENSITY)
+                .unit("1/m")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeDensityHint.text(lang));
+        });
+        ui.end_row();
+        ui.label(Message::RenderVolumeColor.text(lang)).on_hover_text(Message::RenderVolumeColorHint.text(lang));
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.x = 28.0;
+                ui.color_edit_button_rgb(&mut settings.volume_color)
+                    .on_hover_text(Message::RenderVolumeColorHint.text(lang))
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::ColorWell,
+                            true,
+                            Message::RenderVolumeColor.text(lang),
+                        )
+                    });
+            });
+        });
+        ui.end_row();
+        ui.label(Message::RenderVolumeBrightness.text(lang))
+            .on_hover_text(Message::RenderVolumeBrightnessHint.text(lang));
+        ui.horizontal(|ui| {
+            let response = Scrub::new(&mut settings.volume_brightness)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=MAX_VOLUME_BRIGHTNESS_PERCENT)
+                .unit("%")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeBrightnessHint.text(lang));
+        });
+        ui.end_row();
+    });
+    ui.add_space(theme::STEP);
+    egui::CollapsingHeader::new(
+        RichText::new(Message::RenderCardAdvanced.text(lang)).strong().small().color(theme::text_dim(ui)),
+    )
+    .id_salt("render.volume.advanced")
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(Message::RenderVolumeAnisotropy.text(lang))
+                .on_hover_text(Message::RenderVolumeAnisotropyHint.text(lang));
+            let response = Scrub::new(&mut settings.volume_anisotropy)
+                .decimals(0)
+                .speed(1.0)
+                .range(MIN_VOLUME_ANISOTROPY_PERCENT..=MAX_VOLUME_ANISOTROPY_PERCENT)
+                .unit("%")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeAnisotropyHint.text(lang));
+        });
+    });
+}
+
+/// The Setup Scene lights card: the pre-render Multilight switch and each light's session
+/// visibility (Y60). The per-light kept-mix rows live in Adjust.
 fn scene_lights_card(
     ui: &mut Ui,
     settings: &mut Settings,
@@ -3340,76 +4075,81 @@ fn scene_lights_card(
 ) {
     ui.checkbox(&mut settings.light_mix, Message::RenderLightMix.text(lang))
         .on_hover_text(Message::RenderLightMixHint.text(lang));
-    if lights.iter().any(|light| light.mix.is_some()) {
-        ui.add(
-            egui::Label::new(
-                RichText::new(Message::RenderLightMixActive.text(lang)).small().color(theme::text_dim(ui)),
-            )
-            .wrap_mode(egui::TextWrapMode::Wrap),
-        );
-    }
     ui.add_space(theme::STEP);
     if lights.is_empty() {
         ui.label(RichText::new(Message::RenderSceneLightsEmpty.text(lang)).small().color(theme::text_dim(ui)));
-    } else {
-        for light in lights {
-            if let Some(mix) = &light.mix {
-                let mut on = mix.on;
-                let mut strength = mix.strength;
-                let mut colour = mix.colour;
-                let text = short_label(&light.name, 22);
-                let hint = format!(
-                    "{} · {}\n{}",
-                    light.name,
-                    light_kind_label(light.kind, lang),
-                    Message::RenderLightMixRowHint.text(lang)
-                );
-                ui.horizontal(|ui| {
-                    let response = ui.add(egui::Checkbox::new(&mut on, text)).on_hover_text(hint);
-                    if response.changed() {
-                        *action = Some(Action::SetMixLight { id: light.id, on });
-                    }
-                });
-                ui.indent(("render.light.mix", light.id.get()), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let outcome = Scrub::new(&mut strength)
-                            .decimals(0)
-                            .speed(1.0)
-                            .range(0.0..=MAX_MIX_STRENGTH_PERCENT)
-                            .policy(CommitPolicy::Live)
-                            .unit("%")
-                            .show(ui);
-                        let _ = outcome.response.on_hover_text(Message::RenderLightMixStrengthHint.text(lang));
-                        if outcome.commit {
-                            *action = Some(Action::SetMixStrength { id: light.id, percent: strength });
-                        }
-                        let well = ui
-                            .color_edit_button_rgb(&mut colour)
-                            .on_hover_text(Message::RenderLightMixColourHint.text(lang));
-                        if well.changed() {
-                            *action = Some(Action::SetMixColour { id: light.id, colour });
-                        }
-                    });
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    let mut on = light.on;
-                    let text = short_label(&light.name, 22);
-                    let response = ui
-                        .add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text))
-                        .on_hover_text(format!("{} · {}", light.name, light_kind_label(light.kind, lang)));
-                    let response = if light.blocked {
-                        response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
-                    } else {
-                        response
-                    };
-                    if response.changed() {
-                        *action = Some(Action::SetLight { id: light.id, on });
-                    }
-                });
-            }
+        return;
+    }
+    for light in lights {
+        let mut on = light.on;
+        let text = short_label(&light.name, 22);
+        let response = ui.add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text)).on_hover_text(format!(
+            "{} · {}",
+            light.name,
+            light_kind_label(light.kind, lang)
+        ));
+        let response = if light.blocked {
+            response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
+        } else {
+            response
+        };
+        if response.changed() {
+            *action = Some(Action::SetLight { id: light.id, on });
         }
+    }
+}
+
+/// The Adjust kept light-mix rows (Y27, Y60): each light of a mixed render has on/off, strength and
+/// colour; edits recompose the kept picture without tracing.
+fn light_mix_card(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    lights: &[LightOption],
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
+    let _ = settings;
+    ui.label(RichText::new(Message::RenderLightMixActive.text(lang)).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    for light in lights {
+        let Some(mix) = &light.mix else { continue };
+        let mut on = mix.on;
+        let mut strength = mix.strength;
+        let mut colour = mix.colour;
+        let text = short_label(&light.name, 22);
+        let hint = format!(
+            "{} · {}\n{}",
+            light.name,
+            light_kind_label(light.kind, lang),
+            Message::RenderLightMixRowHint.text(lang)
+        );
+        ui.horizontal(|ui| {
+            let response = ui.add(egui::Checkbox::new(&mut on, text)).on_hover_text(hint);
+            if response.changed() {
+                *action = Some(Action::SetMixLight { id: light.id, on });
+            }
+        });
+        ui.indent(("render.light.mix", light.id.get()), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let outcome = Scrub::new(&mut strength)
+                    .decimals(0)
+                    .speed(1.0)
+                    .range(0.0..=MAX_MIX_STRENGTH_PERCENT)
+                    .policy(CommitPolicy::Live)
+                    .unit("%")
+                    .show(ui);
+                let _ = outcome.response.on_hover_text(Message::RenderLightMixStrengthHint.text(lang));
+                if outcome.commit {
+                    *action = Some(Action::SetMixStrength { id: light.id, percent: strength });
+                }
+                let well =
+                    ui.color_edit_button_rgb(&mut colour).on_hover_text(Message::RenderLightMixColourHint.text(lang));
+                if well.changed() {
+                    *action = Some(Action::SetMixColour { id: light.id, colour });
+                }
+            });
+        });
     }
 }
 
@@ -3422,13 +4162,25 @@ fn light_kind_label(kind: model::LightKind, lang: text::Lang) -> String {
     }
 }
 
-/// The look: the curve, white balance, glare and trims (Y22).
-fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+/// Adjust Brightness and colour (Y60): exposure, curve, temperature, tint, contrast and saturation.
+fn adjust_colour_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
     let width = ui.available_width().max(0.0);
-    egui::Grid::new("render.look").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+    egui::Grid::new("render.adjust.colour").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let label = ui.label(Message::RenderExposure.text(lang));
+        let _ = label;
+        ui.horizontal(|ui| {
+            Scrub::new(&mut settings.exposure)
+                .decimals(2)
+                .speed(0.02)
+                .range(0.01..=64.0)
+                .unit("×")
+                .policy(CommitPolicy::Live)
+                .show(ui);
+        });
+        ui.end_row();
         ui.label(Message::RenderLookCurve.text(lang));
         egui::ComboBox::from_id_salt("render.look.curve")
-            .width(72.0f32.min(width))
+            .width(96.0f32.min(width))
             .selected_text(RichText::new(settings.look_curve.label().text(lang)).color(theme::text(ui)))
             .show_ui(ui, |ui| {
                 for curve in LookCurve::ALL {
@@ -3472,6 +4224,81 @@ fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
             "K",
         );
         number(ui, Message::RenderLookTint, &mut settings.tint, 0, 1.0, -MAX_TINT..=MAX_TINT, "%");
+        number(
+            ui,
+            Message::RenderLookContrast,
+            &mut settings.contrast,
+            0,
+            1.0,
+            MIN_CONTRAST_PERCENT..=MAX_CONTRAST_PERCENT,
+            "%",
+        );
+        number(ui, Message::RenderLookSaturation, &mut settings.saturation, 0, 1.0, 0.0..=MAX_SATURATION_PERCENT, "%");
+    });
+}
+
+/// Adjust Noise (Y60): the Denoise tick and strength re-blend the kept pair live; a raw render
+/// without a filtered copy disables strength and points the maker to Render again.
+fn noise_card(ui: &mut Ui, settings: &mut Settings, denoise_available: bool, lang: text::Lang) {
+    ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
+        .on_hover_text(Message::RenderDenoiseHint.text(lang));
+    ui.add_space(theme::STEP);
+    ui.horizontal(|ui| {
+        ui.label(Message::RenderDenoiseStrength.text(lang));
+        let enabled = settings.denoise && denoise_available;
+        let outcome = ui
+            .add_enabled_ui(enabled, |ui| {
+                Scrub::new(&mut settings.denoise_strength)
+                    .decimals(0)
+                    .speed(1.0)
+                    .range(0.0..=100.0)
+                    .unit("%")
+                    .policy(CommitPolicy::Live)
+                    .show(ui)
+            })
+            .inner;
+        if !settings.denoise {
+            outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
+        } else if !denoise_available {
+            outcome.response.on_disabled_hover_text(Message::RenderDenoiseNeedsRender.text(lang));
+        }
+    });
+    if !settings.denoise {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    } else if !denoise_available {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::RenderDenoiseNeedsRender.text(lang)).small().color(theme::warn(ui)),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+}
+
+/// Adjust Effects (Y60), collapsed by default: glare, vignette and chromatic aberration.
+fn effects_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    egui::Grid::new("render.adjust.effects").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let number = |ui: &mut Ui,
+                      name: Message,
+                      value: &mut f32,
+                      decimals: usize,
+                      speed: f64,
+                      range: core::ops::RangeInclusive<f32>,
+                      unit: &str| {
+            ui.label(name.text(lang));
+            ui.horizontal(|ui| {
+                let mut scrub =
+                    Scrub::new(value).decimals(decimals).speed(speed).range(range).policy(CommitPolicy::Live);
+                if !unit.is_empty() {
+                    scrub = scrub.unit(unit);
+                }
+                scrub.show(ui);
+            });
+            ui.end_row();
+        };
         number(ui, Message::RenderLookGlare, &mut settings.glare, 0, 1.0, 0.0..=MAX_GLARE_PERCENT, "%");
         number(
             ui,
@@ -3491,27 +4318,13 @@ fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
             MIN_GLARE_RADIUS..=MAX_GLARE_RADIUS,
             "px",
         );
-        number(
-            ui,
-            Message::RenderLookContrast,
-            &mut settings.contrast,
-            0,
-            1.0,
-            MIN_CONTRAST_PERCENT..=MAX_CONTRAST_PERCENT,
-            "%",
-        );
-        number(ui, Message::RenderLookSaturation, &mut settings.saturation, 0, 1.0, 0.0..=MAX_SATURATION_PERCENT, "%");
         number(ui, Message::RenderLookVignette, &mut settings.vignette, 0, 1.0, 0.0..=MAX_VIGNETTE_PERCENT, "%");
         number(ui, Message::RenderLookAberration, &mut settings.aberration, 0, 1.0, 0.0..=MAX_ABERRATION_PERCENT, "%");
     });
 }
 
-/// The save card: the button that writes the kept picture, and where the last save landed.
-///
-/// A run needs no destination (Y12): the place holds the image it drew, Save is disabled until there
-/// is one, and pressing it asks the system file manager through the same order the scene's own save
-/// uses (ADR 0182). A refused save keeps the image and prints its sentence here, and the long path
-/// wraps inside the card instead of pushing the card wider than the window (U167).
+/// The Save options at the end of Adjust (Y60): output format, destination path, Browse, Copy,
+/// Open folder and the last saved/refusal sentence. The primary Save action is in the fixed row.
 fn save_card(
     ui: &mut Ui,
     settings: &mut Settings,
@@ -3521,7 +4334,6 @@ fn save_card(
     lang: text::Lang,
 ) {
     let width = ui.available_width().max(0.0);
-    // Format: the three encoders the tracer writes (U219).
     egui::Grid::new("render.save.format").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
         ui.label(Message::RenderSaveFormat.text(lang));
         egui::ComboBox::from_id_salt("render.save.format.kind")
@@ -3596,17 +4408,8 @@ fn save_card(
             *action = Some(Action::OpenSaveFolder);
         }
     });
-    ui.add_space(theme::STEP);
-    let button = ui
-        .add_enabled_ui(has_image, |ui| {
-            ui.add_sized(egui::vec2(width, 28.0), egui::Button::new(Message::RenderSaveAs.text(lang)))
-        })
-        .inner;
-    let button = if has_image { button } else { button.on_disabled_hover_text(Message::RenderSaveNothing.text(lang)) };
-    if button.clicked() {
-        *action = Some(Action::Save);
-    }
     if !has_image {
+        ui.add_space(theme::STEP);
         ui.add(
             egui::Label::new(RichText::new(Message::RenderSaveNothing.text(lang)).small().color(theme::text_dim(ui)))
                 .wrap_mode(egui::TextWrapMode::Wrap),
@@ -3640,44 +4443,60 @@ fn materials_card(ui: &mut Ui, action: &mut Option<Action>, lang: text::Lang) {
     );
 }
 
-/// The primary row: Render while nothing runs, Cancel while the run is in flight.
-///
-/// One full-width control in the accent fill, fixed above the cards, so the surface has one primary
-/// action and it is always where the eye returns (U167).
+/// The fixed action row at the bottom of the rail (Y60): secondary Save on the left and primary
+/// Render while idle or Cancel while a run is in flight. It never scrolls and is present on both tabs.
 fn run_row(
     ui: &mut Ui,
     settings: &Settings,
     bounds: Bounds,
     stage: &Stage,
+    has_image: bool,
     action: &mut Option<Action>,
     lang: text::Lang,
 ) {
     let width = ui.available_width().max(0.0);
-    if stage.is_running() {
-        // Cancel lives in the status strip while the run is in flight, so the bottom of the rail
-        // does not repeat a second stop control (U219).
-        let _ = (action, width);
-        return;
-    }
-    let why = settings.refusal_text(bounds, lang);
-    let enabled = why.is_none();
-    let response = ui
-        .allocate_ui_with_layout(egui::vec2(width, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_width(width);
+    let gap = theme::STEP;
+    let save_width = 116.0f32.min(width * 0.45);
+    let primary_width = (width - save_width - gap).max(48.0);
+    ui.allocate_ui_with_layout(egui::vec2(width, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.x = gap;
+        let save_button = egui::Button::new(RichText::new(Message::RenderSaveButton.text(lang)).color(theme::text(ui)))
+            .min_size(egui::vec2(save_width, 32.0));
+        let save = ui.add_enabled(has_image, save_button);
+        let save = if has_image { save } else { save.on_disabled_hover_text(Message::RenderSaveNothing.text(lang)) };
+        if save.clicked() {
+            *action = Some(Action::Save);
+        }
+        if stage.is_running() {
+            let button =
+                egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).strong().color(theme::danger(ui)))
+                    .fill(theme::panel(ui))
+                    .stroke(egui::Stroke::new(1.0, theme::danger(ui)));
+            if ui.add(button.min_size(egui::vec2(primary_width, 32.0))).clicked() {
+                *action = Some(Action::Cancel);
+            }
+        } else {
+            let why = settings.refusal_text(bounds, lang);
+            let enabled = why.is_none();
             let button = egui::Button::new(
                 RichText::new(Message::RenderStart.text(lang)).strong().size(14.0).color(theme::text(ui)),
             )
             .fill(theme::accent_fill(ui))
             .stroke(egui::Stroke::new(1.0, theme::accent(ui)));
-            ui.add_enabled_ui(enabled, |ui| ui.add_sized(egui::vec2(width, 32.0), button)).inner
-        })
-        .inner;
-    let response = if let Some(why) = why.as_deref() { response.on_disabled_hover_text(why) } else { response };
-    if response.clicked() {
-        *action = Some(Action::Render);
-    }
-    if let Some(why) = why {
-        ui.add(egui::Label::new(RichText::new(why).color(theme::text_dim(ui))).wrap_mode(egui::TextWrapMode::Wrap));
+            let response = ui.add_enabled(enabled, button.min_size(egui::vec2(primary_width, 32.0)));
+            let response = if let Some(why) = why.as_deref() { response.on_disabled_hover_text(why) } else { response };
+            if response.clicked() {
+                *action = Some(Action::Render);
+            }
+        }
+    });
+    if !stage.is_running()
+        && let Some(why) = settings.refusal_text(bounds, lang)
+    {
+        ui.add(
+            egui::Label::new(RichText::new(why).small().color(theme::text_dim(ui))).wrap_mode(egui::TextWrapMode::Wrap),
+        );
     }
 }
 
@@ -3712,6 +4531,7 @@ mod tests {
             total,
             elapsed: Duration::from_secs(8),
             estimate: Some(Duration::from_secs(16)),
+            inputs: RenderInputs::of(&Settings::draft(), SceneTrace::default(), &model::Environment::None),
         }
     }
 
@@ -3777,6 +4597,7 @@ mod tests {
         stage: Stage,
         picture: Option<Picture>,
         has_image: bool,
+        denoise_available: bool,
         saved: Option<Saved>,
         mode: PictureMode,
         view: PictureView,
@@ -3787,23 +4608,28 @@ mod tests {
         region_frame: Option<FrameRect>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
+        camera_free: bool,
         environment: model::Environment,
+        trace: SceneTrace,
     }
 
     impl PageRun {
         fn new(stage: Stage, has_image: bool) -> Self {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
             let picture = has_image.then(|| picture(64, 48));
             let cameras = vec![CameraOption {
                 choice: CameraChoice::View,
                 name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
             }];
             Self {
-                ctx: egui::Context::default(),
+                ctx,
                 screen: egui::vec2(1400.0, 900.0),
                 settings: Settings::draft(),
                 stage,
                 picture,
                 has_image,
+                denoise_available: true,
                 saved: None,
                 mode: PictureMode::View,
                 view: PictureView::default(),
@@ -3814,7 +4640,9 @@ mod tests {
                 region_frame: None,
                 camera_selected: CameraChoice::View,
                 camera_size: None,
+                camera_free: false,
                 environment: model::Environment::None,
+                trace: SceneTrace::default(),
             }
         }
 
@@ -3835,13 +4663,15 @@ mod tests {
                         region_frame: self.region_frame,
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
-                        camera_free: false,
+                        camera_free: self.camera_free,
                         environment: &self.environment,
+                        trace: self.trace,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
                         picture: self.picture,
                         has_image: self.has_image,
+                        denoise_available: self.denoise_available,
                         saved: self.saved.as_ref(),
                         mode: self.mode,
                         view: &mut self.view,
@@ -3852,6 +4682,13 @@ mod tests {
             // A test owns the frame's textures: the delta is taken and dropped here, not by a renderer.
             std::mem::take(&mut output.textures_delta).clear();
             (action, output)
+        }
+
+        /// Opens the collapsed Advanced header of the Setup Quality card.
+        fn open_advanced(&mut self) {
+            let label = Message::RenderCardAdvanced.text(crate::language(&self.ctx));
+            let _ = self.click(label);
+            let _ = self.frame(Vec::new());
         }
 
         /// Clicks the widget whose text contains `needle`, the way a pointer does: move, press, release.
@@ -3905,7 +4742,7 @@ mod tests {
         settings.exposure = 2.0;
         settings.studio = 40.0;
         settings.apply(Preset::Print);
-        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 512));
+        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 32));
         assert_eq!(settings.exposure, 2.0, "a preset is not an exposure");
         assert_eq!(settings.studio, 40.0, "and it is not a studio");
     }
@@ -4010,17 +4847,318 @@ mod tests {
         let done = readings(&run(64, 64), text::Lang::En);
         assert!(done.contains("64 of 64 samples"), "{done}");
         assert!(!done.contains("plate"), "a run that drew a picture wrote no file: {done}");
-        // A picture of another size is not the numbers above it.
+        // A picture of another size or sample count is not the numbers above it.
         let mut matching = Settings::draft();
+        let trace = SceneTrace::default();
+        let environment = model::Environment::None;
         let mut same = run(4, 4);
         same.width = matching.width;
         same.height = matching.height;
         same.total = matching.samples;
-        assert!(same.is_current(&matching));
-        same.total = 256;
-        assert!(!same.is_current(&matching), "a plate's samples are not a draft's");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        assert!(same.is_current(&matching, trace, &environment));
         matching.samples = 256;
-        assert!(same.is_current(&matching));
+        assert!(!same.is_current(&matching, trace, &environment), "a plate's samples are not a draft's");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        matching.bounces += 1;
+        assert!(!same.is_current(&matching, trace, &environment), "quality is part of the run's inputs");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        assert!(same.is_current(&matching, trace, &environment));
+    }
+
+    #[test]
+    fn the_status_strip_stays_inside_the_page_at_both_sizes_in_both_themes_and_stages() {
+        // Y59: the fixed bottom strip (progress, readings, Cancel and stale note) never leaves the
+        // page at the default and minimum window sizes, in both themes and both languages.
+        let label = |message: Message, lang: text::Lang| message.text(lang).to_owned();
+        for screen in [egui::vec2(1280.0, 840.0), egui::vec2(640.0, 480.0)] {
+            let page_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+            let strip = status_rect(page_rect);
+            assert!(page_rect.contains_rect(strip), "the strip is inside {screen:?}: {strip:?}");
+            for lang in [text::Lang::En, text::Lang::Ru] {
+                for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+                    for (stage, has_picture) in
+                        [(Stage::Idle, false), (Stage::Running(run(3, 8)), true), (Stage::Done(run(8, 8)), true)]
+                    {
+                        let mut page = PageRun::new(stage.clone(), has_picture);
+                        page.screen = screen;
+                        crate::set_language(&page.ctx, lang);
+                        theme::install_with(&page.ctx, preference, theme::ThemePreset::default(), None);
+                        let (action, output) = page.frame(Vec::new());
+                        assert!(action.is_none(), "no action from a plain frame");
+                        let mut found_text = false;
+                        let mut found_cancel = false;
+                        fn walk(
+                            shape: &egui::Shape,
+                            clip: egui::Rect,
+                            at: egui::Rect,
+                            lang: text::Lang,
+                            found_text: &mut bool,
+                            found_cancel: &mut bool,
+                        ) {
+                            match shape {
+                                egui::Shape::Text(text) => {
+                                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                    let words = text.galley.job.text.as_str();
+                                    let readings = words.contains("samples")
+                                        || words.contains("сэмпл")
+                                        || words == Message::RenderViewHint.text(lang)
+                                        || words == Message::RenderCameraHint.text(lang)
+                                        || words == Message::RenderRegionHint.text(lang);
+                                    let cancel = words == Message::RenderCancel.text(lang);
+                                    if readings || cancel {
+                                        assert!(
+                                            at.contains_rect(rect),
+                                            "`{words}` lies in the page at {at:?}: {rect:?}"
+                                        );
+                                        assert!(
+                                            at.contains_rect(rect) && clip.contains_rect(rect),
+                                            "`{words}` is clipped at {clip:?}: {rect:?}"
+                                        );
+                                        if cancel {
+                                            *found_cancel = true;
+                                        } else {
+                                            *found_text = true;
+                                        }
+                                    }
+                                }
+                                egui::Shape::Vec(shapes) => {
+                                    for shape in shapes {
+                                        walk(shape, clip, at, lang, found_text, found_cancel);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        for clipped in &output.shapes {
+                            walk(
+                                &clipped.shape,
+                                clipped.clip_rect,
+                                page_rect,
+                                lang,
+                                &mut found_text,
+                                &mut found_cancel,
+                            );
+                        }
+                        assert!(found_text, "the strip draws its reading or hint in {stage:?} {lang:?}");
+                        if stage.is_running() {
+                            assert!(found_cancel, "Cancel is drawn while running in {lang:?}");
+                        }
+                        // The Cancel button is clickable at the narrow size too.
+                        if stage.is_running() {
+                            let cancel = label(Message::RenderCancel, lang);
+                            let (_, output) = page.frame(Vec::new());
+                            let at = text_center_where(&output, |text| text == cancel).expect("Cancel is drawn");
+                            assert!(page_rect.contains(at), "Cancel is on screen: {at:?}");
+                            assert_eq!(page.click_at(at), Some(Action::Cancel), "Cancel stays clickable");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_camera_free_label_is_drawn_once_during_free_orbit() {
+        // Y59: the Camera section prints "Free orbit" once, beside the reset control.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        page.cameras = vec![CameraOption {
+            choice: CameraChoice::View,
+            name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+        }];
+        page.camera_selected = CameraChoice::View;
+        page.camera_free = true;
+        let (_, output) = page.frame(Vec::new());
+        let wanted = Message::RenderCameraFree.text(text::Lang::En);
+        let mut count = 0;
+        fn walk(shape: &egui::Shape, wanted: &str, count: &mut usize) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == wanted => *count += 1,
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, wanted, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, wanted, &mut count);
+        }
+        assert_eq!(count, 1, "RenderCameraFree appears once during free orbit, not {count} times");
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderCameraReset.text(text::Lang::En)).is_some(),
+            "the reset control stays beside the label"
+        );
+    }
+
+    #[test]
+    fn frame_region_is_disabled_with_render_first_without_a_picture() {
+        // Y59: Frame region needs a picture to drag over; before Render it is disabled, names the
+        // reason on hover, and a click neither selects the crop area nor enters Region mode.
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            let mut page = PageRun::new(Stage::Idle, false);
+            page.screen = egui::vec2(1400.0, 2800.0);
+            crate::set_language(&page.ctx, lang);
+            page.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let frame_region = Message::RenderAreaCrop.text(lang).to_owned();
+            let (_, output) = page.frame(Vec::new());
+            let at = text_center_where(&output, |text| text == frame_region).expect("Frame region is drawn");
+            let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+            let _ = page.frame(Vec::new());
+            let (_, hovered) = page.frame(Vec::new());
+            let reason = Message::RenderAreaNeedsPicture.text(lang);
+            assert!(
+                text_center_where(&hovered, |text| text == reason).is_some(),
+                "the disabled Frame region names `{reason}` on hover"
+            );
+            assert_eq!(page.click_at(at), None, "a disabled Frame region click asks for nothing");
+            assert_eq!(page.settings.area, RenderArea::Full, "the area stays whole scene");
+            assert_eq!(page.mode, PictureMode::View, "Region mode is not entered without a picture");
+        }
+    }
+
+    #[test]
+    fn every_pre_render_input_marks_the_finished_picture_old() {
+        // Y59: Run::is_current covers every input that needs another trace; post-render tone and
+        // denoise controls stay live and do not mark the picture stale.
+        let mut settings = Settings::draft();
+        settings.auto_size = false;
+        settings.width = 64;
+        settings.height = 48;
+        settings.samples = 4;
+        let camera = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        let trace = SceneTrace { camera, frame: FrameStamp::default() };
+        let environment = model::Environment::None;
+        let inputs = RenderInputs::of(&settings, trace, &environment);
+        let run =
+            Run { width: 64, height: 48, done: 4, total: 4, elapsed: Duration::from_secs(1), estimate: None, inputs };
+        assert!(run.is_current(&settings, trace, &environment));
+
+        let check = |description: &str, settings: &Settings, trace: SceneTrace, environment: &model::Environment| {
+            assert!(!run.is_current(settings, trace, environment), "{description} must mark the picture old");
+        };
+        let changed_size = Settings { width: 80, ..settings.clone() };
+        check("width", &changed_size, trace, &environment);
+        let changed_height = Settings { height: 60, ..settings.clone() };
+        check("height", &changed_height, trace, &environment);
+        let changed_samples = Settings { samples: 8, ..settings.clone() };
+        check("samples", &changed_samples, trace, &environment);
+        let changed_bounces = Settings { bounces: 8, ..settings.clone() };
+        check("bounces", &changed_bounces, trace, &environment);
+        let changed_clamp = Settings { sample_clamp: 100.0, ..settings.clone() };
+        check("sample clamp", &changed_clamp, trace, &environment);
+        let changed_budget = Settings { budget_seconds: 60, ..settings.clone() };
+        check("time budget", &changed_budget, trace, &environment);
+        let changed_neural = Settings { neural: true, ..settings.clone() };
+        check("neural denoise", &changed_neural, trace, &environment);
+        let changed_studio = Settings { studio: 60.0, ..settings.clone() };
+        check("studio", &changed_studio, trace, &environment);
+        let changed_global = Settings { global_light: true, ..settings.clone() };
+        check("global light", &changed_global, trace, &environment);
+        let changed_mix = Settings { light_mix: true, ..settings.clone() };
+        check("light mix", &changed_mix, trace, &environment);
+        let changed_area = Settings { area: RenderArea::Crop, ..settings.clone() };
+        check("frame area", &changed_area, trace, &environment);
+        let crop_base = Settings { area: RenderArea::Crop, ..settings.clone() };
+        let crop_inputs = RenderInputs::of(&crop_base, trace, &environment);
+        let changed_crop = Settings { crop_x: 1, ..crop_base.clone() };
+        assert_ne!(RenderInputs::of(&changed_crop, trace, &environment), crop_inputs);
+        let changed_region = Settings { area: RenderArea::Region, region: model::Id::new(7), ..settings.clone() };
+        let region_inputs = RenderInputs::of(&changed_region, trace, &environment);
+        assert_ne!(region_inputs, run.inputs, "a region node is part of the inputs");
+
+        let other_camera = scene::Camera::new(geom::DVec3::new(10.0, 0.0, 0.0), 2_500.0).expect("another camera");
+        check("camera", &settings, SceneTrace { camera: other_camera, frame: FrameStamp::default() }, &environment);
+        let lensed = camera.with_lens(12.0, 1_200.0).expect("a lens");
+        check("lens", &settings, SceneTrace { camera: lensed, frame: FrameStamp::default() }, &environment);
+        let ortho = camera.with_projection(scene::Projection::Orthographic { height: 1_000.0 });
+        check("projection", &settings, SceneTrace { camera: ortho, frame: FrameStamp::default() }, &environment);
+        for (name, frame) in [
+            ("scene revision / lights", FrameStamp { revision: 1, ..FrameStamp::default() }),
+            ("visibility", FrameStamp { visibility: 1, ..FrameStamp::default() }),
+            ("product", FrameStamp { product: 2, ..FrameStamp::default() }),
+            ("directory", FrameStamp { directory: 1, ..FrameStamp::default() }),
+            ("materials", FrameStamp { materials: 1, ..FrameStamp::default() }),
+            ("interior", FrameStamp { interior: 1, ..FrameStamp::default() }),
+        ] {
+            check(name, &settings, SceneTrace { camera, frame }, &environment);
+        }
+        let hdri = model::Environment::hdri("map.hdr", units::Degrees::ZERO, 1.0).expect("an environment");
+        check("environment", &settings, trace, &hdri);
+
+        // Post-render controls re-tone or re-blend the kept picture and must not mark it old.
+        let exposure = Settings { exposure: 2.0, ..settings.clone() };
+        assert!(run.is_current(&exposure, trace, &environment), "exposure re-tones the kept image");
+        let denoise = Settings { denoise: false, denoise_strength: 50.0, ..settings.clone() };
+        assert!(run.is_current(&denoise, trace, &environment), "denoise re-blends the kept image");
+        let look = Settings { contrast: 120.0, temperature: 5_000.0, ..settings.clone() };
+        assert!(run.is_current(&look, trace, &environment), "the look re-tones the kept image");
+    }
+
+    #[test]
+    fn the_status_row_says_when_a_pre_render_change_made_the_picture_old() {
+        // Y59: the UI shows the stale note after a camera, light/frame, environment or quality
+        // change, and keeps it hidden while the picture matches.
+        let mut page = PageRun::new(Stage::Idle, true);
+        page.screen = egui::vec2(1400.0, 1600.0);
+        page.settings.auto_size = false;
+        page.settings.width = 64;
+        page.settings.height = 48;
+        page.settings.samples = 4;
+        page.picture = Some(Picture {
+            texture: egui::TextureId::Managed(7),
+            width: 64,
+            height: 48,
+            frame: PictureFrame::full(64, 48),
+        });
+        let note = Message::RenderPictureOlder.text(text::Lang::En);
+        let inputs = RenderInputs::of(&page.settings, page.trace, &page.environment);
+        page.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == note).is_none(), "a fresh picture has no stale note");
+
+        let stale = |page: &mut PageRun, stale: bool| {
+            let (_, output) = page.frame(Vec::new());
+            let shown = text_center_where(&output, |text| text == note).is_some();
+            assert_eq!(shown, stale, "the stale note should be {stale}");
+        };
+        page.trace.camera = scene::Camera::new(geom::DVec3::new(50.0, 0.0, 0.0), 2_500.0).expect("a camera");
+        stale(&mut page, true);
+        page.trace.camera = SceneTrace::default().camera;
+        stale(&mut page, false);
+
+        page.trace.frame.visibility += 1;
+        stale(&mut page, true);
+        page.trace.frame = FrameStamp::default();
+        stale(&mut page, false);
+
+        page.environment = model::Environment::hdri("map.hdr", units::Degrees::ZERO, 1.0).expect("an environment");
+        stale(&mut page, true);
+        page.environment = model::Environment::None;
+        stale(&mut page, false);
+
+        page.settings.bounces += 1;
+        stale(&mut page, true);
+        page.settings.bounces -= 1;
+        stale(&mut page, false);
+
+        page.settings.light_mix = true;
+        stale(&mut page, true);
+        page.settings.light_mix = false;
+        stale(&mut page, false);
+
+        page.settings.width = 80;
+        stale(&mut page, true);
     }
 
     #[test]
@@ -4028,7 +5166,7 @@ mod tests {
         // The whole clause a person feels (Y12): Render starts with nothing chosen, Save is disabled
         // until a run has an image, and once it has one the same press asks where the file goes.
         let render = Message::RenderStart.text(text::Lang::En);
-        let save = Message::RenderSaveAs.text(text::Lang::En);
+        let save = Message::RenderSaveButton.text(text::Lang::En);
 
         let mut idle = PageRun::new(Stage::Idle, false);
         idle.screen = egui::vec2(1400.0, 2800.0);
@@ -4037,6 +5175,7 @@ mod tests {
 
         let mut done = PageRun::new(Stage::Done(run(4, 4)), true);
         done.screen = egui::vec2(1400.0, 2800.0);
+        done.settings.tab = RenderTab::Adjust;
         assert_eq!(done.click(save), Some(Action::Save), "a finished picture is saved where the person says");
 
         // A save that refused keeps the image and says why; the button is pressed again.
@@ -4080,6 +5219,7 @@ mod tests {
                         camera_size: None,
                         camera_free: false,
                         environment: &model::Environment::None,
+                        trace: SceneTrace::default(),
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
@@ -4090,6 +5230,7 @@ mod tests {
                             frame: PictureFrame::full(1600, 800),
                         }),
                         has_image: true,
+                        denoise_available: true,
                         saved: None,
                         mode: PictureMode::View,
                         view: &mut view,
@@ -4141,11 +5282,13 @@ mod tests {
                             camera_size: None,
                             camera_free: false,
                             environment: &model::Environment::None,
+                            trace: SceneTrace::default(),
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
                             picture,
                             has_image: picture.is_some(),
+                            denoise_available: true,
                             saved: Some(&Saved::Written("plate.png".into())),
                             mode: PictureMode::View,
                             view: &mut view,
@@ -4216,6 +5359,24 @@ mod tests {
         }
         let (released, _) = page.frame(vec![press(false, end)]);
         assert_eq!(released, Some(Action::Camera(CameraMove::Settled)), "letting go settles the camera");
+
+        // Camera mode also gives the wheel to the render camera, not to the picture viewer (Y58).
+        page.view = PictureView::default();
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let (wheeled, _) = page.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        match wheeled {
+            Some(Action::Camera(CameraMove::Zoom { points })) => {
+                assert!(points > 0.0, "the wheel asks the shell to zoom the render camera: {points}");
+            }
+            other => panic!("a camera-mode wheel asked for {other:?}"),
+        }
+        assert_eq!(page.view, PictureView::default(), "and the picture itself did not move");
     }
 
     #[test]
@@ -4299,9 +5460,95 @@ mod tests {
     }
 
     #[test]
+    fn the_volume_section_starts_off_and_edits_the_page_settings_in_both_languages() {
+        // Y72: the Volume section lives at the end of Setup's Light card, starts OFF with its fields
+        // hidden, and edits only the render settings (no document revision path exists here).
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 2000.0);
+        assert!(!page.settings.volume_enabled, "the volume starts off");
+        assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
+        assert_eq!(page.settings.volume_color, [1.0; 3]);
+        assert_eq!(page.settings.volume_brightness, 100.0);
+        assert_eq!(page.settings.volume_anisotropy, 0.0);
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            crate::set_language(&page.ctx, lang);
+            let (_, output) = page.frame(Vec::new());
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolume.text(lang)).is_some(),
+                "the Volume section is drawn in {lang:?}"
+            );
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolumeEnable.text(lang)).is_some(),
+                "the switch is visible in {lang:?}"
+            );
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolumeDensity.text(lang)).is_none(),
+                "the fields stay hidden while off in {lang:?}"
+            );
+        }
+        crate::set_language(&page.ctx, text::Lang::En);
+        assert_eq!(page.click(Message::RenderVolumeEnable.text(text::Lang::En)), None);
+        assert!(page.settings.volume_enabled, "the switch turns the volume on");
+        let (_, output) = page.frame(Vec::new());
+        for label in [
+            Message::RenderVolumeDensity,
+            Message::RenderVolumeColor,
+            Message::RenderVolumeBrightness,
+            Message::RenderCardAdvanced,
+        ] {
+            assert!(
+                text_center_where(&output, |text| text == label.text(text::Lang::En)).is_some(),
+                "`{label:?}` is drawn when the volume is on"
+            );
+        }
+        crate::set_language(&page.ctx, text::Lang::Ru);
+        let (_, output) = page.frame(Vec::new());
+        for label in [Message::RenderVolumeDensity, Message::RenderVolumeColor, Message::RenderVolumeBrightness] {
+            assert!(
+                text_center_where(&output, |text| text == label.text(text::Lang::Ru)).is_some(),
+                "the Russian `{label:?}` row is drawn"
+            );
+        }
+        // Hostile numbers clamp to the page's ranges instead of reaching the tracer.
+        page.settings.volume_density = f32::NAN;
+        page.settings.volume_color = [2.0, -1.0, f32::INFINITY];
+        page.settings.volume_brightness = 999.0;
+        page.settings.volume_anisotropy = -500.0;
+        page.settings.clamp(bounds());
+        assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
+        assert_eq!(page.settings.volume_color, [1.0, 0.0, 1.0]);
+        assert_eq!(page.settings.volume_brightness, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        assert_eq!(page.settings.volume_anisotropy, MIN_VOLUME_ANISOTROPY_PERCENT);
+    }
+
+    #[test]
+    fn a_volume_edit_marks_a_picture_out_of_date() {
+        let trace = SceneTrace::default();
+        let environment = model::Environment::None;
+        let mut settings = Settings::draft();
+        let before = RenderInputs::of(&settings, trace, &environment);
+        settings.volume_enabled = true;
+        let enabled = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(before, enabled, "enabling volume changes the traced inputs");
+        settings.volume_density = 0.3;
+        let denser = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(enabled, denser, "density changes the traced inputs");
+        settings.volume_color = [0.5, 0.7, 0.9];
+        let tinted = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(denser, tinted, "colour changes the traced inputs");
+        settings.volume_brightness = 150.0;
+        let brighter = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(tinted, brighter, "brightness changes the traced inputs");
+        settings.volume_anisotropy = 20.0;
+        let forward = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(brighter, forward, "anisotropy changes the traced inputs");
+    }
+
+    #[test]
     fn the_light_mix_switch_and_the_scene_light_rows_edit_the_kept_mix() {
-        // Y27: the Light mix tick is the next render's opt-in; once a mixed picture is kept, a
-        // light row's switch and its strength edit the kept mix instead of session visibility.
+        // Y27/Y60: Multilight is the pre-render opt-in in Setup; scene lights keep their visibility
+        // rows there, while the per-light on/off, strength and colour rows live in Adjust when a
+        // mixed picture is kept.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 2000.0);
         let sun = model::Id::new(6909).expect("a light id");
@@ -4331,16 +5578,16 @@ mod tests {
             "the Light mix tick changes the next run's setting, not a document fact"
         );
         assert!(page.settings.light_mix, "the tick bends the render setting");
+        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
+
+        page.settings.tab = RenderTab::Adjust;
         let (_, output) = page.frame(Vec::new());
         assert!(
             text_center_where(&output, |text| text == Message::RenderLightMixActive.text(text::Lang::En)).is_some(),
-            "the card says the rows edit the kept mix, not the scene's lights"
+            "the Adjust card says the rows edit the kept mix, not the scene's lights"
         );
-        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
         assert_eq!(page.click("Лампа"), Some(Action::SetMixLight { id: lamp, on: false }));
 
-        // The strength field sits under the mixed light's name, shows 100 %, and a typed 40 asks
-        // the shell for a strength of 40 percent of the light as traced.
         let (_, output) = page.frame(Vec::new());
         let lamp_at = text_center_where(&output, |text| text == "Лампа").expect("the mix light row");
         let field = text_center_near(&output, "100", lamp_at.y).expect("the strength field");
@@ -4363,7 +5610,6 @@ mod tests {
         let _ = page.frame(vec![egui::Event::Text("40".to_owned())]);
         let action = page.frame(vec![enter()]).0;
         assert_eq!(action, Some(Action::SetMixStrength { id: lamp, percent: 40.0 }));
-        // The page never mutates a panel or a light: the action names only the shell edit.
         assert!(matches!(action, Some(Action::SetMixStrength { .. })));
     }
 
@@ -4405,11 +5651,13 @@ mod tests {
                             camera_size: None,
                             camera_free: false,
                             environment: &model::Environment::None,
+                            trace: SceneTrace::default(),
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
                             picture: None,
                             has_image: false,
+                            denoise_available: true,
                             saved: None,
                             mode: PictureMode::View,
                             view: &mut view,
@@ -4637,7 +5885,8 @@ mod tests {
     fn the_frame_area_offers_whole_scene_and_drawn_region_without_numbers_or_node_picker() {
         // Y50: the area controls sit at the top, the selector offers Whole scene / Frame region, and
         // choosing the region arms the picture drag; typed crop coordinates and the node dropdown are gone.
-        let mut page = PageRun::new(Stage::Idle, false);
+        // Y59: a picture is present, because Frame region is disabled before the first render.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 1600.0);
         page.regions = vec![
             RegionOption { id: model::Id::new(7).expect("a node id"), name: "Door".to_owned() },
@@ -4717,22 +5966,27 @@ mod tests {
         let mut settings = Settings::draft();
         assert_eq!(Preset::matching(&settings), Some(Preset::Draft), "the draft follows the window");
         for preset in Preset::ALL {
-            let (width, height, samples) = preset.values();
+            let (width, height) = preset.values();
             let limits = bounds();
             assert!((limits.min_side..=limits.max_side).contains(&width), "{preset:?} width");
             assert!((limits.min_side..=limits.max_side).contains(&height), "{preset:?} height");
             assert!(u64::from(width) * u64::from(height) <= limits.max_pixels, "{preset:?} pixels");
-            assert!((limits.min_samples..=limits.max_samples).contains(&samples), "{preset:?} samples");
         }
         settings.apply(Preset::Screen4k);
-        assert_eq!((settings.width, settings.height, settings.samples), (3840, 2160, 32));
+        assert_eq!(
+            (settings.width, settings.height, settings.samples),
+            (3840, 2160, 32),
+            "size preset leaves quality samples alone"
+        );
         assert_eq!(Preset::matching(&settings), Some(Preset::Screen4k));
         settings.apply(Preset::Print);
         assert_eq!(Preset::matching(&settings), Some(Preset::Print));
         settings.apply(Preset::Photo10x15);
         assert_eq!((settings.width, settings.height), (1181, 1772));
         settings.samples = 17;
-        assert_eq!(Preset::matching(&settings), None, "edited numbers are the person's own size");
+        assert_eq!(Preset::matching(&settings), Some(Preset::Photo10x15), "editing quality leaves the size preset");
+        settings.width = 1000;
+        assert_eq!(Preset::matching(&settings), None, "edited size numbers are the person's own size");
     }
 
     #[test]
@@ -4779,6 +6033,7 @@ mod tests {
         // in the same order on both sides of the tick.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 2800.0);
+        page.settings.tab = RenderTab::Adjust;
         let denoise = Message::RenderDenoise.text(text::Lang::En);
         let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
         let reason = Message::RenderDenoiseOff.text(text::Lang::En);
@@ -4851,11 +6106,12 @@ mod tests {
     #[test]
     fn the_bounces_and_clamp_rows_are_in_the_frame_card_and_clamp_their_ranges() {
         let mut page = PageRun::new(Stage::Idle, false);
-        page.screen = egui::vec2(1400.0, 1200.0);
+        page.screen = egui::vec2(1400.0, 5000.0);
         assert_eq!(page.settings.bounces, 24, "a render opens at the depth earlier builds traced");
         assert_eq!(page.settings.sample_clamp, 0.0, "and no firefly clamp");
         let bounces_label = Message::RenderBounces.text(text::Lang::En);
         let clamp_label = Message::RenderClamp.text(text::Lang::En);
+        page.open_advanced();
         let (_, output) = page.frame(Vec::new());
         let bounces_at = text_center_where(&output, |text| text == bounces_label).expect("the bounces row is drawn");
         let _ = text_center_near(&output, "24", bounces_at.y).expect("the bounce limit starts at 24");
@@ -4901,6 +6157,45 @@ mod tests {
     }
 
     #[test]
+    fn the_performance_mode_row_replaces_gpu_load_in_advanced_and_offers_three_modes() {
+        // Y68: the removed GPU load percent setting is replaced by explicit preview performance
+        // modes in both languages. The selector lives under Advanced, defaults to Balanced and
+        // switching a mode changes view state only.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 4000.0);
+        assert_eq!(page.settings.performance, PerformanceMode::Balanced, "a render opens Balanced");
+        page.open_advanced();
+        let (_, output) = page.frame(Vec::new());
+        for removed in ["GPU load", "Нагрузка GPU"] {
+            assert!(
+                text_center_where(&output, |text| text == removed).is_none(),
+                "the removed GPU load row is not drawn"
+            );
+        }
+        let label = Message::RenderPerformanceMode.text(text::Lang::En);
+        assert!(text_center_where(&output, |text| text == label).is_some(), "the performance row is drawn");
+        let selected = Message::RenderPerformanceBalanced.text(text::Lang::En);
+        assert!(text_center(&output, selected).is_some(), "the default Balanced mode is readable");
+        // Open the selector and choose Maximum; the draft holds it in place and for the next frame.
+        assert_eq!(page.click(selected), None);
+        let maximum = Message::RenderPerformanceMaximum.text(text::Lang::En);
+        assert_eq!(page.click(maximum), None);
+        assert_eq!(page.settings.performance, PerformanceMode::Maximum);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, maximum).is_some(), "the chosen mode stays on the row");
+        // Russian labels are both present in the table for the same control.
+        for mode in PerformanceMode::ALL {
+            assert!(!mode.label().text(text::Lang::Ru).is_empty());
+            assert!(!mode.hint().text(text::Lang::Ru).is_empty());
+        }
+        // A preset keeps the workspace performance choice.
+        let mut settings = Settings::draft();
+        settings.performance = PerformanceMode::Interactive;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.performance, PerformanceMode::Interactive);
+    }
+
+    #[test]
     fn the_time_budget_field_is_beside_the_samples_and_clamps_its_range() {
         // Y21: one Scrub row beside Samples in the Frame card, unit s outside, 0..=3600, default 0,
         // typed into the shared field and clamped in Settings::clamp.
@@ -4908,6 +6203,7 @@ mod tests {
         page.screen = egui::vec2(1400.0, 2800.0);
         assert_eq!(page.settings.budget_seconds, 0, "a draft opens with no time limit");
         let label = Message::RenderTimeBudget.text(text::Lang::En);
+        page.open_advanced();
         let (_, output) = page.frame(Vec::new());
         let at = text_center_where(&output, |text| text == label).expect("the time budget row is drawn");
         let field = text_center_near(&output, "0", at.y).expect("the budget field starts at zero");
@@ -4957,11 +6253,12 @@ mod tests {
         // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
         // a reason while Denoise is off; the rows and their order stay the same in both states.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 2800.0);
+        page.screen = egui::vec2(1400.0, 5000.0);
         assert!(!page.settings.neural, "the learned filter opens off");
         let label = Message::RenderNeural.text(text::Lang::En);
         let reason = Message::RenderNeuralOff.text(text::Lang::En);
         let next = Message::RenderNeuralNext.text(text::Lang::En);
+        page.open_advanced();
         let (_, output) = page.frame(Vec::new());
         let at = text_center_where(&output, |text| text == label).expect("the learned switch is drawn");
         let next_at = text_center(&output, next).expect("the next-render note is drawn in the switch's row");
@@ -5003,6 +6300,7 @@ mod tests {
         // the page and live in the page's own settings.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 2800.0);
+        page.settings.tab = RenderTab::Adjust;
         assert!(page.settings.look_is_neutral(), "the page opens on today's picture");
         let (_, output) = page.frame(Vec::new());
         let label = Message::RenderLookTemperature.text(text::Lang::En);
@@ -5112,6 +6410,7 @@ mod tests {
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,
                                 environment: &model::Environment::None,
+                                trace: SceneTrace::default(),
                                 settings: &mut settings,
                                 bounds: bounds(),
                                 stage: &stage,
@@ -5122,6 +6421,7 @@ mod tests {
                                     frame: PictureFrame::full(2480, 3508),
                                 }),
                                 has_image: true,
+                                denoise_available: true,
                                 saved: Some(&saved),
                                 mode: PictureMode::View,
                                 view: &mut view,
@@ -5167,15 +6467,15 @@ mod tests {
         // picture is never enlarged past the pixels it was rendered with.
         let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(943.0, 530.0));
         let mut settings = Settings::draft();
-        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), None);
         assert_eq!((settings.width, settings.height), (943, 530), "the draft is the room's own pixels");
 
-        fit_draft_to_room(&mut settings, room, 2.0, bounds());
+        fit_draft_to_room(&mut settings, room, 2.0, bounds(), None);
         assert_eq!((settings.width, settings.height), (1886, 1060), "and scales with the display's pixels");
 
         // A huge room is capped and stays inside the tracer's bounds.
         let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
-        fit_draft_to_room(&mut settings, huge, 1.0, bounds());
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds(), None);
         assert_eq!(settings.width.max(settings.height), AUTO_DRAFT_LONG_SIDE);
         assert!(u64::from(settings.width) * u64::from(settings.height) <= bounds().max_pixels);
 
@@ -5183,7 +6483,7 @@ mod tests {
         settings.apply(Preset::Print);
         assert!(!settings.auto_size);
         let print = (settings.width, settings.height);
-        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), None);
         assert_eq!((settings.width, settings.height), print, "a print plate does not follow the window");
         settings.apply(Preset::Draft);
         assert!(settings.auto_size);
@@ -5197,6 +6497,63 @@ mod tests {
         let fitted =
             native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), 800, 400, 1.0);
         assert_eq!(fitted.size(), egui::vec2(100.0, 50.0));
+    }
+
+    #[test]
+    fn a_camera_mode_draft_and_size_keep_the_cameras_film_aspect() {
+        // Y61: a 4500 x 3000 camera is 3:2, so a 1568 x 863 window room fits a 3:2 frame, not 16:9.
+        let camera = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_568.0, 863.0));
+        let mut settings = Settings::draft();
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), Some(camera));
+        assert_eq!((settings.width, settings.height), (1_293, 862), "the largest exact 3:2 in the room");
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width(), "the film aspect is exact");
+        assert_ne!(settings.width, 1_568, "the window's 16:9 is not forced onto the camera");
+
+        // A display scale and the long-side cap keep the camera's aspect too.
+        fit_draft_to_room(&mut settings, room, 2.0, bounds(), Some(camera));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds(), Some(camera));
+        assert!(settings.width.max(settings.height) <= AUTO_DRAFT_LONG_SIDE);
+        assert!(settings.width >= AUTO_DRAFT_LONG_SIDE - 3, "the cap is still close to the long side");
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+
+        // Camera size, Draft and an arbitrary manual window all yield the same 3:2 field; presets
+        // fit the camera aspect inside their nominal rectangle and still name themselves.
+        assert_eq!(camera_frame_size(1_568, 863, camera), (1_293, 862));
+        assert_eq!(camera_frame_size(4_500, 3_000, camera), (4_500, 3_000));
+        assert_eq!(camera_frame_height(1_920, camera), 1_280);
+        assert_eq!(camera_frame_width(1_080, camera), 1_620);
+        settings.apply_for_camera(Preset::ScreenFullHd, Some(camera));
+        assert_eq!((settings.width, settings.height, settings.samples), (1_620, 1_080, 32));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        assert_eq!(Preset::matching_with(&settings, Some(camera)), Some(Preset::ScreenFullHd));
+        settings.apply_for_camera(Preset::Print, Some(camera));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        assert_eq!(Preset::matching_with(&settings, Some(camera)), Some(Preset::Print));
+        settings.apply_for_camera(Preset::Draft, Some(camera));
+        assert!(settings.auto_size);
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), Some(camera));
+        assert_eq!((settings.width, settings.height), (1_293, 862));
+        // Without a camera the page keeps the window's own shape as before.
+        let mut view = Settings::draft();
+        fit_draft_to_room(&mut view, room, 1.0, bounds(), None);
+        assert_eq!((view.width, view.height), (1_568, 863));
+    }
+
+    #[test]
+    fn the_full_page_fits_a_camera_draft_to_the_camera_aspect() {
+        let camera = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1_920.0, 1_000.0);
+        page.camera_selected = CameraChoice::Camera(model::Id::new(7).expect("id"));
+        page.camera_size = Some(camera);
+        page.cameras = vec![CameraOption { choice: page.camera_selected, name: "Camera 1".to_owned() }];
+        let _ = page.frame(Vec::new());
+        assert!(page.settings.auto_size);
+        assert_eq!(page.settings.width * camera.height(), page.settings.height * camera.width());
+        assert_ne!(page.settings.width, 1_568, "the page does not fit the 16:9 window");
     }
 
     #[test]
@@ -5441,6 +6798,7 @@ mod tests {
         // instead of adding a line under the row.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 2800.0);
+        page.settings.tab = RenderTab::Adjust;
         page.settings.save_path = "/tmp/plate.png".to_owned();
         let (_, output) = page.frame(Vec::new());
         assert!(text_center_where(&output, |text| text == Message::RenderSaveFormat.text(text::Lang::En)).is_some());
@@ -5457,7 +6815,7 @@ mod tests {
         let copy_at = small_mesh_center(&output, path_at.y + 10.0, path_at.y + 80.0)
             .expect("the copy icon is drawn in the path row");
         assert_eq!(page.click_at(copy_at), Some(Action::PathCopied));
-        assert_eq!(page.click(Message::RenderSaveAs.text(text::Lang::En)), Some(Action::Save));
+        assert_eq!(page.click(Message::RenderSaveButton.text(text::Lang::En)), Some(Action::Save));
     }
 
     /// The centre of the first small mesh painted with its vertical centre inside `[top, bottom]`.
@@ -5511,11 +6869,13 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &empty_stage,
                     picture: None,
                     has_image: false,
+                    denoise_available: true,
                     saved: None,
                     mode: PictureMode::View,
                     view: &mut view,
@@ -5542,11 +6902,13 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &settled_stage,
                     picture: Some(Picture { texture, width: 640, height: 400, frame: PictureFrame::full(640, 400) }),
                     has_image: true,
+                    denoise_available: true,
                     saved: None,
                     mode: PictureMode::View,
                     view: &mut view,
@@ -5575,11 +6937,13 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &running_stage,
                     picture: Some(Picture { texture, width: 640, height: 400, frame: PictureFrame::full(640, 400) }),
                     has_image: true,
+                    denoise_available: true,
                     saved: None,
                     mode: PictureMode::View,
                     view: &mut view,
@@ -5602,11 +6966,25 @@ mod tests {
             let layout = pane_layout(area);
             assert!(layout.room.is_positive(), "a positive picture room at {area:?}");
             assert!(layout.bar.is_positive(), "a positive control bar at {area:?}");
+            assert!(layout.switcher.is_positive(), "a positive view switcher at {area:?}");
             assert!((layout.bar.center().x - area.center().x).abs() < 1.0e-3, "the bar is centred at {area:?}");
+            assert!(
+                (layout.switcher.center().x - area.center().x).abs() < 1.0e-3,
+                "the switcher is centred at {area:?}"
+            );
             assert!(area.contains_rect(layout.room), "the room stays inside the leaf at {area:?}");
             assert!(area.contains_rect(layout.bar), "the bar stays inside the leaf at {area:?}");
+            assert!(area.contains_rect(layout.switcher), "the switcher stays inside the leaf at {area:?}");
             assert!(layout.bar.width() <= PANE_BAR_MAX_WIDTH + 1.0e-3, "the bar is capped at {area:?}");
-            assert!(layout.room.bottom() <= layout.bar.top() + 1.0e-3, "the bar never covers the room at {area:?}");
+            assert!(layout.switcher.width() <= PANE_SWITCHER_MAX_WIDTH + 1.0e-3, "the switcher is capped at {area:?}");
+            assert!(
+                layout.room.bottom() <= layout.switcher.top() + 1.0e-3,
+                "the switcher never covers the room at {area:?}"
+            );
+            assert!(
+                layout.switcher.bottom() <= layout.bar.top() + 1.0e-3,
+                "the switcher never covers the bar at {area:?}"
+            );
         }
         let wide = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0)));
         let narrow = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0)));
@@ -5627,6 +7005,8 @@ mod tests {
         view: PictureView,
         stage: Stage,
         cameras: Vec<CameraOption>,
+        trace: SceneTrace,
+        draft: bool,
     }
 
     impl PaneRun {
@@ -5642,6 +7022,8 @@ mod tests {
                     choice: CameraChoice::View,
                     name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
                 }],
+                trace: SceneTrace::default(),
+                draft: false,
             }
         }
 
@@ -5665,6 +7047,7 @@ mod tests {
                         camera_size: None,
                         camera_free: false,
                         environment: &model::Environment::None,
+                        trace: self.trace,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -5675,10 +7058,11 @@ mod tests {
                             frame: PictureFrame::full(320, 200),
                         }),
                         has_image: true,
+                        denoise_available: true,
                         saved: None,
                         mode: PictureMode::Camera,
                         view: &mut self.view,
-                        draft: false,
+                        draft: self.draft,
                     },
                 );
             });
@@ -5711,7 +7095,7 @@ mod tests {
             Message::RenderPaneBack.text(text::Lang::En),
             Message::RenderPaneRenderAction.text(text::Lang::En),
             Message::RenderPaneSettings.text(text::Lang::En),
-            Message::RenderPaneSamples.text(text::Lang::En),
+            Message::RenderPaneQuality.text(text::Lang::En),
         ] {
             assert!(text_center_where(&output, |text| text == label).is_some(), "the pane draws `{label}`");
         }
@@ -5730,6 +7114,62 @@ mod tests {
         assert_eq!(run.click(Message::RenderPaneRenderAction.text(text::Lang::En)), Some(Action::Render));
         assert_eq!(run.click(Message::RenderPaneBack.text(text::Lang::En)), Some(Action::LeavePane));
         assert_eq!(run.click(Message::RenderPaneSettings.text(text::Lang::En)), Some(Action::OpenSettings));
+    }
+
+    #[test]
+    fn a_live_render_pane_marks_its_frozen_picture_out_of_date_when_the_scene_moves() {
+        // Y64: a finished pane picture is tied to the frozen scene/camera snapshot; changing the
+        // document marks it Out of date until the person presses Render again.
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        run.settings.auto_size = false;
+        run.settings.width = 64;
+        run.settings.height = 48;
+        let inputs = RenderInputs::of(&run.settings, run.trace, &model::Environment::None);
+        run.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let note = Message::RenderOutOfDate.text(text::Lang::En);
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, note).is_none(), "a current picture shows no stale badge");
+        run.trace.frame.revision += 1;
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, note).is_some(), "a document change marks the pane picture Out of date");
+    }
+
+    #[test]
+    fn a_live_render_pane_marks_its_interactive_preview_out_of_date_when_the_scene_moves() {
+        // Y66: a scene change marks an interactive/progressive preview picture Out of date even
+        // while the Draft preview badge is drawn; both badges stay distinct.
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        run.draft = true;
+        run.settings.auto_size = false;
+        run.settings.width = 64;
+        run.settings.height = 48;
+        let inputs = RenderInputs::of(&run.settings, run.trace, &model::Environment::None);
+        run.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let note = Message::RenderOutOfDate.text(text::Lang::En);
+        let draft = Message::RenderDraftBadge.text(text::Lang::En);
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, draft).is_some(), "the preview has the Draft badge");
+        assert!(text_center(&output, note).is_none(), "a current preview is not stale");
+        run.trace.frame.revision += 1;
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, draft).is_some());
+        assert!(text_center(&output, note).is_some(), "a scene change marks the preview Out of date");
     }
 
     #[test]
@@ -5782,11 +7222,13 @@ mod tests {
                     camera_size: Some(model::CameraSize::DEFAULT),
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &stage,
                     picture: None,
                     has_image: false,
+                    denoise_available: true,
                     saved: None,
                     mode: PictureMode::View,
                     view: &mut view,
@@ -5802,5 +7244,190 @@ mod tests {
             text_center_where(&output, |text| text == Message::RenderCameraSelectToEdit.text(text::Lang::En)).is_none(),
             "an authored camera gets the editable card, not the hint"
         );
+    }
+    #[test]
+    fn the_render_tabs_split_setup_from_adjust_and_adjust_waits_for_a_picture() {
+        // Y60: Setup shows pre-render Shot/Light/Quality/Materials; Adjust stays visible but disabled
+        // with the localized Render first reason until a finished picture exists; the fixed Save and
+        // Render/Cancel row is visible on both tabs and switching tabs changes no render value.
+        let mut idle = PageRun::new(Stage::Idle, false);
+        idle.screen = egui::vec2(1400.0, 3200.0);
+        assert_eq!(idle.settings.tab, RenderTab::Setup);
+        let (_, output) = idle.frame(Vec::new());
+        for label in [Message::RenderTabSetup.text(text::Lang::En), Message::RenderTabAdjust.text(text::Lang::En)] {
+            assert!(text_center(&output, label).is_some(), "the tab bar draws `{label}`");
+        }
+        assert!(text_center(&output, Message::RenderAdjustDisabled.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderCardShot.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderCardLight.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderQuality.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderSaveButton.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderStart.text(text::Lang::En)).is_some());
+        assert!(
+            text_center(&output, Message::RenderExposure.text(text::Lang::En)).is_none(),
+            "Adjust rows stay hidden"
+        );
+        assert_eq!(idle.click(Message::RenderTabAdjust.text(text::Lang::En)), None, "disabled Adjust takes no press");
+        assert_eq!(idle.settings.tab, RenderTab::Setup);
+
+        let mut done = PageRun::new(Stage::Done(run(4, 4)), true);
+        done.screen = egui::vec2(1400.0, 3200.0);
+        let (_, output) = done.frame(Vec::new());
+        let before = done.settings.clone();
+        assert!(text_center(&output, Message::RenderSaveButton.text(text::Lang::En)).is_some());
+        assert_eq!(done.click(Message::RenderTabAdjust.text(text::Lang::En)), None);
+        assert_eq!(done.settings.tab, RenderTab::Adjust, "a picture enables Adjust");
+        let (_, output) = done.frame(Vec::new());
+        for label in [
+            Message::RenderCardBrightnessColour.text(text::Lang::En),
+            Message::RenderExposure.text(text::Lang::En),
+            Message::RenderCardNoise.text(text::Lang::En),
+            Message::RenderDenoise.text(text::Lang::En),
+            Message::RenderCardEffects.text(text::Lang::En),
+            Message::RenderResetAdjustments.text(text::Lang::En),
+            Message::RenderSaveButton.text(text::Lang::En),
+        ] {
+            assert!(text_center_where(&output, |text| text == label).is_some(), "Adjust draws `{label}`");
+        }
+        assert!(text_center(&output, Message::RenderCardShot.text(text::Lang::En)).is_none(), "Setup is hidden");
+        assert_eq!(done.click(Message::RenderTabSetup.text(text::Lang::En)), None);
+        assert_eq!(done.settings.tab, RenderTab::Setup);
+        let (_, _) = done.frame(Vec::new());
+        assert_eq!(done.settings.width, before.width, "switching tabs changes no value");
+        assert_eq!(done.settings.exposure, before.exposure);
+    }
+
+    #[test]
+    fn quality_presets_are_one_system_with_custom_on_advanced_edits_and_size_decoupled() {
+        // Y60: one Draft/Good/Final selector; Advanced is collapsed by default and contains the
+        // engineering numbers; editing any of them reads Custom; size presets never change quality.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 5000.0);
+        assert_eq!(QualityPreset::matching(&page.settings), Some(QualityPreset::Good));
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24));
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderSamples.text(text::Lang::En)).is_none(),
+            "Advanced starts collapsed"
+        );
+        for preset in QualityPreset::ALL {
+            assert!(text_center(&output, preset.label().text(text::Lang::En)).is_some());
+        }
+        assert_eq!(page.click(QualityPreset::Draft.label().text(text::Lang::En)), None);
+        assert_eq!((page.settings.samples, page.settings.bounces), (8, 8));
+        assert_eq!(page.click(QualityPreset::Final.label().text(text::Lang::En)), None);
+        assert_eq!((page.settings.samples, page.settings.bounces), (512, 24));
+        assert_eq!(page.click(QualityPreset::Good.label().text(text::Lang::En)), None);
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24));
+
+        page.open_advanced();
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == Message::RenderSamples.text(text::Lang::En)).is_some());
+        assert!(text_center_where(&output, |text| text == Message::RenderBounces.text(text::Lang::En)).is_some());
+        page.settings.bounces = 7;
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center(&output, Message::RenderQualityCustom.text(text::Lang::En)).is_some(),
+            "Advanced edit marks Custom"
+        );
+        assert_eq!(QualityPreset::matching(&page.settings), None);
+        assert_eq!(page.click(QualityPreset::Good.label().text(text::Lang::En)), None);
+        assert_eq!(QualityPreset::matching(&page.settings), Some(QualityPreset::Good));
+
+        // Size presets touch only width/height; quality stays what the maker chose.
+        page.settings.apply(Preset::Print);
+        assert_eq!((page.settings.width, page.settings.height), (2480, 3508));
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24), "Print size keeps the chosen quality");
+    }
+
+    #[test]
+    fn reset_adjustments_returns_neutral_values_and_asks_shell_to_reset_the_kept_mix() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 4000.0);
+        page.settings.tab = RenderTab::Adjust;
+        page.settings.exposure = 2.0;
+        page.settings.temperature = 9000.0;
+        page.settings.contrast = 125.0;
+        page.settings.denoise = false;
+        page.settings.denoise_strength = 30.0;
+        page.settings.camera_look = Some("Warm print".to_owned());
+        let (_, output) = page.frame(Vec::new());
+        let look_label = Message::RenderCameraLook.with(text::Lang::En, ["Warm print".to_owned()]);
+        assert!(
+            text_center_where(&output, |text| text == look_label).is_some(),
+            "Adjust shows the read-only camera look label"
+        );
+        let action = page.click(Message::RenderResetAdjustments.text(text::Lang::En));
+        assert_eq!(action, Some(Action::ResetAdjustments));
+        assert_eq!(page.settings.exposure, 1.0);
+        assert!(page.settings.look_is_neutral());
+        assert!(page.settings.denoise);
+        assert_eq!(page.settings.denoise_strength, 100.0);
+        assert_eq!(page.settings.camera_look.as_deref(), Some("Warm print"), "Reset adjustments keeps the camera look");
+    }
+
+    #[test]
+    fn denoise_without_a_filtered_copy_shows_render_again_and_marks_the_picture_old() {
+        // Y60: a raw render has no denoised pixels to blend. The strength row is disabled with a
+        // clear Render again sentence, enabling Denoise marks the picture out of date, and the
+        // page never silently pretends the raw pixels were filtered.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 4000.0);
+        page.settings.tab = RenderTab::Adjust;
+        page.denoise_available = false;
+        page.stage = Stage::Done(run(4, 4));
+        let (_, output) = page.frame(Vec::new());
+        let note = Message::RenderDenoiseNeedsRender.text(text::Lang::En);
+        assert!(text_center_where(&output, |text| text == note).is_some(), "the reason is visible");
+        assert!(text_center(&output, Message::RenderOutOfDate.text(text::Lang::En)).is_some());
+        let strength_at =
+            text_center_where(&output, |text| text == Message::RenderDenoiseStrength.text(text::Lang::En))
+                .expect("strength label");
+        let field = text_center_near(&output, "100", strength_at.y).expect("strength field");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: field,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+        let _ = page.frame(vec![press(true)]);
+        let _ = page.frame(vec![press(false)]);
+        let _ = page.frame(vec![egui::Event::Text("20".to_owned())]);
+        let _ = page.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(page.settings.denoise_strength, 100.0, "disabled strength takes no number");
+
+        page.settings.denoise = false;
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == Message::RenderDenoiseOff.text(text::Lang::En)).is_some());
+    }
+
+    #[test]
+    fn every_bundled_hdri_has_a_64x32_picker_preview() {
+        for map in model::BuiltinHdri::ALL {
+            assert_eq!(
+                builtin_hdri_preview(map).len(),
+                64 * 32 * 4,
+                "{} has its own 64 x 32 RGBA preview",
+                map.file_name()
+            );
+        }
+    }
+
+    #[test]
+    fn live_pane_quality_preset_replaces_samples_and_sets_the_quality_values() {
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, Message::RenderPaneQuality.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderPaneSamples.text(text::Lang::En)).is_none());
+        assert_eq!(run.click(QualityPreset::Good.label().text(text::Lang::En)), None);
+        assert_eq!(run.click(QualityPreset::Draft.label().text(text::Lang::En)), None);
+        assert_eq!((run.settings.samples, run.settings.bounces), (8, 8));
     }
 }

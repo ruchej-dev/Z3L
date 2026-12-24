@@ -71,6 +71,7 @@ mod section;
 pub mod settings;
 pub mod snap;
 mod target;
+pub mod targets;
 pub mod theme;
 pub mod tool_card;
 pub mod toolbars;
@@ -104,6 +105,7 @@ pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
 pub use scene_tree::{AssetAction, AssetPanel, Pick, TREE_SEARCH_ID};
+pub use targets::{Target, TargetKind};
 pub use text::{Counted, Lang, Message};
 pub use tool_card::{
     ToolAction, ToolChoice, ToolCommit, ToolEdit, ToolOutcome, ToolParam, ToolPick, ToolRecordRow, ToolRow, ToolToggle,
@@ -173,5 +175,27 @@ pub fn degrees_error(error: units::DegreesParseError) -> Message {
         Error::Invalid => Message::DegreesErrorInvalid,
         Error::TooPrecise => Message::DegreesErrorTooPrecise,
         Error::OutOfRange => Message::DegreesErrorOutOfRange,
+    }
+}
+
+/// The interface's words for a refused expression, so a numeric field and the assistant
+/// calculator print the same sentence in the same language.
+pub fn expression_error(error: &units::expression::ExpressionError) -> Message {
+    use units::expression::ExpressionError as Error;
+    match error {
+        Error::Invalid => Message::NumberInvalid,
+        Error::DivideByZero => Message::NumberDivideByZero,
+        Error::Overflow => Message::NumberOverflow,
+        Error::NonFinite => Message::NumberNonFinite,
+        Error::UnknownFunction(_) => Message::ExpressionUnknownFunction,
+        Error::UnknownVariable(_) => Message::ExpressionUnknownVariable,
+        Error::UnknownUnit(_) => Message::ExpressionUnknownUnit,
+        Error::UnitMismatch => Message::ExpressionUnitMismatch,
+        Error::Arguments => Message::ExpressionArguments,
+        Error::TooLong => Message::ExpressionTooLong,
+        Error::TooDeep => Message::ExpressionTooDeep,
+        Error::TooMany => Message::ExpressionTooMany,
+        Error::Domain => Message::ExpressionDomain,
+        Error::AngleUnitRequired => Message::ExpressionAngleUnit,
     }
 }

@@ -22,6 +22,114 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Turning on the final render's volumetric fog no longer floods the picture with a flat colour: density in 1/m is converted to 1/mm for millimetre path lengths, so 0.05 1/m over 3 m is a light haze (~0.86 transmittance) instead of an opaque wall while off/zero-density output stays identical (Y75, ADR 0408).
+
+- The assistant can now validate a Furniture Blueprint and verify a built scene against it with the read-only `blueprint_check` and `blueprint_verify` tools: typed strict schema/observation validation, dimension chains, class/status rules, blocking questions, and a PASS/FAIL/UNKNOWN comparison against the product envelope, node classes, order-package parts and bounds, with no document or undo change (J53, ADR 0411).
+
+- Manual placements, resizes, creations and insertions now land instead of being refused when solids intersect, and report non-blocking warnings naming the objects and where the overlap is; a scene-wide interference check (header Check scene / Ctrl+Shift+K, status-bar chip and Findings rows) catches panel-panel, hardware-in-panel without matching machining and hardware-hardware overlaps on the existing contact/shape port (U249, ADR 0410).
+
+- The assistant's built-in image-to-furniture skills are upgraded: `image-brief` separates geometry from grid/background, dimension lines and free space into a source-labelled Observation Sheet, and four new embedded skills require a Furniture Blueprint before CAD, component completeness (drawers, mezzanines), pre/post-build validation, staged execution, assumption/loop limits and honest `READY|PARTIAL|BLOCKED` verdicts (J52).
+
+- A typed `0` in a distance, coordinate, length or row-count field is now an ordinary value: a zero gap places a panel face flush on its wall (0 mm), a zero coordinate or length locks at 0 and a zero contour length collapses, instead of snapping back to the pointer; a typed fixation is released by clearing the field (Enter or blur) or clicking its lock glyph, with Escape keeping release-then-leave (X171, ADR 0409).
+
+- The assistant now checks the chat mode as the first step of every turn: in Plan mode it never calls `command_batch`/`undo` or any document-changing command and does not try to bypass the refusal, instead it studies the task, prepares the plan with reads/view actions, presents it and asks the person to switch the chat to Build in the assistant panel (Ctrl+J); in Build it works as before (J50).
+
+- The assistant now carries a built-in `image-brief` skill: it reads attached images into a structured furniture brief before any build (image kinds, products/views, blocks/parts/fronts, dimensions marked read/assumed/asked, materials, construction facts, recipe-owned implied assemblies, blocking questions and a JSON brief), growing the system prompt by about 12.2 KiB (J49).
+
+- The in-panel assistant now gets the same `ui_inspect` target-registry snapshot and generalized `ui_action` operations (`open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal`, `highlight`) on its chat wire, so it opens windows/tabs, presses, fills, selects and highlights across the interface with readable EN/RU refusals while old actions and `show_material` stay compatible (J44).
+
+- Final renders can add a global volumetric fog/haze in Render → Setup → Light (off by default): single scattering from the sun/key and point lamps with transmittance through glass and an HG anisotropy control, four steps, spectral+volume refused, OFF byte-identical, about +10.9% preview and +12.1% final cost (Y72, ADR 0408).
+
+- The editor now keeps a bounded per-frame runtime UI target registry (stable target ids with label, kind, value, enabled/visible, tooltip, rect and optional command) exposed as a filterable, paged `ui_inspect` snapshot; `ui_action` gains generalized `open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal` and `highlight` while old actions keep working, with read-only/limit checks and command-backed controls refused by command id (U245, ADR 0407).
+
+- After creating or editing a material the assistant now reveals it itself: its instructions require calling `ui_action show_material` and reading the open tab, selected material and visible rows through `ui_inspect` instead of asking the person to open folders or click rows, and the catalogue is refreshed immediately after a material write so the revealed record is current — view state only, no document or library edit (J43).
+
+- The assistant can now bring an exact material record into view in the Materials window (`show_material` with id or exact name and optional tab) and read the window's open tab, selected material and visible rows through `ui_inspect`, with the selected row/card/preview highlighted — view state only, no document or library edit (U244).
+
+- The camera view's top-centre camera badge is now the clickable Quick render button (camera icon plus a compact lock when pinned) and the idle text strip is gone; the running/kept/out-of-date strip uses 28 px icon-only controls (Cancel, Hide/Show, Render again, Clear render) with tooltips, accessible names and keyboard activation, while all Y69 overlay behaviour is unchanged (Y73, ADR 0404).
+
+- Cameras now support optional inline generic look profiles (3×3 colour matrix, tone curve, vignette, transmission/T-stop and grain) chosen from the camera card's Look section with one undo each (`camera.look.set`/`clear`); the final render and Render Adjust apply them while the realtime viewport stays untouched, and the scene format and render metadata versions were bumped so older scenes stop opening (U241, ADR 0406).
+
+- Every numeric field and the assistant now share one calculator: arithmetic, powers, percentages, parentheses, functions, pi, units and conversions, variables and readable steps work in fields and through the new `calculate` tool (MCP/ACP/OpenAI), with EN/RU errors and the assistant instructed to compute dimensions, layouts, angles and percentages with it; also restores the fast render overlay frame tests after the Y69 merge (J48, ADR 0405).
+
+- The authored camera view now has a fast render overlay inside its U213 frame with a compact strip for Fast render, Cancel, Hide/Show, Render again and Clear render, a preview-pipeline plate that auto-clears or goes Out of date on changes, first picture in 32.8 ms, done at 861 ms, 0.02 ms cancel control and 14.90 ms worst UI frame (Y69, ADR 0404).
+
+- Assistant chat sessions are now saved as local sidecar files in the data directory with full transcript, reasoning, tool calls, errors and usage; names follow a manual title, the saved project name or a local chat title, retention defaults to 90 days / 500 chats / 512 MiB with pinned sessions exempt, the last session restores and continues after restart, Chats lists/searches/renames/pins/deletes sessions, CLI/MCP export JSONL or Markdown for local analysis, and nothing is uploaded or written into the document (J47, ADR 0402).
+
+- The authored camera view now has a per-leaf viewport depth-of-field preview switch (off by default): a 16-tap gather capped at 12 pt blurs only that view for authored/pinned perspective cameras, leaves the final render untouched and adds about 136 µs per frame (U240, ADR 0403).
+
+- The Render place is split into Setup and Adjust tabs with one Draft/Good/Final/Custom Quality preset system, Advanced engineering controls, an HDRI picker with previews, a single Out of date badge, honest Denoise availability (Render again when no filtered pair exists), a fixed Save/Render row, and a compact Quality preset in live panes instead of Samples scrubbing (Y60, ADR 0401).
+
+- Assistant turns are unlimited by default (the 12-reply cap is removed), with optional reply, token and cost limits disabled by default in Settings → Assistant; a live status strip shows state, elapsed time, replies, tokens, cost, current step, Stop and Continue with a bounded 140 pt expandable detail, Continue keeps history and the same undo entry, the old hidden Session info panel is gone, consent and Error blocks remain, and a broad CPU-only fallback no longer starts GPU suites by itself (J46, ADR 0400).
+
+- Render previews are now adaptive and configurable by explicit Performance modes: Interactive Preview uses 320–480 px at 1 sample, Progressive Preview reaches 480–960 px up to 16 samples or 2 s, and explicit Final Render is never reduced; Interactive/Balanced/Maximum replace the GPU load percent in workspace settings while the Final batch target stays 256 ms and Y64–Y70 behaviour is preserved (Y68).
+
+- Testing now uses a task-scoped `cargo xtask ci --changed` gate that runs affected packages and tests; GPU tests are opt-in and run only when render/graphics code changed (or explicitly), the full `cargo xtask ci` is kept for merges to `main`, pushes and manual/foundation checks, and CPU gates no longer share a global ci lock (I12, ADR 0399).
+
+- Normal Z3L startup, its editor and catalogue windows and ordinary product commands and preview no longer wait on the test GPU lock; the inter-process GPU lock now covers only test device creators and explicit headless/test GPU runs, while `cargo xtask ci` keeps its separate ci lock (I11, ADR 0397).
+
+- The assistant chat now keeps its input zone pinned at the bottom with a vertical resize handle (60–320 pt, height remembered), separates Person/Agent/Tool/Note/Reasoning blocks with distinct fills, captions and gaps, and scrolls the auxiliary footer so long checklists or attachments never push the field out (U247).
+
+- In a nomenclature record's card you can now add, edit and remove supplier quotes and on-hand stock directly, choose the workshop's preferred source, see each row's date and fresh or expired age, and read amounts in the dealer's own currency format; CSV price import still works and replaces that source's list (O51).
+
+- The final render now keeps a GPU scene cache split into geometry, material, light and camera revisions: turning the camera rebuilds no BVH, uploads nothing and reuses the run buffers, a material edit keeps the BVH and updates face/material data, and a light edit rebuilds only light tables while reusing the accumulators and bind groups (Y67).
+
+- Nomenclature Registries now uses human EN/RU labels for fields, types, quantities and behaviour, replaces CSV code lists with pickers and chips plus inline all-field validation, tucks field groups, units, folders and rules into collapsed groups that search opens when needed, and disables creation and editing in a read-only package with a visible reason while keeping it out of the creation package picker (O50).
+
+- Assistant requests no longer stop at a fixed three-minute wall clock: a long streamed answer keeps going while the model is sending, connect/send/header/read-idle phases have their own limits, a silent server and a gateway cut produce distinct Error blocks, backend failures are logged without the key, and Stop closes the socket immediately (J45, ADR 0398).
+
+- GPU tests and `cargo xtask ci` now take inter-process lock files (`z3l-gpu-test.lock` and `z3l-ci.lock`) and share one GPU device per process, so parallel test or ci processes wait instead of loading the GPU together and hanging it (I10, ADR 0397).
+
+- The Reasoning block is now bounded to 200 pt with its own non-auto-scrolling scroll area and a pinned header with Collapse/Expand and Copy working during streaming; the chat follows only when the user is at the bottom, scrolling up pauses follow until the user returns or clicks Jump to latest (U246).
+
+- Chat rule findings moved out of the permanent footer into a hidden-by-default header button with severity counts; the bounded scrollable panel filters and groups by severity and rule code, shows rule context and blamed nodes, selects/reveals nodes on click, aggregates repeated findings (for example N connections), and offers Suggest fix with explicit Plan/Build confirmation (never auto-write) while findings remain derived from session.inspect (U243).
+
+- First-frame latency and render throughput are restored after the Y65 tiling regression: render batch targets now follow the mode (Interactive 8 ms, Progressive/Balanced 16 ms, Final 256 ms), the first 880×600 picture renders in ~55 ms (was 1485.7 ms), final throughput reaches ~1.37 Msample-px/s and heavy cancel stays ~11 ms, while Y64 no-pauses/no-FPS-repaint and Y66 persistent worker/latest-wins are preserved (Y70).
+
+- The camera target marker (aim cube, Focus label, eye ray and ring) is now shown and interactive only while that camera is the selected node, in both the look-through view and free view; with no camera selected or another node selected it disappears and takes no click or drag, while the U213 dashed view frame stays (U242).
+
+- In the camera card the Focal length, F-stop, Sensor height and Focus fields now preview the viewport live while scrubbing/dragging and commit the whole gesture as one undo entry (Escape rolls back with no undo); orthographic height, frame size and Aim stay on release (U239).
+
+- The nomenclature table and record card now adapt to the kind: sheet goods get a swatch and columns for decor, thickness, sheet size, price with unit and supplier/stock, while hardware and tools show only their fields (no empty Decor/Thickness); cutting decor and render look are separate labelled facts with swatches, price is edited once in a Price and purchase block while Where-to-buy becomes a read-only supplier/stock/freshness summary, all invalid required fields are marked inline on save, and technical fields move to collapsible More (O49).
+
+- In the camera view dragging the aim cube is damped so the camera turns more gently, the upward vertical dashed guide is removed, a completed focus-ring pick stays at the chosen screen point until the view/camera is reset, and Focus under cursor is available as a camera-card button and the contextual F key in one undo entry (U238).
+
+- Rendering now runs through one persistent worker with a latest-wins queue and generation/revision freshness checks: a live preview opens Interactive (480 px, 4 samples), promotes to Progressive (640 px, 8 samples) after 800 ms of stillness, returns to Interactive on movement, Final Render stays explicit and cancellable, stale snapshots are rejected, and a changed scene marks the preview Out of date without restart storms (Y66).
+
+- The nomenclature window now has a compact two-row toolbar that fits 720 px, a Packages tab with Connect/Disconnect/Open folder and package metadata, one view selector with sort arrows and separate total/matched counts, Registries search with counts and Escape, and window-local Ctrl+N/Ctrl+F/Ctrl+S/Escape shortcuts (O48).
+
+- Rendering now splits each sample into adaptive bounded tiles/batches (default 8 ms target, in-flight 1, cancellation between batches, no pauses or throttling), keeping heavy renders interruptible; the throughput/occupancy tradeoff and measured p50/p95/p99 timings are recorded in docs/performance.md (Y65).
+
+- The nomenclature window now saves the open registry row with Save/Ctrl+S, asks its own count confirmation when bulk-editing fields, shows and edits prices in human currency units with exact minor-scale conversion and keeps imported provenance until edited, guards unsaved drafts with Save/Discard before switching/New/Reload/close, confirms folder deletion, and disables creation/editing in a read-only starter package with an explained reason (O47).
+
+- Rendering runs continuously at full speed again: the GPU load pauses and the Advanced GPU load control are removed (the legacy setting defaults to 100 and no longer delays a run); a live render pane opens with a light draft and runs a full render only on Render, camera moves no longer restart a heavy render, background renders no longer repaint the window and panels at 60 fps, and a live pane marks its frozen picture Out of date when the scene changes (Y64).
+
+- The Render window's Advanced section gains a GPU load limit (10–100%, default 75%) that pauses between samples by duty cycle so a full render or live draft leaves the desktop responsive; 100% keeps the previous full-speed behaviour, and the limit is workspace/render state recorded in render metadata (Y63).
+
+- **File format:** Saved render pictures (PNG, PNG16 and TIFF16) whose embedded `z3l:render` metadata block is version 1 no longer report their render metadata to `z3l render-info` — this build reads and writes version 2, which adds the GPU load limit (Y63).
+
+- In the free view the camera aim cube now follows the cursor 1:1 during drag: the camera turns from its eye to face the pointed target and catches focus on the surface along the new aim ray in one undo entry, with Escape cancelling and the camera view's ring/cube unchanged (U237).
+
+- In authored-camera mode the Render window now renders the camera's own field and film aspect, matching the camera view's passepartout frame: Draft fit-to-window, Camera size, presets and manual width/height keep the camera aspect (for example 4500×3000 stays 3:2 instead of the window's 16:9) in both the full window and a live pane (Y61).
+
+- The Render window's bottom status/progress/Cancel strip stays fixed and unclipped above the window status bar at every size, Frame region is disabled with a "Render first" reason until a picture exists, and a finished picture is marked out of date after any change to pre-render settings — camera, lights, environment, frame, quality or size (Y59).
+
+- In ordinary/free scene views a selected or active camera now shows its aim-target cube on the view axis with a ray from the camera apex, and dragging the cube turns that camera around its eye and catches focus on the surface it points at (one undo entry, Escape cancels); the camera look-through view keeps its existing U235 overlay without duplicating the marker (U236).
+
+- The mouse wheel zooms the render camera again in the full Render window and in a live render pane, and document projection/lens changes keep that manual zoom instead of resetting it (Y58).
+
+- In the camera view the focus-aiming ring still picks the focus surface under the cursor without turning the camera, while the central aim cube now turns the camera around its eye toward the dragged target and catches focus on the surface it points at with a live distance label; after the drag the camera figure, selection halo and camera view stay intact (U235).
+
+- The live render stays responsive during continuous orbit, pan and wheel zoom, showing intermediate draft frames while the hand moves and settling to the full picture after a short pause (Y57, ADR 0395).
+
+- The window header now shows the running build version and commit beside the wordmark (with the full build line on hover and in the window title), and Settings gains an About page showing the full build line and a hint; the display is read-only and uses the binary's own build info with dirty preserved (U234).
+
+- A render window now keeps a compact view switcher above its picture controls — Scene/Render content, the Layout/View preset/Active view menu and a way back to the scene — while the live picture and controls stay clear; switching content or layout is view state with no undo entry (U233).
+
+- The authored camera stays visible in the viewport and a selected camera draws the selection halo; lowering the focus distance or using Auto-focus/Pick focus now reaches the final render, the focus-centre handle drags continuously and snaps to the surface in front, a separate aim-target handle appears only for a selected camera in its camera view, and camera presets are an ordinary dropdown with search inside the popup (U232).
+
+- The live render's intermediate frames stay clean during camera orbit, pan and zoom, the previous draft stays visible until a clean full frame replaces it, and the full render settles after a short pause instead of a second (Y54, ADR 0394).
+
 - The assistant now opens, closes, navigates and operates the window's own surfaces and controls as view state — surfaces, tabs, side panels, node selection and tree find, field focus and typing, and named controls — with each action named in the status line and assistant panel and its target briefly highlighted on screen; plan mode permits all of it because it changes no document, while every document-mutating command stays refused (J37).
 
 - The Settings window keeps one fixed size across every section, language and scrollbar, groups its controls into collapsible frequent-open and rare-collapsed sections under five navigation entries, and uses icon buttons with tooltips for Done, resets and remembered-endpoint actions (U231).

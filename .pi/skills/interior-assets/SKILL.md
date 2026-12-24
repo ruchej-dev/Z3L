@@ -10,6 +10,14 @@ metadata:
 
 # An interior asset is one origin-zero model and a link
 
+## Execution contract — read before saving an asset
+
+1. Confirm the intended result: reusable interior-library asset, catalogue commodity, or ordinary scene node. These are different records and must not be conflated.
+2. Inspect the current selection, ownership, geometry and class. Never include cameras/lights or silently change the source scene while extracting an asset.
+3. Read the live asset schema and validation path before creating or editing records. Do not invent folder fields, ids, package links or promotion behavior.
+4. Verify the saved part, library record, thumbnail and instance resolution independently. A successful file write alone does not prove the asset can be placed or counted in an order.
+5. Ask before promotion, relinking existing instances, deleting/replacing an asset, or changing a shared catalogue item.
+
 An interior asset is a prop or a fixture the workshop *places*, not a record the workshop buys:
 the library lives beside `settings.json` and `nomenclature/`, in `interior/` (N45, ADR 0367). Its
 geometry is one part document under the same contract a catalogue part obeys
@@ -63,8 +71,8 @@ z3l assets list --folder seating
 ## 2. Instantiate the asset
 
 Inserting an interior asset is the same `catalogue.insert` command as a catalogue record: the
-asset's id goes in `item`, its class and contact plane are written to the instance when the caller
-does not pass them, and the part's recorded bounds become the placeholder box. The insertion arm
+asset's id goes in `item`, its class is taken from the record and its contact plane set is used
+when the caller does not pass `contact_planes`, and the part's recorded bounds become the placeholder box. The insertion arm
 and the tool card offer both catalogue records and interior assets; the asset section in the scene
 tree has an **Insert** button that arms the tool with one asset.
 
@@ -72,10 +80,12 @@ The resolver reads the asset's `PartRef` from the library snapshot and opens the
 `PartSource` port. A scene with four instances of one asset resolves one part document shared by
 all four; editing the asset's part file changes all four at the next library reload.
 
-```sh
-# in a recipe line
-{"command":"catalogue.insert","params":{"parent":1,"item":"4043309056-1","placement":{...}}}
+```jsonl
+{"command":"catalogue.insert","params":{"parent":1,"item":"4043309056-1","placement":{"translation":[0,0,0],"rotation":[0,0,0,1]}}}
 ```
+
+Illustration only: discover the actual asset id, parent and placement. If contact placement is
+intended, read `.pi/skills/interior-placement/SKILL.md` before using free placement.
 
 ## 3. Promote or link the asset to a nomenclature item
 

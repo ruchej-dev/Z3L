@@ -115,10 +115,13 @@ pub fn batch(
         .zip(steps)
         .map(|(report, step)| {
             let mut row = json!({"command": report.command(), "ok": report.refusal().is_none()});
-            if let (StepOutcome::Ran(outcome), Some(object)) = (report.outcome(), row.as_object_mut())
-                && let Some(created) = outcome.created_id()
-            {
-                object.insert("created".to_owned(), json!(created.get()));
+            if let (StepOutcome::Ran(outcome), Some(object)) = (report.outcome(), row.as_object_mut()) {
+                if let Some(created) = outcome.created_id() {
+                    object.insert("created".to_owned(), json!(created.get()));
+                }
+                if !outcome.warnings().is_empty() {
+                    object.insert("warnings".to_owned(), warnings_json(outcome.warnings()));
+                }
             }
             if let (Some(error), Some(object)) = (report.refusal(), row.as_object_mut()) {
                 object.insert("refusal".to_owned(), json!(error.to_string()));
@@ -151,6 +154,7 @@ pub fn batch(
         "created": ids(report.created()),
         "changed": ids(report.changed()),
         "removed": ids(report.removed()),
+        "warnings": warnings_json(report.warnings()),
         "written": write.written(),
         "open_product": open_product.map(|id| id.get()),
     });
@@ -189,7 +193,74 @@ fn write_word(write: &Write) -> Value {
     })
 }
 
+/// The findings a command or batch warned about, in the finding wire shape.
+fn warnings_json(list: &[engine::Finding]) -> Value {
+    Value::Array(list.iter().map(engine::Finding::wire).collect())
+}
+
 /// The node ids of one list, as numbers.
 fn ids(list: &[model::Id]) -> Value {
     Value::from(list.iter().map(|id| id.get()).collect::<Vec<u64>>())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use engine::{BatchOptions, BatchStep, Session};
+    use model::{Container, Id, Placement, Project};
+    use testkit::sample_catalog;
+
+    use super::*;
+
+    #[test]
+    fn a_landed_batch_answer_carries_warnings_objects_location_and_keeps_existing_keys() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut session = Session::with_directory(Project::new(root).expect("project"), sample_catalog());
+        let panel = |name: &str, x: f64| {
+            json!({
+                "command": "panel.create",
+                "params": {
+                    "parent": 1,
+                    "name": name,
+                    "nominal_size": {"length": 600_000, "width": 400_000},
+                    "material": "1-1",
+                    "kind": "shelf",
+                    "placement": {"translation": [x, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+                }
+            })
+        };
+        let steps = vec![
+            BatchStep::new(panel("Left", 0.0)["command"].as_str().expect("id"), panel("Left", 0.0)["params"].clone()),
+            BatchStep::new(
+                panel("Right", 590.0)["command"].as_str().expect("id"),
+                panel("Right", 590.0)["params"].clone(),
+            ),
+        ];
+        let report = session.batch(&steps, BatchOptions::ALL_OR_NOTHING);
+        assert!(!report.warnings().is_empty(), "the overlapping creation warned: {:?}", report.warnings());
+        let body = batch(&report, &steps, &Write::NoFile, session.project().revision().get(), AgentMode::Build, None);
+        assert_eq!(body["effect"], json!("landed"));
+        assert_eq!(body["entries"], json!(1));
+        assert!(body["steps"].as_array().is_some_and(|rows| !rows.is_empty()));
+        let warnings = body["warnings"].as_array().expect("top-level warnings array");
+        assert!(!warnings.is_empty());
+        let warning = &warnings[0];
+        assert_eq!(warning["code"], json!("body_overlap"));
+        assert_eq!(warning["severity"], json!("warning"));
+        assert!(warning["text"].as_str().is_some_and(|text| text.contains("Left") && text.contains("Right")));
+        assert!(warning["objects"].as_array().is_some_and(|objects| objects.len() == 2));
+        assert!(warning["objects"][0]["name"].is_string());
+        assert!(warning["objects"][0].get("class").is_some());
+        assert!(warning["location"]["min_mm"].is_array());
+        assert!(warning["location"]["approximate"].is_boolean());
+        assert!(warning["suggested_commands"].is_array());
+        assert!(
+            body["steps"][1]["warnings"].as_array().is_some_and(|list| !list.is_empty()),
+            "the step row carries its own warning too: {}",
+            body["steps"]
+        );
+        assert!(body["created"].is_array() && body["changed"].is_array() && body["removed"].is_array());
+        assert_eq!(body["write"], json!("no_file"));
+    }
 }

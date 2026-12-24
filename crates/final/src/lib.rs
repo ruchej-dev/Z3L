@@ -55,10 +55,14 @@ pub mod sampler;
 pub mod soup;
 pub mod spectral;
 pub mod view;
+pub mod volume;
 
 pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
-pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
+pub use gpu::{
+    Accumulation, BatchReport, DEFAULT_BATCH_TARGET, FINAL_BATCH_TARGET, Freshness, INTERACTIVE_BATCH_TARGET,
+    PROGRESSIVE_BATCH_TARGET, Progress, Snapshot, Snapshots, Tracer, Watch,
+};
 pub use image::{
     AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
     contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png_with_metadata, encode_png16,
@@ -66,7 +70,7 @@ pub use image::{
     encode_with_metadata, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format,
     save_with_format_metadata, save_with_metadata, to_linear_aov8,
 };
-pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
+pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Revisions, Settings, run};
 pub use metadata::{
     CameraMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY, METADATA_VERSION, RenderMetadata,
     read_image_metadata,
@@ -75,10 +79,21 @@ pub use metadata::{
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
 /// is a mistake rather than a slow plate.
 pub const MAX_TIME_BUDGET_SECONDS: f32 = 3600.0;
+
+/// The lowest legacy GPU load value accepted from an older workspace or metadata record, in
+/// percent (Y63). The tracer itself never pauses and always runs at full speed (Y64).
+pub const MIN_GPU_LOAD_PERCENT: u32 = 10;
+
+/// The highest GPU load value, in percent: full speed with no pause (Y63, Y64).
+pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
+
+/// The GPU load value a fresh render records, in percent: full speed (Y64).
+pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 100;
 pub use look::{Curve, Look};
 pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
+pub use volume::Volume;
 
 /// The smallest side of a final image, in pixels.
 ///
@@ -663,6 +678,16 @@ pub enum FinalError {
     /// A recombination asked of pictures that kept no per-light channels.
     #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
     LightMixMissing,
+    /// A legacy GPU load value outside the accepted compatibility range (Y63).
+    #[error("a render's GPU load value is {min} to {max} percent, and {percent} was asked for")]
+    GpuLoadLimit {
+        /// The percentage the request carried.
+        percent: u32,
+        /// The lowest percentage accepted.
+        min: u32,
+        /// The highest percentage accepted.
+        max: u32,
+    },
     /// A fresh light-candidate count outside its range (Y29).
     #[error("a reservoir draws {min} to {max} light samples per vertex, and {count} were asked for")]
     ReservoirLights {
@@ -692,6 +717,18 @@ pub enum FinalError {
     SpectralIncompatible {
         /// The setting that has no wavelength channel.
         feature: &'static str,
+    },
+    /// A volume parameter outside its range or not a finite number (Y72).
+    #[error("the volume's {field} is {min} to {max}, and {value} was asked for")]
+    Volume {
+        /// The named field the refusal is about.
+        field: &'static str,
+        /// The value the request carried.
+        value: f32,
+        /// The smallest accepted value.
+        min: f32,
+        /// The largest accepted value.
+        max: f32,
     },
     /// A file format name the image writer does not know (Y35).
     #[error("a final render writes png, png16 or tiff16, and `{name}` was asked for")]

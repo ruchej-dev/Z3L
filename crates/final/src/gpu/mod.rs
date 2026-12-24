@@ -40,6 +40,7 @@ use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
 use crate::image::{Aov, Image};
+use crate::job::Revisions;
 use crate::soup::faces_of;
 use crate::{Bvh, FinalError, Request};
 
@@ -117,6 +118,284 @@ impl SnapshotShape {
     }
 }
 
+/// The default Balanced target duration of one GPU batch (Y70): 16 ms is the top of the 8–16 ms
+/// band whose adaptive tile still keeps p95 at or under 16 ms while giving a preview roughly twice
+/// the throughput of the Y65 8 ms default (measured 0.89 vs 0.47 Msample-px/s on the etalon scene).
+pub const DEFAULT_BATCH_TARGET: Duration = Duration::from_millis(16);
+
+/// The batch target of an interactive preview draft (Y70): 8 ms keeps the draft's individual
+/// batches short for a responsive camera move; the draft has only 480 px and four samples.
+pub const INTERACTIVE_BATCH_TARGET: Duration = Duration::from_millis(8);
+
+/// The batch target of a progressive preview (Y70): the Balanced mode, p95 within 16 ms.
+pub const PROGRESSIVE_BATCH_TARGET: Duration = Duration::from_millis(16);
+
+/// The batch target of an explicit final render (Y70): 256 ms lets the adaptive balanced tile grow
+/// to the roughly 400 px square that occupies the device's SMs, restoring full-render throughput
+/// to within a few percent of the single-tile-per-band baseline (measured 1.37 vs 1.41 Msample-px/s).
+/// A cancel is answered inside the 50 ms budget by the timed poll in [`wait_tile`].
+pub const FINAL_BATCH_TARGET: Duration = Duration::from_millis(256);
+
+/// The target the initial tile side is scaled from (Y70): 64 px at 8 ms, square-root scaled.
+const REFERENCE_BATCH_TARGET_MS: f32 = 8.0;
+
+/// The side of the first tile a sample is split into (Y65): 64 × 64 px is small enough that its
+/// first batch is a few milliseconds on a heavy scene, and the scheduler grows or shrinks it from
+/// the measured completion time.
+const INITIAL_TILE_SIDE: u32 = 64;
+
+/// The smallest tile is 48 × 48 px: 36 workgroups, one wave on a typical GPU. Shrinking below one
+/// workgroup-latency wave does not shorten a batch on a heavy scene; it only multiplies submits, so
+/// 48 is the practical lower bound of the adaptive scheduler.
+const MIN_TILE_SIDE: u32 = 48;
+
+/// The largest tile keeps a batch bounded even on a tiny frame or an idle load; it also lets a
+/// probe request one whole band as a single-tile baseline (Y65).
+const MAX_TILE_SIDE: u32 = 8192;
+
+/// A batch slower than this is shrunk at once instead of smoothed (Y65: 20–25 ms threshold).
+const BATCH_SHRINK_THRESHOLD_MS: f32 = 22.0;
+
+/// Exponential smoothing of the tile area when a batch is faster than the target or between the
+/// target and the hard shrink threshold; shrinking below the target is faster than growing.
+const BATCH_GROW_SMOOTHING: f32 = 0.35;
+const BATCH_SHRINK_SMOOTHING: f32 = 0.5;
+
+/// How many recent batch timings one report keeps; the count, total and maximum cover every batch.
+const MAX_RECORDED_BATCHES: usize = 16_384;
+
+/// Adapts the tile side from the measured wall time of completed GPU submissions (Y65).
+///
+/// One batch is one submit and one per-submission wait, so the measurement is the GPU work plus
+/// the submission round trip; no readback and no artificial pause sit in the loop. The side is
+/// smoothed, clamped and quantised to the 8 px workgroup so a tile edge never falls inside a
+/// workgroup; the lower bound is [`MIN_TILE_SIDE`].
+#[derive(Clone, Copy, Debug)]
+struct BatchScheduler {
+    /// The target batch duration in milliseconds.
+    target_ms: f32,
+    /// The continuously adapted tile side before quantisation.
+    tile_side: f32,
+    /// The smallest side a shrink may reach after a shrink that did not improve the time: one
+    /// workgroup's latency is a floor on a heavy scene, and chasing below it only multiplies batches.
+    floor_side: f32,
+    /// The previous row strip's side and mean/max milliseconds, for the plateau test.
+    previous: Option<(f32, f32, f32)>,
+}
+
+impl BatchScheduler {
+    /// A scheduler for `target` milliseconds whose first tile is [`INITIAL_TILE_SIDE`] scaled by
+    /// the square root of the target's ratio to [`REFERENCE_BATCH_TARGET_MS`] (Y70): a 16 ms
+    /// Balanced batch starts around 90 px and a 256 ms final batch around 362 px, so the first
+    /// sample is already near the target instead of spending samples growing from 64 px.
+    fn new(target: Duration, override_side: Option<u32>) -> Self {
+        let ms = target.as_secs_f64() * 1000.0;
+        let target_ms =
+            if ms.is_finite() && ms > 0.0 { ms as f32 } else { DEFAULT_BATCH_TARGET.as_secs_f64() as f32 * 1000.0 };
+        let scaled = INITIAL_TILE_SIDE as f32 * (target_ms / REFERENCE_BATCH_TARGET_MS).clamp(0.25, 64.0).sqrt();
+        let start = override_side.map_or(scaled, |side| side as f32).clamp(MIN_TILE_SIDE as f32, MAX_TILE_SIDE as f32);
+        Self { target_ms, tile_side: start, floor_side: MIN_TILE_SIDE as f32, previous: None }
+    }
+
+    /// The current tile side in pixels, a multiple of the 8 px workgroup.
+    fn side(&self) -> u32 {
+        quantize_side(self.tile_side)
+    }
+
+    /// Adapts the tile side after one sample of `side` measured `mean` and `max` milliseconds.
+    ///
+    /// One sample is the unit where the side changes (Y70), so content differences between rows
+    /// of the same sample cannot oscillate the size. When a shrunk sample did not get at least
+    /// 10 % faster than the previous one, the previous size is restored and becomes the floor:
+    /// below that the GPU is dominated by one workgroup's latency and smaller tiles only add
+    /// submissions.
+    fn observe_sample(&mut self, side: f32, mean: Duration, max: Duration) {
+        let mean_ms = (mean.as_secs_f64() * 1000.0) as f32;
+        let max_ms = (max.as_secs_f64() * 1000.0) as f32;
+        if !mean_ms.is_finite() || mean_ms <= 0.0 || !max_ms.is_finite() || max_ms <= 0.0 {
+            return;
+        }
+        if let Some((previous_side, previous_mean, previous_max)) = self.previous
+            && side < previous_side
+            && mean_ms >= previous_mean * 0.9
+            && max_ms >= previous_max * 0.9
+        {
+            self.floor_side = self.floor_side.max(previous_side);
+            self.tile_side = self.tile_side.max(previous_side);
+            self.previous = Some((previous_side, previous_mean.min(mean_ms), previous_max.min(max_ms)));
+            return;
+        }
+        self.previous = Some((side, mean_ms, max_ms));
+        // Adapt from the strip's slowest full tile, not its mean: content varies across rows, and
+        // sizing for an easy strip lets a heavy strip run far past the target (Y70 measured p95
+        // 86 ms for a 32 ms target with the mean). The hard threshold scales with the target so a
+        // 32 ms final batch is not shrunk by the preview's 22 ms rule.
+        let threshold_ms = BATCH_SHRINK_THRESHOLD_MS.max(self.target_ms * 2.0);
+        let driving_ms = max_ms.max(mean_ms * 0.5);
+        let ratio = (self.target_ms / driving_ms.max(0.05)).clamp(0.25, 2.0);
+        // Over the hard threshold the shrink is immediate so a pathological batch cannot repeat;
+        // otherwise the area change is smoothed differently up and down.
+        let factor = if driving_ms >= threshold_ms {
+            (self.target_ms / driving_ms).clamp(0.25, 1.0)
+        } else if ratio < 1.0 {
+            1.0 + BATCH_SHRINK_SMOOTHING * (ratio - 1.0)
+        } else {
+            1.0 + BATCH_GROW_SMOOTHING * (ratio - 1.0)
+        };
+        let linear = factor.sqrt();
+        let next = (self.tile_side * linear).clamp(self.floor_side.max(MIN_TILE_SIDE as f32), MAX_TILE_SIDE as f32);
+        self.tile_side = next;
+    }
+}
+
+/// Rounds a side to a workgroup multiple inside the scheduler's bounds.
+fn quantize_side(side: f32) -> u32 {
+    let rounded = side.round().clamp(MIN_TILE_SIDE as f32, MAX_TILE_SIDE as f32) as u32;
+    rounded.div_ceil(8).saturating_mul(8).clamp(MIN_TILE_SIDE, MAX_TILE_SIDE)
+}
+
+/// A band's balanced tile partition (Y70): the grid that covers `rows` x `width` with tiles no
+/// larger than `side`, spreading the remainder across every tile instead of leaving a thin strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TileGrid {
+    /// How many tiles across the band.
+    columns: u32,
+    /// The nominal tile width in pixels.
+    width: u32,
+    /// How many tile rows down the band.
+    rows: u32,
+    /// The nominal tile height in pixels.
+    height: u32,
+}
+
+/// Partitions `width` by `rows` into near-equal tiles sized around `side` (Y70).
+///
+/// Ceil division is used twice: `ceil(width / side)` columns, each `ceil(width / columns)` wide,
+/// so a 1568 px band cut at 256 px becomes seven 224 px tiles rather than six 256 px tiles and a
+/// thin 32 px remainder that cannot occupy the device. Every tile is within one pixel of the
+/// others and the grid covers the band exactly once.
+fn tile_grid(width: u32, rows: u32, side: u32) -> TileGrid {
+    let side = side.max(1);
+    let columns = width.max(1).div_ceil(side).max(1);
+    let width = width.max(1).div_ceil(columns).max(1);
+    let tile_rows = rows.max(1).div_ceil(side).max(1);
+    let height = rows.max(1).div_ceil(tile_rows).max(1);
+    TileGrid { columns, width, rows: tile_rows, height }
+}
+
+/// How long one cancellation poll waits before checking the flag again (Y70).
+///
+/// A final render's 32–64 ms tile would otherwise make a cancel wait for a whole batch; polling in
+/// short slices keeps the cancel answer inside the 50 ms budget while adding no sleep to the GPU
+/// path (the poll returns as soon as the tile's submission completes).
+const CANCEL_POLL_SLICE: Duration = Duration::from_millis(8);
+
+/// Waits for one tile submission, checking cancellation every [`CANCEL_POLL_SLICE`] (Y70).
+///
+/// A cancelled wait returns the refusal at once; the tile still queued finishes in queue order and
+/// its accumulators are never announced as a completed sample or published as a checkpoint.
+fn wait_tile(device: &wgpu::Device, submission: wgpu::SubmissionIndex, progress: &Progress) -> Result<(), FinalError> {
+    loop {
+        match device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(CANCEL_POLL_SLICE) })
+        {
+            Ok(_) => return Ok(()),
+            Err(wgpu::PollError::Timeout) => {
+                if progress.outdated() {
+                    return Err(progress.refusal());
+                }
+            }
+            Err(error) => {
+                return Err(FinalError::Device { reason: format!("the device did not finish a sample tile: {error}") });
+            }
+        }
+    }
+}
+
+/// The timing record of one render's GPU batches (Y65): a bounded sample of recent durations
+/// beside the exact count, total and maximum, which the performance note and tests read.
+#[derive(Clone, Debug, Default)]
+pub struct BatchReport {
+    count: u64,
+    total: Duration,
+    max: Duration,
+    recorded: Vec<Duration>,
+    next: usize,
+}
+
+impl BatchReport {
+    /// Adds one completed batch's wall time.
+    fn record(&mut self, elapsed: Duration) {
+        self.count = self.count.saturating_add(1);
+        self.total = self.total.saturating_add(elapsed);
+        if elapsed > self.max {
+            self.max = elapsed;
+        }
+        if self.recorded.len() < MAX_RECORDED_BATCHES {
+            self.recorded.push(elapsed);
+        } else if let Some(slot) = self.recorded.get_mut(self.next) {
+            *slot = elapsed;
+            self.next = self.next.saturating_add(1) % MAX_RECORDED_BATCHES;
+        }
+    }
+
+    /// How many GPU batches ran.
+    pub fn batches(&self) -> u64 {
+        self.count
+    }
+
+    /// The total time spent waiting for the batches.
+    pub fn total(&self) -> Duration {
+        self.total
+    }
+
+    /// The slowest batch in the run.
+    pub fn max(&self) -> Duration {
+        self.max
+    }
+
+    /// The mean batch time in milliseconds.
+    pub fn mean_ms(&self) -> f64 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        self.total.as_secs_f64() * 1000.0 / self.count as f64
+    }
+
+    /// The nearest-rank percentile of the recorded batch times in milliseconds.
+    pub fn percentile_ms(&self, percentile: f64) -> f64 {
+        if self.recorded.is_empty() {
+            return 0.0;
+        }
+        let mut sorted = self.recorded.clone();
+        sorted.sort();
+        let fraction = percentile.clamp(0.0, 1.0);
+        let rank = ((fraction * sorted.len() as f64).ceil() as usize).saturating_sub(1);
+        let index = rank.min(sorted.len().saturating_sub(1));
+        sorted.get(index).map_or(0.0, |duration| duration.as_secs_f64() * 1000.0)
+    }
+
+    /// The median batch time in milliseconds.
+    pub fn p50_ms(&self) -> f64 {
+        self.percentile_ms(0.50)
+    }
+
+    /// The 95th percentile batch time in milliseconds.
+    pub fn p95_ms(&self) -> f64 {
+        self.percentile_ms(0.95)
+    }
+
+    /// The 99th percentile batch time in milliseconds.
+    pub fn p99_ms(&self) -> f64 {
+        self.percentile_ms(0.99)
+    }
+
+    /// The slowest batch in milliseconds.
+    pub fn max_ms(&self) -> f64 {
+        self.max.as_secs_f64() * 1000.0
+    }
+}
+
 /// The image rows one band of the accumulator owns, with the buffers and bind groups behind them.
 struct Band {
     /// The first image row of the band.
@@ -149,7 +428,81 @@ struct Accumulators {
     snapshot: SnapshotShape,
 }
 
-/// The tracer's state on the device: its two pipelines and the frame it last uploaded.
+/// The geometry half of the scene cache: the BVH, its node buffer and the frame's extents.
+///
+/// Keyed by the geometry revision alone (Y67). A material or light edit keeps this value, so the
+/// BVH is neither re-sorted nor re-uploaded; a camera turn changes none of the keys and pays nothing.
+struct GeometryCache {
+    revision: u64,
+    /// The tree over the frame's triangles, kept so a material edit can replace its face records
+    /// in place without re-sorting the triangles.
+    tree: Bvh,
+    /// The nodes as the shader reads them: one buffer, kept alive by the bind groups or by this slot.
+    _nodes: wgpu::Buffer,
+    face_count: u32,
+    node_count: u32,
+    bounds: Option<(DVec3, DVec3)>,
+}
+
+/// The material half of the scene cache: face records, emitters, packed tables and decor texels.
+///
+/// Keyed by the material revision (Y67). It rebuilds its buffers from the geometry cache's tree
+/// when the material changes, without rebuilding the tree; the decor buffer is replaced only when
+/// the packed pictures themselves changed.
+struct MaterialCache {
+    revision: u64,
+    instanced: bool,
+    instance_base: u32,
+    instance_count: u32,
+    _faces: wgpu::Buffer,
+    _emitters: wgpu::Buffer,
+    /// The static tables, shared-geometry instance records and decor texels/entries in one buffer:
+    /// binding 3 carries both because the eight storage bindings per stage leave no ninth slot.
+    _tables: wgpu::Buffer,
+    decor_base: [u32; 4],
+    emissive_flux: [f64; 3],
+}
+
+/// The light half of the scene cache: the environment map, IES tables and portal tables.
+///
+/// Keyed by the light revision and the actual lighting and environment map the run uses, because
+/// the render settings (studio, global light, HDRI) can move without a document revision (Y67).
+struct LightCache {
+    revision: u64,
+    lighting: Lighting,
+    map: Option<scene::EnvironmentMap>,
+    fields: layout::TableFields,
+    _scene_data: wgpu::Buffer,
+}
+
+/// The three scene caches borrowed together by one run (Y67).
+struct FrameResources<'a> {
+    geometry: &'a GeometryCache,
+    material: &'a MaterialCache,
+    light: &'a LightCache,
+}
+
+/// The shape a run's reusable buffers were built for (Y67).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunKey {
+    width: u32,
+    height: u32,
+    mix_channels: u32,
+    reservoir: bool,
+    photon_bytes: u64,
+}
+
+/// The per-run GPU buffers and bind groups, kept between runs of the same shape (Y67).
+struct RunCache {
+    key: RunKey,
+    /// The scene-cache generation the band scene bind groups were built against.
+    scene_version: u64,
+    accumulators: Accumulators,
+    photon_buffer: wgpu::Buffer,
+}
+
+/// The tracer's state on the device: its pipelines, the selective scene caches and one reusable
+/// run cache.
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
     photon_pipeline: wgpu::ComputePipeline,
@@ -158,37 +511,22 @@ pub struct Tracer {
     image_layout: wgpu::BindGroupLayout,
     reduce_source_layout: wgpu::BindGroupLayout,
     reduce_output_layout: wgpu::BindGroupLayout,
-    uploaded: Option<Uploaded>,
+    geometry: Option<GeometryCache>,
+    material: Option<MaterialCache>,
+    light: Option<LightCache>,
+    run: Option<RunCache>,
+    /// The independent revisions the current scene caches were prepared for (Y67).
+    revisions: Option<Revisions>,
+    /// Incremented whenever a scene buffer bound by a run is replaced.
+    scene_version: u64,
     builds: usize,
-}
-
-/// The frame as it lives on the device, with the revision it belongs to.
-struct Uploaded {
-    revision: u64,
-    face_count: u32,
-    node_count: u32,
-    /// The bind groups keep these alive on the device; the handles are held so a reader sees the
-    /// frame the tracer owns instead of inferring it from a reference count.
-    _faces: wgpu::Buffer,
-    _nodes: wgpu::Buffer,
-    /// Whether the frame uses the two-level instance layout (Y48).
-    instanced: bool,
-    /// Where the instance records start in `_tables` and how many there are (Y48).
-    instance_base: u32,
-    instance_count: u32,
-    /// The static energy table and Sobol directions merged into one words buffer (Y27).
-    _tables: wgpu::Buffer,
-    /// The packed decor pictures and their table; the environment and IES tables are appended per
-    /// render into the shared scene-data buffer (`scene_tables`, Y32).
-    decor_table: layout::DecorTable,
-    _emitters: wgpu::Buffer,
-    /// `x` the word the decor entries start at, `y` how many entries there are.
-    decor_base: [u32; 4],
-    /// The frame's world bounds, which the photon grid spans when the map is on.
-    bounds: Option<(DVec3, DVec3)>,
-    /// The emitting faces' total emitted flux per linear channel, for the photon map's class
-    /// shares (Y33).
-    emissive_flux: [f64; 3],
+    material_builds: usize,
+    light_builds: usize,
+    run_builds: usize,
+    bind_builds: usize,
+    uploaded_bytes: u64,
+    /// The batches of the last run, for probes and tests (Y65).
+    last_batches: Mutex<BatchReport>,
 }
 
 impl Tracer {
@@ -240,10 +578,11 @@ impl Tracer {
                     ty: storage(true),
                     count: None,
                 },
-                // The decors: the pictures' texels and the table that finds each one, in one
-                // buffer so the photon grid can take the freed binding (Y26).
+                // The light tables: environment map, IES profiles and portal meshes, separate from
+                // the material/decor buffer so material and light edits re-upload only their own
+                // buffer (Y67). The eight storage bindings per stage are now all spent.
                 wgpu::BindGroupLayoutEntry {
-                    binding: 5,
+                    binding: 4,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
@@ -377,40 +716,163 @@ impl Tracer {
             image_layout,
             reduce_source_layout,
             reduce_output_layout,
-            uploaded: None,
+            geometry: None,
+            material: None,
+            light: None,
+            run: None,
+            revisions: None,
+            scene_version: 0,
             builds: 0,
+            material_builds: 0,
+            light_builds: 0,
+            run_builds: 0,
+            bind_builds: 0,
+            uploaded_bytes: 0,
+            last_batches: Mutex::new(BatchReport::default()),
         })
     }
 
-    /// How many times a frame was uploaded, which is how a test sees the revision cache.
+    /// How many times a frame's BVH was built, which is how a test sees the geometry cache.
     pub fn build_count(&self) -> usize {
         self.builds
     }
 
-    /// The revision the uploaded frame belongs to, or `None` before the first upload.
-    pub fn revision(&self) -> Option<u64> {
-        self.uploaded.as_ref().map(|uploaded| uploaded.revision)
+    /// How many times the material buffers were rebuilt (Y67).
+    pub fn material_build_count(&self) -> usize {
+        self.material_builds
     }
 
-    /// Uploads `frame` for `revision`, or keeps the tree when that revision is already there.
-    ///
-    /// Returns whether the frame was rebuilt. The revision is the document's own counter — the number
-    /// a mesh cache would be keyed by — so two renders of an unchanged document share one tree and
-    /// one pair of buffers, and a changed document never reuses a stale one.
+    /// How many times the light tables buffer was rebuilt (Y67).
+    pub fn light_build_count(&self) -> usize {
+        self.light_builds
+    }
+
+    /// How many times the per-run accumulators were allocated (Y67).
+    pub fn run_build_count(&self) -> usize {
+        self.run_builds
+    }
+
+    /// How many bind groups the run path created (Y67).
+    pub fn bind_group_build_count(&self) -> usize {
+        self.bind_builds
+    }
+
+    /// Total bytes copied into storage/upload buffers by preparation and run setup (Y67).
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes
+    }
+
+    /// The geometry revision the uploaded frame belongs to, or `None` before the first upload.
+    pub fn revision(&self) -> Option<u64> {
+        self.geometry.as_ref().map(|geometry| geometry.revision)
+    }
+
+    /// The GPU batch timings of the last run (Y65), empty before the first render.
+    pub fn last_batch_report(&self) -> BatchReport {
+        self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Uploads `frame` for one revision shared by geometry, material and light (the older shape).
     pub fn prepare(&mut self, device: &wgpu::Device, frame: &SceneFrame, revision: u64) -> Result<bool, FinalError> {
-        if self.uploaded.as_ref().is_some_and(|uploaded| uploaded.revision == revision) {
-            return Ok(false);
+        self.prepare_revisions(device, frame, Revisions::at(revision))
+    }
+
+    /// Uploads `frame` for independent geometry, material, light and camera revisions (Y67).
+    ///
+    /// Each cache answers only to its own revision: a material edit replaces the face, emitter,
+    /// table and decor buffers over the same tree and never rebuilds the BVH; a light edit replaces
+    /// only the light tables buffer in [`Self::render`]; a camera revision touches no upload at all.
+    /// Returns whether any GPU scene buffer was written.
+    pub fn prepare_revisions(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &SceneFrame,
+        revisions: Revisions,
+    ) -> Result<bool, FinalError> {
+        let geometry_changed = self.geometry.as_ref().is_none_or(|geometry| geometry.revision != revisions.geometry);
+        if geometry_changed {
+            let soup = faces_of(frame)?;
+            let decors = layout::decors(&soup.decors);
+            let tree = Bvh::from_soup(&soup);
+            let (geometry, geometry_bytes) = Self::build_geometry(device, tree, revisions.geometry)?;
+            let (material, material_bytes) = Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+            self.geometry = Some(geometry);
+            self.material = Some(material);
+            self.builds = self.builds.saturating_add(1);
+            self.material_builds = self.material_builds.saturating_add(1);
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(geometry_bytes).saturating_add(material_bytes);
+            self.scene_version = self.scene_version.wrapping_add(1);
+            self.revisions = Some(revisions);
+            return Ok(true);
         }
-        let soup = faces_of(frame)?;
-        let decors = layout::decors(&soup.decors);
-        let tree = Bvh::from_soup(&soup);
-        let emitters = layout::emitters(&tree)?;
-        let faces = layout::faces(&tree, &emitters.slots)?;
+        let material_changed = self.material.as_ref().is_none_or(|material| material.revision != revisions.material);
+        if material_changed {
+            let soup = faces_of(frame)?;
+            let decors = layout::decors(&soup.decors);
+            let mut geometry = self.geometry.take().ok_or_else(|| FinalError::Device {
+                reason: "the geometry cache disappeared under a material update".to_owned(),
+            })?;
+            let (geometry, material, bytes) = if geometry.tree.update_materials(&soup) {
+                let (material, bytes) = Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+                (geometry, material, bytes)
+            } else {
+                // A caller declared only the material moved while the triangles changed; correctness
+                // wins over the cache hint and the tree is rebuilt.
+                let tree = Bvh::from_soup(&soup);
+                let (geometry, geometry_bytes) = Self::build_geometry(device, tree, revisions.geometry)?;
+                let (material, material_bytes) =
+                    Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+                self.builds = self.builds.saturating_add(1);
+                (geometry, material, geometry_bytes.saturating_add(material_bytes))
+            };
+            self.geometry = Some(geometry);
+            self.material = Some(material);
+            self.material_builds = self.material_builds.saturating_add(1);
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes);
+            self.scene_version = self.scene_version.wrapping_add(1);
+            self.revisions = Some(revisions);
+            return Ok(true);
+        }
+        // Camera-only (or light-only) revision movement: no scene buffer changes here; the light
+        // tables are rebuilt in `render` only if the actual lighting or environment map moved.
+        self.revisions = Some(revisions);
+        Ok(false)
+    }
+
+    /// Builds the geometry cache: BVH nodes buffer and extents.
+    fn build_geometry(device: &wgpu::Device, tree: Bvh, revision: u64) -> Result<(GeometryCache, u64), FinalError> {
         let nodes = layout::nodes(&tree)?;
-        let instances = layout::instances(&tree, &emitters);
+        let node_bytes = (nodes.len() as u64).saturating_mul(std::mem::size_of::<layout::GpuNode>() as u64);
+        let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
+        let Ok(face_count) = u32::try_from(tree.face_count()) else {
+            return Err(FinalError::Device { reason: "the frame has more faces than the device can index".to_owned() });
+        };
+        let Ok(node_count) = u32::try_from(tree.node_count()) else {
+            return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
+        };
+        let bounds = tree.nodes().first().map(|node| {
+            let bounds = node.bounds();
+            (bounds.min(), bounds.max())
+        });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
+        }
+        Ok((GeometryCache { revision, tree, _nodes: node_buffer, face_count, node_count, bounds }, node_bytes))
+    }
+
+    /// Builds the material cache over `tree`'s face order (Y67).
+    fn build_material(
+        device: &wgpu::Device,
+        tree: &Bvh,
+        decors: layout::DecorTable,
+        revision: u64,
+    ) -> Result<(MaterialCache, u64), FinalError> {
+        let emitters = layout::emitters(tree)?;
+        let faces = layout::faces(tree, &emitters.slots)?;
+        let instances = layout::instances(tree, &emitters);
         let instanced = tree.is_instanced();
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
-        let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
         let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes — the sampler's direction
         // numbers and the conductors' measured energy completion — travel in one buffer (Y27); the
@@ -421,40 +883,70 @@ impl Tracer {
         if instanced {
             tables_data.extend_from_slice(bytemuck::cast_slice(&instances));
         }
-        let tables_buffer = storage_buffer(device, "Z3L final render tables", &tables_data);
-        let bounds = tree.nodes().first().map(|node| {
-            let bounds = node.bounds();
-            (bounds.min(), bounds.max())
-        });
+        // The decor texels ride after the static tables and instance records in the same buffer:
+        // binding 3 serves both arrays, and their offsets in the uniform are shifted by this base.
+        let decor_shift = u32::try_from(tables_data.len()).unwrap_or(u32::MAX);
+        let decor_base = [decor_shift.saturating_add(decors.base), decors.count, 0, 0];
+        let decor_start = usize::try_from(decors.base).unwrap_or(decors.data.len());
+        let texels = decors.data.get(..decor_start).unwrap_or_default();
+        tables_data.extend_from_slice(texels);
+        let entries = decors.data.get(decor_start..).unwrap_or_default();
+        for entry in entries.chunks(4) {
+            let first = entry.first().copied().unwrap_or(0);
+            let mut shifted = [first.saturating_add(decor_shift), 0, 0, 0];
+            if let Some(rest) = entry.get(1..4) {
+                shifted[1..4].copy_from_slice(rest);
+            }
+            tables_data.extend_from_slice(&shifted);
+        }
+        let tables_buffer = storage_buffer(device, "Z3L final render material data", &tables_data);
+        let bytes = (faces.len() as u64)
+            .saturating_mul(std::mem::size_of::<layout::GpuFace>() as u64)
+            .saturating_add((emitters.table.len() as u64).saturating_mul(std::mem::size_of::<[u32; 8]>() as u64))
+            .saturating_add((tables_data.len() as u64).saturating_mul(4));
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
         }
-        let Ok(face_count) = u32::try_from(tree.face_count()) else {
-            return Err(FinalError::Device { reason: "the frame has more faces than the device can index".to_owned() });
-        };
-        let Ok(node_count) = u32::try_from(tree.node_count()) else {
-            return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
-        };
-        let decor_base = [decors.base, decors.count, 0, 0];
-        self.uploaded = Some(Uploaded {
-            revision,
-            face_count,
-            node_count,
-            _faces: face_buffer,
-            _nodes: node_buffer,
-            instanced,
-            instance_base,
-            instance_count,
-            _tables: tables_buffer,
-            decor_table: decors,
-            _emitters: emitter_buffer,
-            decor_base,
-            bounds,
-            emissive_flux: emitters.flux,
+        Ok((
+            MaterialCache {
+                revision,
+                instanced,
+                instance_base,
+                instance_count,
+                _faces: face_buffer,
+                _emitters: emitter_buffer,
+                _tables: tables_buffer,
+                decor_base,
+                emissive_flux: emitters.flux,
+            },
+            bytes.max(1),
+        ))
+    }
+
+    /// Rebuilds the light tables buffer only when its revision or the actual lighting/map changed.
+    fn ensure_light(
+        &mut self,
+        device: &wgpu::Device,
+        lighting: &Lighting,
+        map: Option<&scene::EnvironmentMap>,
+        revision: u64,
+    ) -> Result<(), FinalError> {
+        let same = self.light.as_ref().is_some_and(|cached| {
+            cached.revision == revision && cached.lighting == *lighting && cached.map.as_ref() == map
         });
-        self.builds = self.builds.saturating_add(1);
-        Ok(true)
+        if same {
+            return Ok(());
+        }
+        let (data, fields) = layout::scene_tables(lighting, map)?;
+        let buffer = storage_buffer(device, "Z3L final render light data", &data);
+        let bytes = (data.len() as u64).saturating_mul(4);
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes);
+        self.light =
+            Some(LightCache { revision, lighting: lighting.clone(), map: map.cloned(), fields, _scene_data: buffer });
+        self.light_builds = self.light_builds.saturating_add(1);
+        self.scene_version = self.scene_version.wrapping_add(1);
+        Ok(())
     }
 
     /// Traces one image of the uploaded frame, one sample over the whole image at a time.
@@ -467,7 +959,7 @@ impl Tracer {
     /// filtered once at the end — `denoise::LEVELS` à-trous passes over the guide of each band — so
     /// what comes back is the picture and, beside it, the raw sums a reference can be measured from.
     pub fn render(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: Camera,
@@ -475,11 +967,23 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
     ) -> Result<Accumulation, FinalError> {
-        let Some(uploaded) = self.uploaded.as_ref() else {
+        let light_revision = self.revisions.map_or(0, |revisions| revisions.light);
+        if self.geometry.is_none() || self.material.is_none() {
             return Err(FinalError::Device {
                 reason: "no frame was uploaded: a final render prepares the frame before it traces".to_owned(),
             });
+        }
+        self.ensure_light(device, lighting, watch.environment_map, light_revision)?;
+        let Some(geometry) = self.geometry.as_ref() else {
+            return Err(FinalError::Device { reason: "no geometry cache was uploaded".to_owned() });
         };
+        let Some(material) = self.material.as_ref() else {
+            return Err(FinalError::Device { reason: "the frame has no uploaded material".to_owned() });
+        };
+        let Some(light) = self.light.as_ref() else {
+            return Err(FinalError::Device { reason: "the light tables were not uploaded".to_owned() });
+        };
+        let scene = FrameResources { geometry, material, light };
         let Ok(capacity) = usize::try_from(request.pixels()) else {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
@@ -493,53 +997,121 @@ impl Tracer {
         }
         let photons = if watch.photon_map {
             layout::photon_setup(
-                uploaded.bounds,
+                scene.geometry.bounds,
                 lighting,
                 watch.environment_map,
-                uploaded.emissive_flux,
+                scene.material.emissive_flux,
                 watch.photon_count,
                 watch.photon_resolution,
             )?
         } else {
             layout::PhotonSetup::default()
         };
-        // The compact hash table is created per run, so the device's zeroed contents make every
-        // bucket empty without a clear pass. An inactive map still binds a small buffer the shader
-        // never reads.
         let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_words.max(1)) * 4 } else { 16 };
-        let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Z3L final render photon grid"),
-            size: photon_bytes,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
-        let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
-        let accumulators = self.accumulate(
+        let key = RunKey {
+            width: request.width(),
+            height: request.height(),
+            mix_channels: mix_layout.channels,
+            reservoir: reservoir.active,
+            photon_bytes,
+        };
+        let mut run = self.run.take().filter(|run| run.key == key);
+        let mut added_bytes = 0u64;
+        let mut added_binds = 0usize;
+        let mut added_runs = 0usize;
+        if run.is_none() {
+            let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Z3L final render photon grid"),
+                size: photon_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            added_bytes = added_bytes.saturating_add(photon_bytes);
+            let (accumulators, bytes, binds) =
+                self.accumulate(device, &scene, request, &photon_buffer, mix_layout.channels, reservoir.active)?;
+            added_bytes = added_bytes.saturating_add(bytes);
+            added_binds = added_binds.saturating_add(binds);
+            added_runs = added_runs.saturating_add(1);
+            run = Some(RunCache { key, scene_version: self.scene_version, accumulators, photon_buffer });
+        } else if let Some(existing) = run.as_mut()
+            && existing.scene_version != self.scene_version
+        {
+            added_binds = added_binds.saturating_add(self.bind_scene_frames(
+                device,
+                &scene,
+                &existing.photon_buffer,
+                &mut existing.accumulators,
+            ));
+            existing.scene_version = self.scene_version;
+        }
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(added_bytes);
+        self.bind_builds = self.bind_builds.saturating_add(added_binds);
+        self.run_builds = self.run_builds.saturating_add(added_runs);
+        let Some(mut run) = run else {
+            return Err(FinalError::Device { reason: "the run cache was not built".to_owned() });
+        };
+        let tables = scene.light.fields;
+        let result = self.render_prepared(
             device,
-            uploaded,
+            queue,
+            &scene,
+            &run.accumulators,
+            &run.photon_buffer,
+            capacity,
+            camera,
+            lighting,
             request,
-            &photon_buffer,
-            &scene_data,
-            mix_layout.channels,
-            reservoir.active,
-        )?;
+            watch,
+            &photons,
+            tables,
+            mix_layout,
+            reservoir,
+        );
+        if result.is_ok() {
+            // A live photon grid holds atomic counts from the last run; a reused buffer is cleared
+            // before its photon pass in `trace_batches`, so the cache stays sound.
+            run.scene_version = self.scene_version;
+        }
+        self.run = Some(run);
+        result
+    }
+
+    /// Runs one prepared scene and run cache: trace the samples, then filter and read them back.
+    #[allow(clippy::too_many_arguments)]
+    fn render_prepared(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &FrameResources<'_>,
+        accumulators: &Accumulators,
+        photon_buffer: &wgpu::Buffer,
+        capacity: usize,
+        camera: Camera,
+        lighting: &Lighting,
+        request: Request,
+        watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
+        tables: layout::TableFields,
+        mix_layout: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
+    ) -> Result<Accumulation, FinalError> {
         self.trace(
             device,
             queue,
-            uploaded,
-            &accumulators,
+            scene,
+            accumulators,
             camera,
             lighting,
             tables,
             request,
             watch,
-            &photons,
+            photons,
+            photon_buffer,
             mix_layout,
             reservoir,
         )?;
         // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
-        if watch.progress.cancelled() {
+        if watch.progress.outdated() {
             return Err(watch.progress.refusal());
         }
         let levels = watch.denoise_levels;
@@ -567,7 +1139,7 @@ impl Tracer {
         let mut mix_variances = mix_on.then(|| vec![[0.0f32; 3]; capacity]);
         let mut mix_counts = mix_on.then(|| vec![0u32; capacity]);
         for band in &accumulators.bands {
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             // The rows this band owns, and the pad the filter's widest tap reaches into. The pad rows
@@ -577,7 +1149,7 @@ impl Tracer {
             let rows = end.saturating_sub(start);
             let traced: Vec<layout::GpuPixel> =
                 read_rows(device, queue, &accumulators.bands, request.width(), start, rows)?;
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             if let Some(mix_channels) = mix_channels.as_mut()
@@ -598,7 +1170,7 @@ impl Tracer {
                 let band_base = usize::try_from(band.first_row).unwrap_or(0).saturating_mul(width);
                 let traced_base = usize::try_from(band.first_row - start).unwrap_or(0).saturating_mul(width);
                 for row in 0..usize::try_from(band.rows).unwrap_or(0) {
-                    if watch.progress.cancelled() {
+                    if watch.progress.outdated() {
                         return Err(watch.progress.refusal());
                     }
                     for column in 0..width {
@@ -655,12 +1227,12 @@ impl Tracer {
                     .ok_or_else(|| watch.progress.refusal())?;
                 match &neural_pass {
                     Some(pass) => {
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         let prior = frame.denoise_learned();
                         let refined = pass.refine(device, queue, &frame, &prior)?;
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         Ok(refined)
@@ -669,7 +1241,7 @@ impl Tracer {
                 }
             };
             let split_plain = if levels > 0 {
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let direct = split_frame(request.width(), rows, &traced, true)?;
@@ -682,11 +1254,11 @@ impl Tracer {
                         watch.progress,
                     )
                     .ok_or_else(|| watch.progress.refusal())?;
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let (demodulated, albedo) = indirect.demodulate();
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let indirect_plain = demodulated
@@ -697,7 +1269,7 @@ impl Tracer {
                         watch.progress,
                     )
                     .ok_or_else(|| watch.progress.refusal())?;
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let plain = direct_plain
@@ -717,11 +1289,11 @@ impl Tracer {
                 // (Y20, Y41).
                 let chosen = match &neural_pass {
                     Some(pass) => {
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         let refined = pass.refine(device, queue, &frame, &plain)?;
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         refined
@@ -824,26 +1396,29 @@ impl Tracer {
     fn accumulate(
         &self,
         device: &wgpu::Device,
-        uploaded: &Uploaded,
+        scene: &FrameResources<'_>,
         request: Request,
         photons: &wgpu::Buffer,
-        scene_data: &wgpu::Buffer,
         mix_channels: u32,
         reservoir: bool,
-    ) -> Result<Accumulators, FinalError> {
+    ) -> Result<(Accumulators, u64, usize), FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
+        let pixel_size = std::mem::size_of::<layout::GpuPixel>() as u64;
         // A band owns whole snapshot blocks, so the reduce pass can average it into the picture
         // without a block being split across two bands.
         let block_rows = MAX_STRIP_PIXELS / u64::from(width);
         let rows_per_band = block_rows.div_ceil(u64::from(snapshot.stride)) * u64::from(snapshot.stride);
         let rows_per_band = rows_per_band.max(u64::from(snapshot.stride)).min(u64::from(u32::MAX)) as u32;
         let mut bands = Vec::new();
+        let mut bytes = 0u64;
+        let mut binds = 0usize;
         let mut first_row = 0u32;
         while first_row < request.height() {
             let rows = rows_per_band.min(request.height() - first_row);
             let pixels = u64::from(width) * u64::from(rows);
             let accumulator = strip_buffer(device, pixels);
+            bytes = bytes.saturating_add(pixel_size.saturating_mul(pixels).max(16));
             // The extra buffer carries the mix channels first and the reservoir records after them
             // (Y29); an off run binds a dummy and the shader reads neither.
             let mix_vec4 = pixels.saturating_mul(u64::from(mix_channels));
@@ -857,12 +1432,14 @@ impl Tracer {
                 1
             };
             let mix_bytes = extra_vec4.saturating_mul(16);
+            let mix_size = if mix_bytes > 0 { mix_bytes } else { 16 };
             let mix = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render light mix"),
-                size: if mix_bytes > 0 { mix_bytes } else { 16 },
+                size: mix_size,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
+            bytes = bytes.saturating_add(mix_size);
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let tracing = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Z3L final render accumulator"),
@@ -872,25 +1449,16 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 1, resource: mix.as_entire_binding() },
                 ],
             });
+            binds = binds.saturating_add(1);
             let band_uniform = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render band uniform"),
                 size: std::mem::size_of::<Uniform>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Z3L final render band scene"),
-                layout: &self.scene_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: uploaded._faces.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: uploaded._tables.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: scene_data.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
-                ],
-            });
+            bytes = bytes.saturating_add(std::mem::size_of::<Uniform>() as u64);
+            let frame = self.scene_frame_bind_group(device, scene, photons, &band_uniform);
+            binds = binds.saturating_add(1);
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Z3L final render reduce uniform"),
                 contents: bytemuck::bytes_of(&layout::ReduceUniform {
@@ -899,6 +1467,7 @@ impl Tracer {
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+            bytes = bytes.saturating_add(std::mem::size_of::<layout::ReduceUniform>() as u64);
             let reading = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Z3L final render reduce source"),
                 layout: &self.reduce_source_layout,
@@ -907,36 +1476,82 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
                 ],
             });
+            binds = binds.saturating_add(1);
             if let Some(error) = pollster::block_on(scope.pop()) {
                 return Err(FinalError::Device { reason: format!("the accumulator does not fit the device: {error}") });
             }
             bands.push(Band { first_row, rows, accumulator, mix, uniform: band_uniform, frame, tracing, reading });
             first_row = first_row.saturating_add(rows.max(1));
         }
+        let picture_size = std::mem::size_of::<[f32; 4]>() as u64 * snapshot.pixels().max(1);
         let picture = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Z3L final render snapshot"),
-            size: std::mem::size_of::<[f32; 4]>() as u64 * snapshot.pixels().max(1),
+            size: picture_size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        bytes = bytes.saturating_add(picture_size);
         let picture_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Z3L final render reduce picture"),
             layout: &self.reduce_output_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: picture.as_entire_binding() }],
         });
-        Ok(Accumulators { bands, picture, picture_bind, snapshot })
+        binds = binds.saturating_add(1);
+        Ok((Accumulators { bands, picture, picture_bind, snapshot }, bytes, binds))
+    }
+
+    /// The scene bind group of one band: the three cached scene buffers, the light tables, the
+    /// decor texels, the live photon grid and the band's uniform.
+    fn scene_frame_bind_group(
+        &self,
+        device: &wgpu::Device,
+        scene: &FrameResources<'_>,
+        photons: &wgpu::Buffer,
+        band_uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Z3L final render band scene"),
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: scene.material._faces.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: scene.geometry._nodes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: scene.material._tables.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: scene.light._scene_data.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: scene.material._emitters.as_entire_binding() },
+            ],
+        })
+    }
+
+    /// Recreates only the scene bind groups of a cached run when a scene buffer was replaced.
+    fn bind_scene_frames(
+        &self,
+        device: &wgpu::Device,
+        scene: &FrameResources<'_>,
+        photons: &wgpu::Buffer,
+        accumulators: &mut Accumulators,
+    ) -> usize {
+        let mut binds = 0usize;
+        for band in &mut accumulators.bands {
+            band.frame = self.scene_frame_bind_group(device, scene, photons, &band.uniform);
+            binds = binds.saturating_add(1);
+        }
+        binds
     }
 
     /// One sample over every band, until the request is satisfied or the person cancels.
     ///
-    /// A cancel is honoured at a band boundary, so a stopped run has already published the picture of
-    /// the samples it did take and leaves the destination untouched: nothing here writes a file.
+    /// A sample is split into bounded tiles, each its own submit with in-flight one; the tile side
+    /// adapts to the measured completion time (`BatchScheduler`) and cancellation is checked after
+    /// every batch. The completed samples are the only ones progress announces, so a cancelled
+    /// partial sample is never published as a whole one (Y65).
     #[allow(clippy::too_many_arguments)]
     fn trace(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        uploaded: &Uploaded,
+        scene: &FrameResources<'_>,
         accumulators: &Accumulators,
         camera: Camera,
         lighting: &Lighting,
@@ -944,15 +1559,56 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
+        photon_buffer: &wgpu::Buffer,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
     ) -> Result<(), FinalError> {
-        let counts = (uploaded.face_count, uploaded.node_count);
+        let mut report = BatchReport::default();
+        let result = self.trace_batches(
+            device,
+            queue,
+            scene,
+            accumulators,
+            camera,
+            lighting,
+            tables,
+            request,
+            watch,
+            photons,
+            photon_buffer,
+            mix,
+            reservoir,
+            &mut report,
+        );
+        *self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
+        result
+    }
+
+    /// The batch loop behind [`Self::trace`]; one tile is one submit and one per-submission wait.
+    #[allow(clippy::too_many_arguments)]
+    fn trace_batches(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &FrameResources<'_>,
+        accumulators: &Accumulators,
+        camera: Camera,
+        lighting: &Lighting,
+        tables: layout::TableFields,
+        request: Request,
+        watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
+        photon_buffer: &wgpu::Buffer,
+        mix: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
+        report: &mut BatchReport,
+    ) -> Result<(), FinalError> {
+        let counts = (scene.geometry.face_count, scene.geometry.node_count);
         let quality = layout::Quality {
             bounces: watch.bounces,
             sample_clamp: watch.sample_clamp,
             photons: *photons,
-            decor_base: uploaded.decor_base,
+            decor_base: scene.material.decor_base,
             tables,
             mix,
             reservoir,
@@ -960,9 +1616,11 @@ impl Tracer {
             spectral: watch.spectral,
             min_samples: watch.min_samples,
             retire: watch.retire,
-            instanced: uploaded.instanced,
-            instance_base: uploaded.instance_base,
-            instance_count: uploaded.instance_count,
+            instanced: scene.material.instanced,
+            instance_base: scene.material.instance_base,
+            instance_count: scene.material.instance_count,
+            tile: [0; 4],
+            volume: watch.volume,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -983,6 +1641,7 @@ impl Tracer {
             queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
+            encoder.clear_buffer(photon_buffer, 0, None);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Z3L final render photons"),
@@ -992,57 +1651,94 @@ impl Tracer {
                 pass.set_bind_group(0, &first.frame, &[]);
                 pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
             }
-            queue.submit([encoder.finish()]);
-            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                reason: format!("the device did not finish the photon pass: {error}"),
-            })?;
+            let submission = queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None }).map_err(
+                |error| FinalError::Device { reason: format!("the device did not finish the photon pass: {error}") },
+            )?;
         }
+        let mut scheduler = BatchScheduler::new(watch.batch_target, watch.batch_tile);
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
         for sample in 0..request.samples() {
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
-            // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
-            // and one fence carry a sample: the driver no longer drains the pipe between bands, which
-            // on an A4 plate was nine sync waits per sample (U165).
+            // One side per sample: the whole image is tiled with it across every band, and the
+            // scheduler adapts only after the sample's tiles are known (Y70). Adapting per row
+            // strip let a light strip grow the side and the next heavy strip overshoot.
+            let side = scheduler.side();
+            let mut tile_total = Duration::ZERO;
+            let mut tile_count = 0u32;
+            let mut tile_max = Duration::ZERO;
             for band in &accumulators.bands {
                 let mut band_quality = quality;
                 band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
-                let uniform = layout::uniform_quality(
-                    camera,
-                    lighting,
-                    request,
-                    counts,
-                    (band.first_row, band.rows),
-                    sample,
-                    band_quality,
-                )?;
-                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
-            }
-            let mut encoder = device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Z3L final render sample"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
-                for band in &accumulators.bands {
-                    pass.set_bind_group(0, &band.frame, &[]);
-                    pass.set_bind_group(1, &band.tracing, &[]);
-                    pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
+                let width = request.width();
+                // Balanced tile partition: no thin remainder strip whose low occupancy reads as
+                // "faster" or multiplies submissions (Y70).
+                let grid = tile_grid(width, band.rows, side);
+                for row_index in 0..grid.rows {
+                    if watch.progress.outdated() {
+                        return Err(watch.progress.refusal());
+                    }
+                    let row = row_index.saturating_mul(grid.height);
+                    let tile_height = grid.height.min(band.rows.saturating_sub(row)).max(1);
+                    for column_index in 0..grid.columns {
+                        if watch.progress.outdated() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let column = column_index.saturating_mul(grid.width);
+                        let tile_width = grid.width.min(width.saturating_sub(column)).max(1);
+                        band_quality.tile = [column, row, tile_width, tile_height];
+                        let uniform = layout::uniform_quality(
+                            camera,
+                            lighting,
+                            request,
+                            counts,
+                            (band.first_row, band.rows),
+                            sample,
+                            band_quality,
+                        )?;
+                        // The previous tile's submission completed before this write, so no
+                        // uniform write can race a live batch.
+                        queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
+                        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Z3L final render sample tile"),
+                        });
+                        {
+                            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some("Z3L final render sample tile"),
+                                timestamp_writes: None,
+                            });
+                            pass.set_pipeline(&self.pipeline);
+                            pass.set_bind_group(0, &band.frame, &[]);
+                            pass.set_bind_group(1, &band.tracing, &[]);
+                            let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                            pass.dispatch_workgroups(workgroups(tile_width), workgroups(tile_height), 1);
+                        }
+                        let batch_started = Instant::now();
+                        let submission = queue.submit([encoder.finish()]);
+                        wait_tile(device, submission, watch.progress)?;
+                        let elapsed = batch_started.elapsed();
+                        report.record(elapsed);
+                        tile_total = tile_total.saturating_add(elapsed);
+                        tile_count = tile_count.saturating_add(1);
+                        tile_max = tile_max.max(elapsed);
+                        // A cancel is honoured after every batch, not at a sample boundary (Y65).
+                        if watch.progress.outdated() {
+                            return Err(watch.progress.refusal());
+                        }
+                    }
                 }
             }
-            queue.submit([encoder.finish()]);
-            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                reason: format!("the device did not finish a sample: {error}"),
-            })?;
+            if tile_count > 0 {
+                let tile_mean = tile_total / tile_count;
+                scheduler.observe_sample(side as f32, tile_mean, tile_max);
+            }
             watch.progress.advance();
             // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
             // read-back pay for a picture nobody will use (Y43).
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
@@ -1178,6 +1874,15 @@ pub struct Watch<'a> {
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
+    /// The recorded GPU load limit in percent (Y63); accepted for metadata/workspace
+    /// compatibility, and the tracer runs continuously at full speed without any pause (Y64).
+    pub gpu_load_limit: u32,
+    /// The target wall time of one bounded GPU batch (Y65); [`DEFAULT_BATCH_TARGET`] is 8 ms and
+    /// the scheduler adapts the tile side to it, with no pause between batches.
+    pub batch_target: Duration,
+    /// An experiment or test override of the first tile side in pixels; `None` starts at 64 and
+    /// adapts. The scheduler still clamps it to [`MIN_TILE_SIDE`]..=[`MAX_TILE_SIDE`].
+    pub batch_tile: Option<u32>,
     /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
     pub photon_map: bool,
     /// How many photons the pass emits when the map is on.
@@ -1201,6 +1906,8 @@ pub struct Watch<'a> {
     pub aovs: &'a [Aov],
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
+    /// The global fog/haze volume (Y72); off by default.
+    pub volume: crate::Volume,
 }
 
 impl<'a> Watch<'a> {
@@ -1216,6 +1923,9 @@ impl<'a> Watch<'a> {
             retire: true,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            gpu_load_limit: crate::MAX_GPU_LOAD_PERCENT,
+            batch_target: DEFAULT_BATCH_TARGET,
+            batch_tile: None,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -1227,6 +1937,7 @@ impl<'a> Watch<'a> {
             denoise_levels: crate::denoise::LEVELS,
             aovs: &[],
             light_ids: &NO_LIGHT_IDS,
+            volume: crate::Volume::default(),
         }
     }
 
@@ -1303,6 +2014,59 @@ impl Snapshot {
     }
 }
 
+/// The latest generation and scene revision a worker accepts (Y66).
+///
+/// Shared by the shell's persistent render worker and the run's [`Progress`] and [`Snapshots`]: a
+/// newer request advances the generation, a scene edit advances the revision, and any run whose
+/// tag no longer matches is stale — it stops at the next batch boundary and its snapshots are
+/// refused before publication. A fresh token with no tag accepts generation zero at revision zero.
+#[derive(Clone, Debug)]
+pub struct Freshness {
+    generation: std::sync::Arc<AtomicU64>,
+    revision: std::sync::Arc<AtomicU64>,
+}
+
+impl Default for Freshness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Freshness {
+    /// A token at generation zero and revision zero.
+    pub fn new() -> Self {
+        Self { generation: std::sync::Arc::new(AtomicU64::new(0)), revision: std::sync::Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// Publishes an explicit `(generation, revision)` pair, monotonic in normal use.
+    pub fn set(&self, generation: u64, revision: u64) {
+        self.revision.store(revision, Ordering::SeqCst);
+        self.generation.store(generation, Ordering::SeqCst);
+    }
+
+    /// Advances to the next generation for a request of `revision` and returns the new generation.
+    pub fn advance(&self, revision: u64) -> u64 {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        self.revision.store(revision, Ordering::SeqCst);
+        generation
+    }
+
+    /// The newest generation.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// The newest scene revision.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Whether `(generation, revision)` is still the newest pair.
+    pub fn current(&self, generation: u64, revision: u64) -> bool {
+        self.generation() == generation && self.revision() == revision
+    }
+}
+
 /// The one slot a run publishes its pictures into.
 ///
 /// Bounded, not a queue: a picture nobody has taken is replaced by the next one, so a window that is
@@ -1314,6 +2078,8 @@ pub struct Snapshots {
     slot: Mutex<Option<Snapshot>>,
     published: AtomicU64,
     replaced: AtomicU64,
+    rejected: AtomicU64,
+    gate: Option<(u64, u64, Freshness)>,
 }
 
 impl Snapshots {
@@ -1322,8 +2088,19 @@ impl Snapshots {
         Self::default()
     }
 
-    /// Publishes `snapshot`, replacing one nobody has taken.
+    /// A mailbox that refuses pictures from a stale generation or scene revision (Y66).
+    pub fn tagged(generation: u64, revision: u64, freshness: Freshness) -> Self {
+        Self { gate: Some((generation, revision, freshness)), ..Self::default() }
+    }
+
+    /// Publishes `snapshot`, replacing one nobody has taken, unless its tag is stale (Y66).
     pub fn publish(&self, snapshot: Snapshot) {
+        if let Some((generation, revision, freshness)) = &self.gate
+            && !freshness.current(*generation, *revision)
+        {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let mut slot = self.lock();
         if slot.replace(snapshot).is_some() {
             self.replaced.fetch_add(1, Ordering::Relaxed);
@@ -1351,6 +2128,11 @@ impl Snapshots {
     /// How many pictures were published while an unread one waited, and so never seen.
     pub fn replaced(&self) -> u64 {
         self.replaced.load(Ordering::Relaxed)
+    }
+
+    /// How many pictures were refused because their generation or revision was stale (Y66).
+    pub fn rejected(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
     }
 
     /// The slot, even when a thread that died inside a publish poisoned the lock: a lost picture is
@@ -1596,12 +2378,47 @@ pub struct Progress {
     total: u32,
     done: AtomicU32,
     cancelled: AtomicBool,
+    generation: u64,
+    revision: u64,
+    freshness: Option<Freshness>,
 }
 
 impl Progress {
-    /// A fresh run of `total` samples.
+    /// A fresh run of `total` samples with no freshness tag (always current unless cancelled).
     pub fn new(total: u32) -> Self {
-        Self { total, done: AtomicU32::new(0), cancelled: AtomicBool::new(false) }
+        Self {
+            total,
+            done: AtomicU32::new(0),
+            cancelled: AtomicBool::new(false),
+            generation: 0,
+            revision: 0,
+            freshness: None,
+        }
+    }
+
+    /// A run of `total` samples tagged with its generation and scene revision (Y66).
+    ///
+    /// The tag stops the run at the next batch boundary once a newer request or scene revision
+    /// advances `freshness`, and [`Self::stale`] lets the publisher refuse its snapshots.
+    pub fn tagged(total: u32, generation: u64, revision: u64, freshness: Freshness) -> Self {
+        Self {
+            total,
+            done: AtomicU32::new(0),
+            cancelled: AtomicBool::new(false),
+            generation,
+            revision,
+            freshness: Some(freshness),
+        }
+    }
+
+    /// Whether a newer generation or scene revision superseded this run (Y66).
+    pub fn stale(&self) -> bool {
+        self.freshness.as_ref().is_some_and(|freshness| !freshness.current(self.generation, self.revision))
+    }
+
+    /// Whether the run should stop at a batch boundary: cancelled or superseded (Y66).
+    pub fn outdated(&self) -> bool {
+        self.cancelled() || self.stale()
     }
 
     /// How many samples the run takes.
@@ -1823,6 +2640,189 @@ mod tests {
     }
 
     #[test]
+    fn the_checkpoint_shader_reads_the_accumulator_pitch_and_stays_inside_its_band() {
+        // The reduce binding is a raw `array<vec4<f32>>`: one GpuPixel is size_of/16 vec4 words,
+        // and the shader's constant and its out-of-band guard are what keep a checkpoint from
+        // reading the wrong pixels or zeroing the next band's rows (Y54).
+        let source = include_str!("reduce.wgsl");
+        let vec4s = std::mem::size_of::<layout::GpuPixel>() / 16;
+        assert_eq!(vec4s, 11, "GpuPixel is eleven vec4 words");
+        assert!(
+            source.contains(&format!("const PIXEL_VEC4: u32 = {vec4s}u;")),
+            "the checkpoint shader's pixel pitch matches GpuPixel's {vec4s} vec4 words"
+        );
+        assert!(source.contains("id.y >= band_out_rows"), "extra reduce threads stop at the band's last row");
+        let module = naga::front::wgsl::parse_str(source).expect("the checkpoint shader parses as WGSL");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the checkpoint shader validates");
+    }
+
+    #[test]
+    fn the_batch_scheduler_starts_at_64_and_adapts_with_bounds_and_smoothing() {
+        // Y70: the initial tile scales with the target (64 px at the 8 ms reference, 96 px at the
+        // 16 ms Balanced default, 362 px at the 256 ms final target). A slow sample shrinks at once
+        // at the target-scaled hard threshold and a fast one grows smoothly, all inside the 8 px
+        // workgroup minimum and the 8192 px maximum.
+        assert_eq!(DEFAULT_BATCH_TARGET, Duration::from_millis(16), "Balanced default is 16 ms");
+        assert_eq!(INTERACTIVE_BATCH_TARGET, Duration::from_millis(8));
+        assert_eq!(PROGRESSIVE_BATCH_TARGET, Duration::from_millis(16));
+        assert_eq!(FINAL_BATCH_TARGET, Duration::from_millis(256));
+        assert!(PROGRESSIVE_BATCH_TARGET <= Duration::from_millis(16), "Balanced budget is 16 ms");
+        let scheduler = BatchScheduler::new(Duration::from_millis(8), None);
+        assert_eq!(scheduler.side(), INITIAL_TILE_SIDE);
+        assert_eq!(scheduler.target_ms, 8.0);
+        let balanced = BatchScheduler::new(DEFAULT_BATCH_TARGET, None);
+        assert_eq!(balanced.target_ms, 16.0, "the default balanced target is 16 ms");
+        assert!(balanced.side() > INITIAL_TILE_SIDE, "a larger target starts with a larger tile: {}", balanced.side());
+        let final_run = BatchScheduler::new(FINAL_BATCH_TARGET, None);
+        assert!(final_run.side() > balanced.side(), "the final target starts larger still: {}", final_run.side());
+        assert!(final_run.side() <= MAX_TILE_SIDE);
+        assert_eq!(quantize_side(60.0), 64, "a tile side quantises to the 8 px workgroup");
+        assert_eq!(quantize_side(1.0), MIN_TILE_SIDE);
+        assert_eq!(MIN_TILE_SIDE, 48, "the practical floor is one 36-workgroup wave");
+        assert_eq!(quantize_side(5000.0), 5000);
+        assert_eq!(quantize_side(9000.0), MAX_TILE_SIDE);
+
+        // A sample over the hard shrink threshold shrinks immediately instead of waiting for smoothing.
+        let mut slow = BatchScheduler::new(Duration::from_millis(8), None);
+        slow.observe_sample(64.0, Duration::from_millis(25), Duration::from_millis(25));
+        assert!(slow.side() < INITIAL_TILE_SIDE, "a 25 ms sample shrinks the tile at once: {}", slow.side());
+
+        // A sample well under target grows by one smoothed step, not by the full ratio.
+        let mut fast = BatchScheduler::new(Duration::from_millis(8), None);
+        fast.observe_sample(64.0, Duration::from_millis(1), Duration::from_millis(1));
+        assert!(fast.side() > INITIAL_TILE_SIDE, "a 1 ms sample grows the tile: {}", fast.side());
+        assert!(fast.side() < 96, "growth is smoothed, not a jump to the clamp: {}", fast.side());
+
+        // Even a tiny strip at a huge target never leaves the bounds.
+        let mut tiny = BatchScheduler::new(Duration::from_millis(8), Some(8));
+        for _ in 0..100 {
+            let side = tiny.side() as f32;
+            tiny.observe_sample(side, Duration::from_micros(10), Duration::from_micros(10));
+        }
+        assert!(tiny.side() <= MAX_TILE_SIDE, "the side stops at the maximum: {}", tiny.side());
+        let mut pinned = BatchScheduler::new(Duration::from_millis(4), None);
+        for _ in 0..100 {
+            let side = pinned.side();
+            let took = Duration::from_millis(u64::from(side));
+            pinned.observe_sample(side as f32, took, took);
+        }
+        assert_eq!(pinned.side(), MIN_TILE_SIDE, "a strip that keeps improving stops at the practical floor");
+
+        // A shrink that does not improve the time finds the one-wave latency floor and restores the
+        // previous side instead of shrinking all the way down (target 4 ms on a heavy scene).
+        let mut plateau = BatchScheduler::new(Duration::from_millis(4), Some(64));
+        plateau.observe_sample(64.0, Duration::from_millis(8), Duration::from_millis(8));
+        let shrunk = plateau.side();
+        assert!(shrunk < 64, "the first slow strip shrinks: {shrunk}");
+        let before = plateau.side();
+        plateau.observe_sample(before as f32, Duration::from_millis(8), Duration::from_millis(8));
+        assert!(plateau.side() >= before, "a plateau stops the shrink and restores a usable side: {}", plateau.side());
+        assert_eq!(BatchScheduler::new(Duration::from_millis(4), None).target_ms, 4.0);
+        assert_eq!(BatchScheduler::new(Duration::from_millis(16), None).target_ms, 16.0);
+        assert_eq!(BatchScheduler::new(Duration::from_millis(32), None).target_ms, 32.0);
+    }
+
+    #[test]
+    fn the_balanced_tile_grid_covers_a_band_without_a_thin_remainder() {
+        // Y70: ceil division on both axes turns a 1568 x 318 band cut at 256 px into seven 224 px
+        // columns and two 159 px rows, covering the band exactly with no thin 62 px remainder.
+        let grid = tile_grid(1568, 318, 256);
+        assert_eq!((grid.columns, grid.width, grid.rows, grid.height), (7, 224, 2, 159));
+        assert_eq!(grid.columns * grid.width, 1568, "columns cover the width exactly here");
+        assert_eq!(grid.rows * grid.height, 318, "rows cover the band height exactly here");
+        for (width, rows, side) in [(880, 568, 181), (131, 97, 48), (192, 144, 96), (1000, 301, 64), (7, 3, 8192)] {
+            let grid = tile_grid(width, rows, side);
+            assert!(grid.columns >= 1 && grid.rows >= 1);
+            assert!(grid.width >= 1 && grid.height >= 1);
+            let mut covered_width = 0u32;
+            for _ in 0..grid.columns {
+                let left = covered_width;
+                let tile = grid.width.min(width.saturating_sub(left)).max(1);
+                covered_width = covered_width.saturating_add(tile);
+            }
+            assert_eq!(covered_width, width.max(1), "tiles cover {width} px once");
+            let mut covered_rows = 0u32;
+            for _ in 0..grid.rows {
+                let top = covered_rows;
+                let tile = grid.height.min(rows.saturating_sub(top)).max(1);
+                covered_rows = covered_rows.saturating_add(tile);
+            }
+            assert_eq!(covered_rows, rows.max(1), "tiles cover {rows} rows once");
+            assert!(grid.width <= side.max(1), "a tile width never exceeds the side target");
+            assert!(grid.height <= side.max(1), "a tile height never exceeds the side target");
+        }
+    }
+
+    #[test]
+    fn a_batch_report_keeps_its_percentiles_and_exact_maximum() {
+        let mut report = BatchReport::default();
+        for ms in 1..=100u64 {
+            report.record(Duration::from_millis(ms));
+        }
+        assert_eq!(report.batches(), 100);
+        assert_eq!(report.max(), Duration::from_millis(100));
+        assert_eq!(report.max_ms(), 100.0);
+        assert!((report.p50_ms() - 50.0).abs() < 1e-9, "p50 {}", report.p50_ms());
+        assert!((report.p95_ms() - 95.0).abs() < 1e-9, "p95 {}", report.p95_ms());
+        assert!((report.p99_ms() - 99.0).abs() < 1e-9, "p99 {}", report.p99_ms());
+        assert!((report.mean_ms() - 50.5).abs() < 1e-9, "mean {}", report.mean_ms());
+        assert_eq!(BatchReport::default().p95_ms(), 0.0);
+    }
+
+    #[test]
+    fn the_sample_loop_is_tiled_with_in_flight_one_and_no_pause() {
+        // Y65/Y70: the sample is split into bounded balanced tiles with one submit and a
+        // per-submission wait each, no sleep/pause anywhere, cancellation checked after every
+        // batch and inside the timed wait, and no readback inside the loop. Y64's continuous
+        // full-speed path stays.
+        let source = include_str!("mod.rs");
+        let trace = &source[source.find("fn trace_batches(").expect("trace_batches exists")..];
+        let loop_start = trace.find("for sample in 0..request.samples()").expect("the sample loop");
+        let loop_end = trace[loop_start..].find("Ok(())").expect("the loop end") + loop_start;
+        let loop_body = &trace[loop_start..loop_end];
+        for forbidden in [
+            "duty_pause",
+            "sleep_unless_cancelled",
+            "std::thread::sleep",
+            "batch_rows_after",
+            "read_back(",
+            "map_back(",
+        ] {
+            assert!(!loop_body.contains(forbidden), "the sample loop must not contain `{forbidden}`");
+        }
+        assert!(loop_body.contains("let side = scheduler.side();"), "one side tiles the sample");
+        assert!(loop_body.contains("let grid = tile_grid(width, band.rows, side);"), "the band is balanced tiled");
+        assert!(loop_body.contains("queue.submit([encoder.finish()])"), "one tile is one submit");
+        assert!(
+            loop_body.contains("wait_tile(device, submission, watch.progress)?;"),
+            "each batch waits through the cancelling tile wait"
+        );
+        let wait = &source[source.find("fn wait_tile(").expect("wait_tile exists")..];
+        assert!(
+            wait.contains(
+                "PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(CANCEL_POLL_SLICE) }"
+            ),
+            "the tile wait polls in slices so a cancel answers inside 50 ms"
+        );
+        assert!(wait.contains("Err(wgpu::PollError::Timeout)"), "a timeout polls the cancel flag again");
+        assert!(wait.contains("progress.outdated()"), "the timed wait checks cancellation");
+        assert!(loop_body.contains("scheduler.observe_sample("), "the sample timing feeds the adaptation");
+        assert!(loop_body.contains("watch.progress.outdated()"), "cancellation is checked between batches");
+        assert!(loop_body.contains("watch.progress.advance()"), "progress advances only after the sample");
+        let shader = include_str!("shader.wgsl");
+        assert!(shader.contains("let col = camera.tile.x + id.x;"), "the shader reads the tile column");
+        assert!(shader.contains("let band_row = camera.tile.y + id.y;"), "the shader reads the tile row");
+        assert!(
+            shader.contains(
+                "let full_row = u32(clamp(\n        floor(camera.window.y + (f32(camera.strip.x + band_row) + 0.5)"
+            ),
+            "the full-frame seed row includes the band and tile offsets"
+        );
+    }
+
+    #[test]
     fn the_mailbox_keeps_one_unread_picture_and_counts_the_ones_it_lost() {
         // Bounded, not a queue: this is what keeps a render faster than the screen from growing
         // memory behind it, and the counter is how a test sees it without a wall clock.
@@ -1842,6 +2842,40 @@ mod tests {
         assert!(!mailbox.pending(), "and the worker may publish again");
         assert_eq!(mailbox.replaced(), 2, "a taken picture is not a replaced one");
         assert_eq!(mailbox.published(), 3, "publishing counts them all");
+    }
+
+    #[test]
+    fn a_stale_generation_or_revision_stops_progress_and_refuses_snapshots() {
+        // Y66: the shell's latest-wins worker tags every run; a newer generation or scene revision
+        // makes Progress outdated at the next batch boundary and Snapshots refuses stale pictures
+        // before they can enter the mailbox.
+        let freshness = Freshness::new();
+        let generation = freshness.advance(7);
+        let progress = Progress::tagged(4, generation, 7, freshness.clone());
+        let snapshots = Snapshots::tagged(generation, 7, freshness.clone());
+        assert!(!progress.outdated(), "a fresh tag is current");
+        let image = picture(4, 4, 0.5, 0.5);
+        snapshots.publish(Snapshot::of(&image, 1).expect("a snapshot"));
+        assert!(snapshots.take().is_some(), "a current generation publishes normally");
+
+        // A newer request advances the generation for the same scene revision.
+        let next = freshness.advance(7);
+        assert_ne!(next, generation);
+        assert!(progress.stale(), "the old generation is stale");
+        assert!(progress.outdated(), "stale stops the run at the next batch boundary");
+        snapshots.publish(Snapshot::of(&image, 2).expect("a snapshot"));
+        assert!(snapshots.take().is_none(), "a stale snapshot never enters the mailbox");
+        assert_eq!(snapshots.rejected(), 1, "the refused snapshot is counted");
+
+        // A scene revision change alone (same generation) is stale too.
+        let revision_progress = Progress::tagged(4, next, 7, freshness.clone());
+        let revision_snapshots = Snapshots::tagged(next, 7, freshness.clone());
+        assert!(!revision_progress.stale());
+        freshness.set(next, 8);
+        assert!(revision_progress.stale(), "a scene edit marks the tagged run stale");
+        revision_snapshots.publish(Snapshot::of(&image, 1).expect("a snapshot"));
+        assert!(revision_snapshots.take().is_none(), "the old scene revision is refused");
+        assert_eq!(revision_snapshots.rejected(), 1);
     }
 
     #[test]

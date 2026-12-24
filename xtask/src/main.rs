@@ -442,6 +442,693 @@ fn string<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a str, String
         .ok_or_else(|| format!("`cargo metadata` field `{key}` is not a string"))
 }
 
+/// Root/global files whose change makes the task-scoped gate fall back to full workspace coverage.
+const GLOBAL_FILES: &[&str] = &["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"];
+const GLOBAL_PREFIXES: &[&str] = &[".cargo/", "vendor/"];
+
+/// Foundation crates whose change affects nearly every consumer and therefore runs the full gate.
+const FOUNDATION_CRATES: &[&str] = &["units", "geom", "kernel", "model", "param", "mesh", "engine", "project"];
+
+/// The opt-in GPU suites: every test in them that opens a device is `#[ignore]`, so ordinary
+/// tests and the CPU `ci` steps never create a GPU context (I12).
+struct GpuSuite {
+    name: &'static str,
+    package: &'static str,
+    args: &'static [&'static str],
+}
+
+const GPU_SUITES: &[GpuSuite] = &[
+    GpuSuite { name: "final", package: "final", args: &["test", "-p", "final", "--lib", "--", "--ignored"] },
+    GpuSuite { name: "render", package: "render", args: &["test", "-p", "render", "--lib", "--", "--ignored"] },
+    GpuSuite { name: "app", package: "app", args: &["test", "-p", "app", "--bin", "z3l", "--", "--ignored"] },
+];
+
+/// The meta gates that do not compile product code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MetaGate {
+    Layers,
+    UiRules,
+    Plan,
+    Docs,
+    Wiki,
+    Skills,
+    Kb,
+}
+
+const ALL_META: &[MetaGate] = &[
+    MetaGate::Layers,
+    MetaGate::UiRules,
+    MetaGate::Plan,
+    MetaGate::Docs,
+    MetaGate::Wiki,
+    MetaGate::Skills,
+    MetaGate::Kb,
+];
+
+impl MetaGate {
+    fn name(self) -> &'static str {
+        match self {
+            MetaGate::Layers => "layers",
+            MetaGate::UiRules => "ui-rules",
+            MetaGate::Plan => "plan",
+            MetaGate::Docs => "docs",
+            MetaGate::Wiki => "wiki",
+            MetaGate::Skills => "skills",
+            MetaGate::Kb => "kb",
+        }
+    }
+}
+
+/// One workspace package and the workspace packages it depends on (dev dependencies included).
+#[derive(Clone, Debug)]
+struct PackageInfo {
+    name: String,
+    dir: String,
+    deps: Vec<String>,
+}
+
+/// The workspace's package/path graph from `cargo metadata`.
+#[derive(Clone, Debug)]
+struct Workspace {
+    packages: Vec<PackageInfo>,
+}
+
+impl Workspace {
+    fn load(root: &Path) -> Result<Self, String> {
+        let value = metadata(root, &["--no-deps"])?;
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        Self::from_metadata(&root, &value)
+    }
+
+    fn from_metadata(root: &Path, value: &serde_json::Value) -> Result<Self, String> {
+        let packages = array(value, "packages")?
+            .iter()
+            .map(|package| {
+                let name = string(package, "name")?.to_owned();
+                let manifest = Path::new(string(package, "manifest_path")?);
+                let dir = manifest
+                    .parent()
+                    .and_then(|dir| dir.strip_prefix(root).ok())
+                    .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let deps = array(package, "dependencies")?
+                    .iter()
+                    .filter_map(|dependency| dependency.get("name").and_then(serde_json::Value::as_str))
+                    .map(str::to_owned)
+                    .collect();
+                Ok(PackageInfo { name, dir, deps })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self { packages })
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.packages.iter().any(|package| package.name == name)
+    }
+
+    fn names(&self) -> BTreeSet<String> {
+        self.packages.iter().map(|package| package.name.clone()).collect()
+    }
+
+    fn package_for_path(&self, path: &str) -> Option<&str> {
+        self.packages
+            .iter()
+            .filter(|package| {
+                !package.dir.is_empty() && (path == package.dir || path.starts_with(&format!("{}/", package.dir)))
+            })
+            .max_by_key(|package| package.dir.len())
+            .map(|package| package.name.as_str())
+    }
+
+    /// Changed packages plus every workspace package that depends on them, transitively.
+    fn reverse_closure(&self, seeds: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut affected = seeds.clone();
+        loop {
+            let mut changed = false;
+            for package in &self.packages {
+                if !affected.contains(&package.name)
+                    && package.deps.iter().any(|dependency| affected.contains(dependency))
+                {
+                    affected.insert(package.name.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        affected
+    }
+}
+
+/// What the task-scoped gate decided to run and why.
+#[derive(Clone, Debug)]
+struct GatePlan {
+    full: bool,
+    full_reason: Option<String>,
+    files: Vec<String>,
+    changed_packages: BTreeSet<String>,
+    affected: BTreeSet<String>,
+    meta: BTreeSet<MetaGate>,
+    render_graphics: bool,
+    gpu_suites: Vec<&'static str>,
+    gpu_note: String,
+}
+
+impl GatePlan {
+    fn fallback(workspace: &Workspace, files: Vec<String>, force_gpu: bool, reason: String) -> Self {
+        let all = workspace.names();
+        let gpu_suites = GPU_SUITES.iter().map(|suite| suite.name).collect();
+        let gpu_note = if force_gpu { "forced by --gpu".to_owned() } else { "full fallback".to_owned() };
+        Self {
+            full: true,
+            full_reason: Some(reason),
+            files,
+            changed_packages: all.clone(),
+            affected: all,
+            meta: ALL_META.iter().copied().collect(),
+            render_graphics: true,
+            gpu_suites,
+            gpu_note,
+        }
+    }
+}
+
+fn is_full_trigger_path(path: &str) -> bool {
+    GLOBAL_FILES.contains(&path) || GLOBAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
+}
+
+fn is_foundation_package(name: &str) -> bool {
+    FOUNDATION_CRATES.contains(&name)
+}
+
+/// Render/graphics paths whose change opts the dedicated GPU test step in.
+fn is_render_graphics(path: &str) -> bool {
+    if path.ends_with(".wgsl") {
+        return true;
+    }
+    if ["crates/final/", "crates/render/", "crates/scene/", "crates/materials/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+    {
+        return true;
+    }
+    let file = path.rsplit('/').next().unwrap_or(path);
+    if path.starts_with("app/src/") {
+        return file.starts_with("render")
+            || file.ends_with("_gizmo.rs")
+            || matches!(
+                file,
+                "preview.rs"
+                    | "scene_build.rs"
+                    | "ui_shots.rs"
+                    | "material_preview.rs"
+                    | "scene_gizmo.rs"
+                    | "focus_gizmo.rs"
+                    | "render_menu.rs"
+            );
+    }
+    if path.starts_with("crates/ui/src/") {
+        return matches!(file, "render_page.rs" | "camera_card.rs" | "light_card.rs" | "material_window.rs");
+    }
+    false
+}
+
+/// Explicit package coupling of a path beyond the changed crate (task spec mappings).
+fn hinted_packages(path: &str) -> &'static [&'static str] {
+    if path.starts_with("crates/catalog/") || path.starts_with("app/src/catalogue") {
+        &["catalog", "ui", "app"]
+    } else if path.starts_with("crates/mcp/")
+        || path.starts_with("app/src/chat")
+        || path.starts_with("app/src/assistant")
+    {
+        &["mcp", "ui", "app"]
+    } else if path.starts_with("crates/text/") {
+        &["text", "ui", "mcp", "app"]
+    } else if path.starts_with("assets/icons/") {
+        &["ui", "app"]
+    } else if path.starts_with("assets/preview/") {
+        &["app"]
+    } else {
+        &[]
+    }
+}
+
+/// Records the meta gates a path requires and returns whether the path is a known meta path.
+fn meta_gates_for_path(path: &str, gates: &mut BTreeSet<MetaGate>) -> bool {
+    if path.starts_with("plan/") {
+        gates.insert(MetaGate::Plan);
+        gates.insert(MetaGate::Kb);
+        true
+    } else if path.starts_with("docs/decisions/") {
+        gates.insert(MetaGate::Docs);
+        gates.insert(MetaGate::Kb);
+        true
+    } else if path.starts_with("docs/wiki/") {
+        gates.insert(MetaGate::Wiki);
+        true
+    } else if path.starts_with("docs/") {
+        gates.insert(MetaGate::Docs);
+        gates.insert(MetaGate::Kb);
+        true
+    } else if path.starts_with(".pi/skills/") || path.starts_with(".pi/prompts/") {
+        gates.insert(MetaGate::Skills);
+        gates.insert(MetaGate::Kb);
+        true
+    } else if path.starts_with(".pi/") {
+        gates.insert(MetaGate::Skills);
+        true
+    } else if path == "AGENTS.md" {
+        gates.insert(MetaGate::Plan);
+        gates.insert(MetaGate::Skills);
+        gates.insert(MetaGate::Kb);
+        true
+    } else if matches!(path, "README.md" | "PROJECT.md" | "BRIEF.md" | "ATTRIBUTION.md" | "CHANGELOG.md")
+        || path.starts_with("k3Wiki/")
+    {
+        gates.insert(MetaGate::Docs);
+        true
+    } else {
+        false
+    }
+}
+
+fn plan_changed(workspace: &Workspace, files: &[String], force_gpu: bool) -> GatePlan {
+    let mut full_reason: Option<String> = None;
+    let mut changed_packages = BTreeSet::new();
+    let mut meta = BTreeSet::new();
+    let mut render_graphics = false;
+
+    for raw in files {
+        let path = raw.trim_start_matches("./");
+        if is_full_trigger_path(path) {
+            full_reason.get_or_insert_with(|| format!("global path `{path}` changed"));
+            continue;
+        }
+        if is_render_graphics(path) {
+            render_graphics = true;
+        }
+        let mut known = false;
+        if let Some(package) = workspace.package_for_path(path) {
+            changed_packages.insert(package.to_owned());
+            known = true;
+            if is_foundation_package(package) {
+                full_reason.get_or_insert_with(|| format!("foundation crate `{package}` changed"));
+            }
+        }
+        for hint in hinted_packages(path) {
+            if workspace.has(hint) {
+                changed_packages.insert((*hint).to_owned());
+                known = true;
+            }
+        }
+        if meta_gates_for_path(path, &mut meta) {
+            known = true;
+        }
+        if !known {
+            full_reason.get_or_insert_with(|| format!("unmapped path `{path}`"));
+        }
+    }
+
+    let mut affected = workspace.reverse_closure(&changed_packages);
+    if full_reason.is_none()
+        && !workspace.packages.is_empty()
+        && affected.len().saturating_mul(5) >= workspace.packages.len().saturating_mul(3)
+    {
+        full_reason =
+            Some(format!("{} of {} workspace packages affected (>60%)", affected.len(), workspace.packages.len()));
+    }
+
+    let full = full_reason.is_some();
+    if full {
+        changed_packages = workspace.names();
+        affected = workspace.names();
+        meta = ALL_META.iter().copied().collect();
+    } else {
+        if !changed_packages.is_empty() {
+            meta.insert(MetaGate::Layers);
+        }
+        if files.iter().any(|path| path.starts_with("crates/ui/") || path.starts_with("app/")) {
+            meta.insert(MetaGate::UiRules);
+        }
+    }
+
+    let all_suites = || GPU_SUITES.iter().map(|suite| suite.name).collect::<Vec<_>>();
+    let broad_fallback = full_reason.as_deref().is_some_and(|reason| reason.contains("affected (>60%)"));
+    let (gpu_suites, gpu_note) = if force_gpu {
+        (all_suites(), "forced by --gpu".to_owned())
+    } else if full && !broad_fallback {
+        (all_suites(), format!("full fallback ({})", full_reason.as_deref().unwrap_or("coverage")))
+    } else if render_graphics {
+        let mut selected = Vec::new();
+        for suite in GPU_SUITES {
+            if affected.contains(suite.package) {
+                selected.push(suite.name);
+            }
+        }
+        if selected.is_empty() {
+            selected = all_suites();
+        }
+        (selected, "render/graphics paths changed".to_owned())
+    } else {
+        (Vec::new(), "no render/graphics changes".to_owned())
+    };
+
+    GatePlan {
+        full,
+        full_reason,
+        files: files.to_vec(),
+        changed_packages,
+        affected,
+        meta,
+        render_graphics,
+        gpu_suites,
+        gpu_note,
+    }
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot run `git {}`: {error}", args.join(" ")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("`git {}` failed: {}", args.join(" "), stderr.trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Reads the `base=` commit from the plan's single `STATE:` line.
+fn plan_base(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("plan/STATUS.md")).ok()?;
+    let line = text.lines().find(|line| line.starts_with("STATE:"))?;
+    line.split_whitespace()
+        .find_map(|field| field.strip_prefix("base="))
+        .filter(|base| !base.is_empty())
+        .map(str::to_owned)
+}
+
+/// Changed files versus the checkout's base/merge-base, plus untracked files.
+fn changed_files(root: &Path) -> Result<(String, Vec<String>), String> {
+    let branch = git_output(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    let (label, base) = if branch.starts_with("stream/") {
+        let base = git_output(root, &["merge-base", "HEAD", "dev"])
+            .or_else(|_| git_output(root, &["merge-base", "HEAD", "origin/dev"]))
+            .or_else(|_| git_output(root, &["merge-base", "HEAD", "main"]))?;
+        ("merge-base(HEAD, dev)".to_owned(), base)
+    } else if let Some(base) = plan_base(root) {
+        ("plan base".to_owned(), base)
+    } else {
+        let base = git_output(root, &["merge-base", "HEAD", "main"])
+            .or_else(|_| git_output(root, &["merge-base", "HEAD", "origin/main"]))?;
+        ("merge-base(HEAD, main)".to_owned(), base)
+    };
+    let base = git_output(root, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
+    let mut files = BTreeSet::new();
+    for line in git_output(root, &["diff", "--name-only", "--no-renames", &base])?.lines() {
+        let path = line.trim();
+        if !path.is_empty() {
+            files.insert(path.to_owned());
+        }
+    }
+    for line in git_output(root, &["ls-files", "--others", "--exclude-standard"])?.lines() {
+        let path = line.trim();
+        if !path.is_empty() {
+            files.insert(path.to_owned());
+        }
+    }
+    let short: String = base.chars().take(7).collect();
+    Ok((format!("{label} {short}"), files.into_iter().collect()))
+}
+
+fn print_plan(desc: &str, plan: &GatePlan) {
+    println!("ci: changed files: {} vs {desc}", plan.files.len());
+    if !plan.changed_packages.is_empty() {
+        println!("ci: changed packages: {}", plan.changed_packages.iter().cloned().collect::<Vec<_>>().join(", "));
+    }
+    if !plan.affected.is_empty() {
+        println!("ci: affected packages: {}", plan.affected.iter().cloned().collect::<Vec<_>>().join(", "));
+    }
+    if !plan.meta.is_empty() {
+        println!(
+            "ci: meta gates: {}",
+            ALL_META
+                .iter()
+                .filter(|gate| plan.meta.contains(gate))
+                .map(|gate| gate.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if let Some(reason) = &plan.full_reason {
+        println!("ci: full fallback: {reason}");
+    }
+    if plan.render_graphics {
+        println!("ci: render/graphics paths changed: yes");
+    }
+}
+
+fn run_cargo(root: &Path, label: &str, args: &[String]) -> Result<(), String> {
+    println!("ci: {label}: cargo {}", args.join(" "));
+    let status = Command::new(env!("CARGO"))
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|error| format!("ci: FAILED at {label}: cannot run cargo: {error}"))?;
+    if !status.success() {
+        return Err(format!("ci: FAILED at {label}"));
+    }
+    Ok(())
+}
+
+fn run_step(root: &Path, label: &str, args: &[&str]) -> Result<(), String> {
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    run_cargo(root, label, &args)
+}
+
+fn run_meta(global: &Global, config: &Config, gate: MetaGate) -> Result<(), String> {
+    match gate {
+        MetaGate::Layers => run_layers(global),
+        MetaGate::UiRules => run_ui_rules(global),
+        MetaGate::Plan => match state_contract::check(&global.root) {
+            Ok(summary) => {
+                println!("plan: {} tasks, state {}", summary.tasks.len(), summary.state.status);
+                println!("plan: ok");
+                Ok(())
+            }
+            Err(violations) => {
+                for violation in &violations {
+                    eprintln!("error: {violation}");
+                }
+                Err(format!("plan: FAILED ({} violation(s))", violations.len()))
+            }
+        },
+        MetaGate::Docs => {
+            state_contract::cli::run_docs(global, config).map_err(|message| format!("docs: FAILED: {message}"))
+        }
+        MetaGate::Wiki => wiki::run(global, &["check".to_owned()]),
+        MetaGate::Skills => run_skills(global),
+        MetaGate::Kb => run_kb(global),
+    }
+}
+
+fn gpu_status_line(suites: &[&str], note: &str) -> String {
+    if suites.is_empty() {
+        format!("GPU tests: skipped ({note})")
+    } else {
+        format!("GPU tests: running ({}) — {note}", suites.join(", "))
+    }
+}
+
+fn run_gpu_suites(root: &Path, suites: &[&'static str], note: &str) -> Result<(), String> {
+    println!("ci: {}", gpu_status_line(suites, note));
+    if suites.is_empty() {
+        return Ok(());
+    }
+    for name in suites {
+        let Some(suite) = GPU_SUITES.iter().find(|suite| suite.name == *name) else {
+            return Err(format!("ci: unknown GPU suite `{name}`"));
+        };
+        run_step(root, &format!("gpu-{}", suite.name), suite.args)?;
+    }
+    Ok(())
+}
+
+fn full_ci_cpu_steps(root: &Path) -> Result<(), String> {
+    for (name, args) in CI_STEPS {
+        run_step(root, name, args)?;
+    }
+    Ok(())
+}
+
+fn full_gpu_selection(root: &Path, force_gpu: bool) -> (Vec<&'static str>, String) {
+    if force_gpu {
+        return (GPU_SUITES.iter().map(|suite| suite.name).collect(), "forced by --gpu".to_owned());
+    }
+    match (Workspace::load(root), changed_files(root)) {
+        (Ok(workspace), Ok((desc, files))) => {
+            let plan = plan_changed(&workspace, &files, false);
+            (plan.gpu_suites, format!("{} ({desc})", plan.gpu_note))
+        }
+        _ => (Vec::new(), "changed files unavailable; use --gpu".to_owned()),
+    }
+}
+
+fn run_ci_full(global: &Global, config: &Config, force_gpu: bool) -> Result<(), String> {
+    full_ci_cpu_steps(&global.root)?;
+    for gate in ALL_META {
+        run_meta(global, config, *gate)?;
+    }
+    let (suites, note) = full_gpu_selection(&global.root, force_gpu);
+    run_gpu_suites(&global.root, &suites, &note)?;
+    println!("ci: ok");
+    Ok(())
+}
+
+fn run_ci_changed(global: &Global, config: &Config, force_gpu: bool, dry_run: bool) -> Result<(), String> {
+    let workspace = Workspace::load(&global.root)?;
+    let (desc, plan) = match changed_files(&global.root) {
+        Ok((desc, files)) => {
+            let plan = plan_changed(&workspace, &files, force_gpu);
+            (desc, plan)
+        }
+        Err(error) => {
+            println!("ci: changed files unavailable ({error}); running full coverage");
+            let plan =
+                GatePlan::fallback(&workspace, Vec::new(), force_gpu, format!("changed files unavailable: {error}"));
+            ("unavailable".to_owned(), plan)
+        }
+    };
+    println!("ci: changed gate against {desc}");
+    print_plan(&desc, &plan);
+    if dry_run {
+        if plan.full {
+            println!("ci: would run full CPU steps and all meta gates");
+        } else {
+            if plan.affected.is_empty() {
+                println!("ci: would skip clippy and test: no workspace package affected");
+            } else {
+                println!(
+                    "ci: would run clippy and test for: {}",
+                    plan.affected.iter().cloned().collect::<Vec<_>>().join(", ")
+                );
+            }
+            println!(
+                "ci: would run meta gates: {}",
+                ALL_META
+                    .iter()
+                    .filter(|gate| plan.meta.contains(gate))
+                    .map(|gate| gate.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        println!("ci: {}", gpu_status_line(&plan.gpu_suites, &plan.gpu_note));
+        println!("ci: ok");
+        return Ok(());
+    }
+
+    if plan.full {
+        return run_ci_full_with_plan(global, config, &plan);
+    }
+
+    run_step(&global.root, "fmt", CI_STEPS[0].1)?;
+    if plan.affected.is_empty() {
+        println!("ci: skip clippy: no workspace package changed");
+        println!("ci: skip test: no workspace package changed");
+    } else {
+        let packages: Vec<String> = plan.affected.iter().cloned().collect();
+        let mut clippy = vec!["clippy".to_owned()];
+        for package in &packages {
+            clippy.push("-p".to_owned());
+            clippy.push(package.clone());
+        }
+        clippy.extend(["--all-targets".to_owned(), "--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+        run_cargo(&global.root, "clippy", &clippy)?;
+        let mut test = vec!["test".to_owned()];
+        for package in &packages {
+            test.push("-p".to_owned());
+            test.push(package.clone());
+        }
+        test.extend(["--lib".to_owned(), "--tests".to_owned()]);
+        run_cargo(&global.root, "test", &test)?;
+    }
+    if plan.affected.contains("state-contract") {
+        run_step(&global.root, "doc", CI_STEPS[3].1)?;
+    } else {
+        println!("ci: skip doc: state-contract not affected");
+    }
+    for gate in ALL_META {
+        if plan.meta.contains(gate) {
+            run_meta(global, config, *gate)?;
+        } else {
+            println!("ci: skip {}: no matching paths changed", gate.name());
+        }
+    }
+    run_gpu_suites(&global.root, &plan.gpu_suites, &plan.gpu_note)?;
+    println!("ci: ok");
+    Ok(())
+}
+
+fn run_ci_full_with_plan(global: &Global, config: &Config, plan: &GatePlan) -> Result<(), String> {
+    full_ci_cpu_steps(&global.root)?;
+    for gate in ALL_META {
+        run_meta(global, config, *gate)?;
+    }
+    run_gpu_suites(&global.root, &plan.gpu_suites, &plan.gpu_note)?;
+    println!("ci: ok");
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CiOptions {
+    changed: bool,
+    force_gpu: bool,
+    dry_run: bool,
+}
+
+fn parse_ci_args(args: &[String]) -> Result<CiOptions, String> {
+    let mut options = CiOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--changed" => options.changed = true,
+            "--gpu" => options.force_gpu = true,
+            "--dry-run" => options.dry_run = true,
+            other => {
+                return Err(format!("unknown `ci` option `{other}`; usage: ci [--changed] [--gpu] [--dry-run]"));
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn run_ci_command(global: &Global, config: &Config, args: &[String]) -> Result<(), String> {
+    let options = parse_ci_args(args)?;
+    let force_gpu = options.force_gpu;
+    let dry_run = options.dry_run;
+    if options.changed {
+        run_ci_changed(global, config, force_gpu, dry_run)
+    } else if dry_run {
+        let workspace = Workspace::load(&global.root)?;
+        let (desc, files) =
+            changed_files(&global.root).unwrap_or_else(|error| (format!("unavailable: {error}"), Vec::new()));
+        let plan = plan_changed(&workspace, &files, force_gpu);
+        println!("ci: full gate against {desc}");
+        print_plan(&desc, &plan);
+        let (suites, note) = full_gpu_selection(&global.root, force_gpu);
+        println!("ci: {}", gpu_status_line(&suites, &note));
+        println!("ci: ok");
+        Ok(())
+    } else {
+        run_ci_full(global, config, force_gpu)
+    }
+}
+
 /// The commands Z3L adds to the plan tool: its layer rules and the whole gate.
 ///
 /// Everything else — `plan`, `status`, `task`, `next`, `dashboard`, `docs`, `state` — comes from
@@ -479,9 +1166,33 @@ static HOST: &[PlanCommand] = &[
     },
     PlanCommand {
         name: "ci",
-        usage: "ci",
-        summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, kb, docs, wiki, skills",
-        run: |global, config, _| run_ci(global, config),
+        usage: "ci [--changed] [--gpu] [--dry-run]",
+        summary: "run the task-scoped changed gate or the full gate: fmt, clippy, tests, meta gates, and opt-in GPU suites when render/graphics paths changed",
+        run: |global, config, args| run_ci_command(global, config, args),
+    },
+    PlanCommand {
+        name: "check-changed",
+        usage: "check-changed [--gpu] [--dry-run]",
+        summary: "alias for `cargo xtask ci --changed`: map changed paths to affected packages/tests, meta gates and opt-in GPU suites",
+        run: |global, config, args| {
+            let mut forwarded = vec!["--changed".to_owned()];
+            forwarded.extend(args.iter().cloned());
+            run_ci_command(global, config, &forwarded)
+        },
+    },
+    PlanCommand {
+        name: "test-gpu",
+        usage: "test-gpu",
+        summary: "run every opt-in GPU test suite explicitly (ignored GPU tests in final, render and app)",
+        run: |global, _, args| {
+            if let Some(other) = args.first() {
+                return Err(format!("unknown `test-gpu` option `{other}`; usage: test-gpu"));
+            }
+            let suites: Vec<&'static str> = GPU_SUITES.iter().map(|suite| suite.name).collect();
+            run_gpu_suites(&global.root, &suites, "manual test-gpu")?;
+            println!("ci: ok");
+            Ok(())
+        },
     },
     PlanCommand {
         name: "k3",
@@ -568,44 +1279,6 @@ fn run_kb(global: &Global) -> Result<(), String> {
             Err(format!("kb: FAILED ({} violation(s))", violations.len()))
         }
     }
-}
-
-/// `ci`: the cargo steps, then the checks that are not cargo commands.
-fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
-    for (name, args) in CI_STEPS {
-        println!("ci: {name}");
-        let status = Command::new(env!("CARGO"))
-            .args(*args)
-            .current_dir(&global.root)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .map_err(|error| format!("ci: FAILED at {name}: cannot run cargo: {error}"))?;
-        if !status.success() {
-            return Err(format!("ci: FAILED at {name}"));
-        }
-    }
-    run_layers(global)?;
-    run_ui_rules(global)?;
-    match state_contract::check(&global.root) {
-        Ok(summary) => {
-            println!("plan: {} tasks, state {}", summary.tasks.len(), summary.state.status);
-            println!("plan: ok");
-        }
-        Err(violations) => {
-            for violation in &violations {
-                eprintln!("error: {violation}");
-            }
-            return Err(format!("plan: FAILED ({} violation(s))", violations.len()));
-        }
-    }
-    run_kb(global)?;
-    state_contract::cli::run_docs(global, config).map_err(|message| format!("docs: FAILED: {message}"))?;
-    wiki::run(global, &["check".to_owned()])?;
-    run_skills(global)?;
-    println!("ci: ok");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -830,5 +1503,218 @@ mod tests {
         let (checked, violations) = collect_violations(CRATES, &packages).expect("synthetic metadata is valid");
         assert_eq!(checked, 4, "xtask is not part of the crate rules");
         assert!(violations.is_empty(), "{violations:?}");
+    }
+    fn test_workspace() -> Workspace {
+        let info = |name: &str, dir: &str, deps: &[&str]| PackageInfo {
+            name: name.to_owned(),
+            dir: dir.to_owned(),
+            deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
+        };
+        Workspace {
+            packages: vec![
+                info("scene", "crates/scene", &[]),
+                info("materials", "crates/materials", &[]),
+                info("final", "crates/final", &["scene"]),
+                info("render", "crates/render", &["scene"]),
+                info("text", "crates/text", &[]),
+                info("catalog", "crates/catalog", &[]),
+                info("ui", "crates/ui", &["text", "catalog"]),
+                info("mcp", "crates/mcp", &["text"]),
+                info("app", "app", &["final", "render", "ui", "mcp", "catalog", "text"]),
+                info("model", "crates/model", &[]),
+                info("xtask", "xtask", &[]),
+            ],
+        }
+    }
+
+    fn paths(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn changed_render_paths_select_the_matching_gpu_suites() {
+        let workspace = test_workspace();
+        let render = plan_changed(&workspace, &paths(&["crates/render/src/lib.rs"]), false);
+        assert!(!render.full);
+        assert!(render.render_graphics, "the render crate is a graphics path");
+        assert!(render.affected.contains("render") && render.affected.contains("app"));
+        assert_eq!(render.gpu_suites, ["render", "app"], "render plus its consumer app, not final");
+        assert_eq!(render.changed_packages, ["render"].into_iter().map(str::to_owned).collect());
+
+        let final_plan = plan_changed(&workspace, &paths(&["crates/final/src/gpu/denoise.rs"]), false);
+        assert!(final_plan.render_graphics);
+        assert!(final_plan.affected.contains("final") && final_plan.affected.contains("app"));
+        assert_eq!(final_plan.gpu_suites, ["final", "app"], "final plus app, not render");
+
+        let app_render = plan_changed(&workspace, &paths(&["app/src/render_place.rs"]), false);
+        assert_eq!(app_render.gpu_suites, ["app"], "an app render path opts only the app GPU suite in");
+    }
+
+    #[test]
+    fn assistant_text_and_catalogue_paths_reach_their_mapped_packages() {
+        let workspace = test_workspace();
+        let mcp = plan_changed(&workspace, &paths(&["crates/mcp/src/lib.rs"]), false);
+        for package in ["mcp", "ui", "app"] {
+            assert!(mcp.affected.contains(package), "{package} is in mcp's affected closure: {:?}", mcp.affected);
+        }
+        assert!(mcp.gpu_suites.is_empty(), "no GPU suite for an assistant path");
+
+        let chat = plan_changed(&workspace, &paths(&["app/src/chat.rs"]), false);
+        for package in ["mcp", "ui", "app"] {
+            assert!(chat.affected.contains(package), "chat reaches {package}: {:?}", chat.affected);
+        }
+
+        let text = plan_changed(&workspace, &paths(&["crates/text/src/messages.rs"]), false);
+        for package in ["text", "ui", "mcp", "app"] {
+            assert!(text.affected.contains(package), "text reaches {package}: {:?}", text.affected);
+        }
+
+        let catalog = plan_changed(&workspace, &paths(&["crates/catalog/src/lib.rs"]), false);
+        for package in ["catalog", "ui", "app"] {
+            assert!(catalog.affected.contains(package), "catalog reaches {package}: {:?}", catalog.affected);
+        }
+    }
+
+    #[test]
+    fn meta_only_paths_run_only_meta_gates() {
+        let workspace = test_workspace();
+        let note = plan_changed(&workspace, &paths(&["plan/notes/I12.md"]), false);
+        assert!(!note.full);
+        assert!(note.affected.is_empty(), "a note touches no package: {:?}", note.affected);
+        assert!(note.meta.contains(&MetaGate::Plan) && note.meta.contains(&MetaGate::Kb));
+        assert!(!note.meta.contains(&MetaGate::Docs), "a plan note does not run docs");
+        assert!(note.gpu_suites.is_empty());
+        assert_eq!(note.gpu_note, "no render/graphics changes");
+
+        let skill = plan_changed(&workspace, &paths(&[".pi/skills/test-strategy/SKILL.md"]), false);
+        assert!(skill.affected.is_empty());
+        assert!(skill.meta.contains(&MetaGate::Skills));
+        assert!(skill.meta.contains(&MetaGate::Kb));
+        assert!(!skill.meta.contains(&MetaGate::Plan));
+
+        let wiki = plan_changed(&workspace, &paths(&["docs/wiki/dev/01-start.md"]), false);
+        assert!(wiki.meta.contains(&MetaGate::Wiki));
+        assert!(!wiki.meta.contains(&MetaGate::UiRules));
+
+        let decisions = plan_changed(&workspace, &paths(&["docs/decisions/0399-gate.md"]), false);
+        assert!(decisions.meta.contains(&MetaGate::Docs) && decisions.meta.contains(&MetaGate::Kb));
+
+        let agents = plan_changed(&workspace, &paths(&["AGENTS.md"]), false);
+        assert!(agents.meta.contains(&MetaGate::Skills) && agents.meta.contains(&MetaGate::Kb));
+    }
+
+    #[test]
+    fn foundation_and_global_manifests_fall_back_to_full_coverage() {
+        let workspace = test_workspace();
+        for file in ["Cargo.toml", "Cargo.lock", "crates/model/src/lib.rs"] {
+            let plan = plan_changed(&workspace, &paths(&[file]), false);
+            assert!(plan.full, "`{file}` triggers full fallback");
+            assert!(plan.meta.len() == ALL_META.len(), "full fallback runs every meta gate");
+            assert_eq!(plan.gpu_suites.len(), GPU_SUITES.len(), "full fallback includes every GPU suite");
+        }
+    }
+
+    #[test]
+    fn more_than_sixty_percent_of_the_workspace_falls_back_to_full() {
+        let workspace = test_workspace();
+        let broad = paths(&["crates/scene/src/lib.rs", "crates/materials/src/lib.rs", "crates/text/src/messages.rs"]);
+        let plan = plan_changed(&workspace, &broad, false);
+        assert!(plan.full, "the broad closure falls back to full coverage");
+        assert!(plan.full_reason.as_deref().is_some_and(|reason| reason.contains("affected (>60%)")));
+    }
+
+    #[test]
+    fn gpu_status_lines_name_skipped_and_running_clearly() {
+        assert_eq!(
+            gpu_status_line(&[], "no render/graphics changes"),
+            "GPU tests: skipped (no render/graphics changes)"
+        );
+        assert_eq!(
+            gpu_status_line(&["final", "app"], "render/graphics paths changed"),
+            "GPU tests: running (final, app) — render/graphics paths changed"
+        );
+    }
+
+    #[test]
+    fn forced_gpu_and_dry_run_args_are_accepted() {
+        let options = parse_ci_args(&paths(&["--changed", "--gpu", "--dry-run"])).expect("known options parse");
+        assert!(options.changed && options.force_gpu && options.dry_run);
+        assert!(parse_ci_args(&paths(&["--bogus"])).is_err(), "an unknown option is refused");
+    }
+
+    #[test]
+    fn the_ci_run_takes_no_global_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace root above xtask");
+        let source = |relative: &str| std::fs::read_to_string(root.join(relative)).expect("the source file reads");
+        fn body<'a>(text: &'a str, needle: &str) -> &'a str {
+            let after = text.split_once(needle).map(|(_, rest)| rest).unwrap_or_else(|| panic!("{needle} exists"));
+            after.split_once("\n}").map(|(body, _)| body).unwrap_or_else(|| panic!("{needle} has a body"))
+        }
+        let xtask = source("xtask/src/main.rs");
+        let production =
+            xtask.split_once("#[cfg(test)]\nmod tests").map(|(production, _)| production).unwrap_or(&xtask);
+        assert!(!production.contains("z3l-ci.lock"), "CPU gates no longer take a global ci lock (I12)");
+        assert!(!production.contains("acquire_ci_lock"), "the ci lock helper is gone");
+        assert!(!production.contains("CI_LOCK_FILE"), "the ci lock constant is gone");
+        assert!(production.contains("name: \"test-gpu\""), "an explicit manual GPU suite command exists");
+        assert!(production.contains("name: \"check-changed\""), "the changed-gate alias exists");
+        assert!(
+            CI_STEPS.iter().all(|(_, args)| !args.contains(&"--ignored")),
+            "ordinary ci steps never run ignored GPU tests"
+        );
+        for suite in GPU_SUITES {
+            assert!(suite.args.contains(&"--ignored"), "GPU suite `{}` runs only opt-in ignored tests", suite.name);
+        }
+        let full = body(&xtask, "fn run_ci_full(");
+        assert!(full.contains("full_gpu_selection"), "full ci computes the conditional GPU selection");
+
+        for (path, needle) in [
+            ("crates/final/src/device_tests.rs", "testkit::gpu_lock()"),
+            ("crates/final/examples/train_denoiser.rs", "testkit::gpu_lock()"),
+            ("crates/render/src/lib.rs", "testkit::gpu_lock()"),
+            ("app/src/ui_shots.rs", "crate::gpu_lock::gpu_lock()"),
+        ] {
+            assert!(source(path).contains(needle), "{path} must call the shared GPU lock (`{needle}`)");
+        }
+
+        // I11: the product binary and its ordinary paths never take the test lock; only test
+        // builds of the preview and CLI renderer do, while the interactive windows take none.
+        let main = source("app/src/main.rs");
+        assert!(!main.contains("acquire_gpu_lock"), "ordinary window startup must never take the test GPU lock");
+        assert!(
+            main.contains("#[cfg(test)]\nmod gpu_lock;"),
+            "the shell's GPU lock helper is compiled only in a test build"
+        );
+        assert_eq!(
+            main.matches("gpu_lock::gpu_lock()").count(),
+            0,
+            "the window and catalogue startup paths never call the test GPU lock"
+        );
+        let helper = source("app/src/gpu_lock.rs");
+        assert!(helper.contains("#[cfg(test)]\npub(crate) fn gpu_lock()"), "the shell helper is test-only");
+        assert!(!helper.contains("#[cfg(not(test))]"), "no non-test shell helper remains in the product binary");
+
+        let preview = source("app/src/preview.rs");
+        let create = body(&preview, "fn create_render_state()");
+        assert!(!create.contains("gpu_lock"), "the product preview device creator must not take the test GPU lock");
+        let product_preview = body(&preview, "#[cfg(not(test))]\npub(crate) fn render_state()");
+        assert!(!product_preview.contains("gpu_lock"), "the product preview path must not take the test GPU lock");
+        let test_preview = body(&preview, "#[cfg(test)]\npub(crate) fn render_state()");
+        assert!(
+            test_preview.contains("crate::gpu_lock::gpu_lock()"),
+            "the test preview device creator must take the shared GPU lock"
+        );
+
+        let cli_render = source("app/src/cli/render.rs");
+        let device = body(&cli_render, "fn device()");
+        assert!(
+            device.contains("#[cfg(test)]\n    crate::gpu_lock::gpu_lock()"),
+            "only a test build of the CLI render device creator takes the shared GPU lock"
+        );
+        assert_eq!(
+            cli_render.matches("gpu_lock::gpu_lock()").count(),
+            1,
+            "the CLI renderer takes the GPU lock only in its cfg(test) device path"
+        );
     }
 }

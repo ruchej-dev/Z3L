@@ -675,34 +675,75 @@ pub fn accent_fill(ui: &egui::Ui) -> Color32 {
     ui.visuals().selection.bg_fill
 }
 
-/// The fill of a person's chat message block (J41).
+/// The gap between two conversation blocks, in points (U247).
+///
+/// Eight to twelve points separate one speaker from the next; a four-point step let the framed
+/// blocks read as one merged column, which is what the owner reported.
+pub const CHAT_BLOCK_GAP: f32 = 10.0;
+
+/// The fill of a person's chat message block (J41, U247).
 pub fn chat_person_fill(ui: &egui::Ui) -> Color32 {
-    mix(accent(ui), panel(ui), 18)
+    mix(accent(ui), panel(ui), 24)
 }
 
-/// The edge of a person's chat message block (J41).
+/// The edge of a person's chat message block (J41, U247).
 pub fn chat_person_edge(ui: &egui::Ui) -> Color32 {
     accent(ui)
 }
 
-/// The fill of the assistant's answer block (J41).
+/// The fill of the assistant's answer block (J41, U247).
 pub fn chat_agent_fill(ui: &egui::Ui) -> Color32 {
-    surface(ui)
+    mix(surface(ui), control(ui), 25)
 }
 
-/// The edge of the assistant's answer block (J41).
+/// The edge of the assistant's answer block (J41, U247).
 pub fn chat_agent_edge(ui: &egui::Ui) -> Color32 {
-    line(ui)
+    mix(line(ui), text_dim(ui), 35)
 }
 
-/// The quiet fill of a work/tool/note chat block (J41).
+/// The quiet fill of a work/tool/note chat block (J41, U247).
 pub fn chat_work_fill(ui: &egui::Ui) -> Color32 {
-    at_opacity(control(ui), 55)
+    mix(control(ui), panel(ui), 25)
 }
 
-/// The fill of the reasoning block inside a chat turn (J41).
+/// The edge of a work/tool/note chat block (J41, U247).
+pub fn chat_work_edge(ui: &egui::Ui) -> Color32 {
+    mix(line(ui), panel(ui), 25)
+}
+
+/// The fill of the reasoning block inside a chat turn (J41, U247).
 pub fn chat_reasoning_fill(ui: &egui::Ui) -> Color32 {
-    at_opacity(control(ui), 35)
+    mix(accent_fill(ui), panel(ui), 82)
+}
+
+/// The edge of the reasoning block inside a chat turn (U247).
+pub fn chat_reasoning_edge(ui: &egui::Ui) -> Color32 {
+    mix(accent(ui), line(ui), 35)
+}
+
+/// The background of the pinned chat input zone (U247).
+pub fn chat_input_fill(ui: &egui::Ui) -> Color32 {
+    mix(chrome(ui), panel(ui), 30)
+}
+
+/// The resting border of the pinned chat input zone (U247).
+pub fn chat_input_edge(ui: &egui::Ui) -> Color32 {
+    mix(line(ui), text_dim(ui), 55)
+}
+
+/// The focused border of the pinned chat input zone (U247).
+pub fn chat_input_focus(ui: &egui::Ui) -> Color32 {
+    accent(ui)
+}
+
+/// The placeholder ink inside the chat field, brighter than a secondary caption (U247).
+pub fn chat_input_placeholder(ui: &egui::Ui) -> Color32 {
+    mix(text_dim(ui), text(ui), 25)
+}
+
+/// The fill of a failed-backend chat block (J45), tinted toward the danger ink.
+pub fn chat_error_fill(ui: &egui::Ui) -> Color32 {
+    mix(surface(ui), danger(ui), 14)
 }
 
 /// A destructive action's text.
@@ -1733,5 +1774,77 @@ mod tests {
         const OPEN: f32 = FOLDED + RIBBON_ROW_HEIGHT + RIBBON_CAPTION_HEIGHT + RIBBON_RULE;
         assert_eq!(FOLDED, 29.0, "the folded ribbon is its tab row and one hairline");
         assert_eq!(OPEN, 80.0, "the open ribbon is 80 points tall");
+    }
+    /// The chat block and input inks of one frame of `preset` in one variant, read through the
+    /// accessors (U247).
+    fn chat_inks_of(preset: ThemePreset, dark: bool) -> [Color32; 12] {
+        let ctx = egui::Context::default();
+        let preference = if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
+        install_with(&ctx, preference, preset, None);
+        let mut inks = [Color32::TRANSPARENT; 12];
+        let output = ctx.run_ui(Default::default(), |ui| {
+            inks = [
+                chat_person_fill(ui),
+                chat_person_edge(ui),
+                chat_agent_fill(ui),
+                chat_agent_edge(ui),
+                chat_work_fill(ui),
+                chat_work_edge(ui),
+                chat_reasoning_fill(ui),
+                chat_reasoning_edge(ui),
+                chat_input_fill(ui),
+                chat_input_edge(ui),
+                chat_input_focus(ui),
+                chat_input_placeholder(ui),
+            ];
+        });
+        output.drop_without_applying_deltas();
+        inks
+    }
+
+    #[test]
+    fn chat_blocks_and_input_zone_stay_distinct_and_readable_in_both_themes() {
+        // U247: Person, Agent, work/tool-note and Reasoning fills and edges differ, the input zone
+        // is a clearly framed surface on the panel and its placeholder and border read in both
+        // variants of every preset.
+        for preset in ThemePreset::ALL {
+            for dark in [true, false] {
+                let name = format!("{preset:?} {}", if dark { "dark" } else { "light" });
+                let palette = preset.palette(dark);
+                let [
+                    person,
+                    person_edge,
+                    agent,
+                    _agent_edge,
+                    work,
+                    work_edge,
+                    reasoning,
+                    reasoning_edge,
+                    input,
+                    input_edge,
+                    input_focus,
+                    placeholder,
+                ] = chat_inks_of(preset, dark);
+                for (left, right, what) in [
+                    (person, agent, "person and agent fills"),
+                    (person, work, "person and work fills"),
+                    (person, reasoning, "person and reasoning fills"),
+                    (agent, work, "agent and work fills"),
+                    (agent, reasoning, "agent and reasoning fills"),
+                    (work, reasoning, "work and reasoning fills"),
+                    (person_edge, work_edge, "person and work edges"),
+                    (work_edge, reasoning_edge, "work and reasoning edges"),
+                ] {
+                    assert_ne!(left, right, "{name}: {what} merge");
+                }
+                for (fill, what) in [(person, "person"), (agent, "agent"), (work, "work"), (reasoning, "reasoning")] {
+                    assert_ne!(fill, palette.panel, "{name}: the {what} block disappears into the panel");
+                }
+                assert!(contrast_ratio(placeholder, input) >= 4.5, "{name}: the placeholder is under 4.5:1");
+                assert!(contrast_ratio(input_edge, input) >= 1.5, "{name}: the input border is not visible");
+                assert_ne!(input_focus, input_edge, "{name}: focus does not change the input border");
+                assert_ne!(input, palette.panel, "{name}: the input zone blends into the panel");
+            }
+        }
     }
 }

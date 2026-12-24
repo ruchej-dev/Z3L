@@ -10,10 +10,16 @@
 //! The fixture is the smallest scene that shows the contract: a floor and a panel lit by the key
 //! light, seen from a pinned camera. The image is small — 64 by 48 — because what is asserted is which
 //! pixel is lit, not what colour a cabinet is; a minute-long render makes a test nobody runs.
+//!
+//! Every device test carries `#[ignore]` (I12): ordinary `cargo test -p final --lib` and the CPU ci
+//! steps never open a GPU device. The opt-in GPU step runs the fast correctness suite and the heavy
+//! probes with `cargo xtask test-gpu` (or `cargo test -p final --lib -- --ignored --nocapture` for one
+//! crate); the WGSL parser test stays ordinary because it needs no device. `docs/performance.md` §1.10
+//! lists the fast and heavy sets.
 
 #![allow(clippy::expect_used)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use geom::{DMat4, DQuat, DVec3, MeshData};
 use scene::{Camera, Decor, DecorId, DecorImage, Drawable, SceneFrame, Turns};
@@ -23,11 +29,30 @@ use crate::job::{Input, Settings, run};
 use crate::view::aspect;
 use crate::{FinalError, Progress, RENDER_FINAL_ID, Request, Snapshots, Tracer, Watch, faces_of};
 
-/// A device and a queue with no surface behind them, or `None` when the machine has neither.
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+/// Serializes the GPU tests in this binary and shares one device/queue for all of them.
+///
+/// Creating and tearing down a device per test from parallel test threads crashed the driver with
+/// SIGSEGV on this machine (Y62), and running dozens of GPU tests at once saturated the GPU. One
+/// cached device is created lazily; the mutex guard returned with it keeps every GPU test in this
+/// binary sequential while non-GPU tests still run in parallel.
+static GPU_SERIAL: Mutex<()> = Mutex::new(());
+static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+/// A shared device and queue with no surface behind them plus the serial test guard, or `None` when
+/// the machine has neither.
+fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+    if let Err(error) = testkit::gpu_lock() {
+        println!("this machine cannot take the shared GPU lock: {error}");
+        return None;
+    }
+    let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cached = GPU_DEVICE.get_or_init(|| {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    });
+    let (device, queue) = cached.as_ref()?;
+    Some((device.clone(), queue.clone(), guard))
 }
 
 /// One quad on the XY plane, `side` millimetres square, facing +Z.
@@ -90,6 +115,56 @@ fn pixel_of(camera: Camera, point: DVec3, request: Request) -> Option<(u32, u32)
     ))
 }
 
+/// Collects every checkpoint a run publishes, from a reader thread that takes each picture as it
+/// arrives so a run does not overwrite one before the test sees it.
+fn watch_checkpoints(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    samples: u32,
+) -> Vec<crate::Snapshot> {
+    let settings = Settings::default_for(request).expect("a render setting");
+    let snapshots = Arc::new(Snapshots::new());
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let mailbox = Arc::clone(&snapshots);
+        let stop = Arc::clone(&finished);
+        let reader = scope.spawn(move || {
+            let mut seen: Vec<crate::Snapshot> = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(snapshot) = mailbox.take() {
+                    seen.push(snapshot);
+                }
+                std::thread::yield_now();
+            }
+            if let Some(snapshot) = mailbox.take() {
+                seen.push(snapshot);
+            }
+            seen
+        });
+        let mut tracer = Tracer::new(device).expect("the integrator compiles");
+        let progress = Progress::new(request.samples());
+        let pictures = run(
+            &mut tracer,
+            device,
+            queue,
+            Input { frame, camera, revisions: crate::Revisions::at(54), light_ids: &crate::LightIds::default() },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the fixture renders");
+        let _ = pictures.finished(&settings).expect("the pair blends");
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        reader.join().expect("the reader finishes")
+    })
+    .into_iter()
+    .filter(|snapshot| snapshot.samples() < samples)
+    .collect()
+}
+
 /// The eight-bit pixels of the PNG a render wrote, row-major from the top.
 fn read_png(path: &std::path::Path) -> (u32, u32, Vec<[u8; 4]>) {
     let file = std::fs::File::open(path).expect("the written file");
@@ -121,13 +196,14 @@ fn the_integrator_parses_as_wgsl_before_any_device_sees_it() {
     assert!(module.entry_points.iter().any(|entry| entry.name == "main"), "the pipeline names `main`");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file() {
     // Y6's contract, as a test: the picture arrives while the render runs, each one is of the whole
     // frame and counts more samples than the one before, and the last of them is the image the run
     // hands back and a save writes.
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to watch a checkpoint of");
         return;
     };
@@ -162,7 +238,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 9, light_ids: &crate::LightIds::default() },
+            Input { frame: &frame, camera, revisions: crate::Revisions::at(9), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &snapshots,
@@ -197,11 +273,52 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
+fn intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks() {
+    // Y54: a snapshot made by the device reduce pass must read GpuPixel at its real pitch, clip
+    // every band's dispatch to that band's rows, and average blocks when the frame is larger than
+    // the snapshot cap. Three sizes cover one 128-row band, two bands at 512 x 1000, and a
+    // downscaled 2100 x 64 snapshot (stride 2). Every intermediate checkpoint shows the lit panel
+    // and a dark background corner, never a wrong-stride or zeroed-band picture.
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check intermediate render checkpoints on");
+        return;
+    };
+    for (width, height, samples) in [(512, 1000, 4), (2100, 64, 8)] {
+        let request = Request::new(width, height, samples).expect("a test render");
+        let seen = watch_checkpoints(&device, &queue, &frame, camera, request, samples);
+        assert!(seen.len() >= 2, "{width} x {height} published {} intermediate checkpoints", seen.len());
+        let (cx, cy) = pixel_of(camera, PANEL_CENTRE, request).expect("the panel centre is in frame");
+        let shape = {
+            let longest = width.max(height);
+            let mut stride = 1u32;
+            while longest.div_ceil(stride) > 2048 {
+                stride *= 2;
+            }
+            (stride, width.div_ceil(stride), height.div_ceil(stride))
+        };
+        let (stride, snap_width, snap_height) = shape;
+        for snapshot in &seen {
+            assert_eq!((snapshot.width(), snapshot.height()), (snap_width, snap_height), "{width} x {height}");
+            assert!(snapshot.samples() >= 1);
+            let centre = snapshot.image().radiance_at(cx / stride, cy / stride).expect("centre pixel");
+            let lit: f32 = centre.iter().sum();
+            assert!(lit > 0.01, "{width} x {height} checkpoint centre is dark: {centre:?}");
+            let corner = snapshot.image().radiance_at(snap_width - 1, 0).expect("corner pixel");
+            let background: f32 = corner.iter().sum();
+            assert!(background < 0.01, "{width} x {height} checkpoint corner is lit: {corner:?}");
+        }
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
 fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
     // U211: a room shell marked hidden_from_camera keeps every face for light transport; a camera
     // ray passes through it, while a shadow ray still meets it and a wall behind it stays shaded.
     let (_base, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a hidden shell on");
         return;
     };
@@ -215,7 +332,7 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame, camera, revision, light_ids: &crate::LightIds::default() },
+            Input { frame, camera, revisions: crate::Revisions::at(revision), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -256,10 +373,11 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
     assert!(through[0] < 40 && through[1] < 40, "the camera ray passes the hidden quad into its shadow: {through:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_twice_at_one_revision_builds_one_tree() {
     let (frame, _camera) = fixture();
-    let Some((device, _queue)) = gpu_device() else {
+    let Some((device, _queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to key a tree by revision with");
         return;
     };
@@ -272,6 +390,255 @@ fn a_render_twice_at_one_revision_builds_one_tree() {
     assert_eq!(faces_of(&frame).expect("the fixture flattens").faces.len(), 4, "two quads are four faces");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_camera_revision_turn_rebuilds_no_bvh_and_reuses_the_run_cache() {
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the scene cache");
+        return;
+    };
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let revisions = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    assert!(tracer.prepare_revisions(&device, &frame, revisions).expect("the frame uploads"));
+    let request = Request::new(32, 24, 1).expect("a small render");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let first = tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the first render traces")
+        .raw_image()
+        .expect("the first raw picture")
+        .linear()
+        .to_vec();
+    let builds = tracer.build_count();
+    let materials = tracer.material_build_count();
+    let lights = tracer.light_build_count();
+    let runs = tracer.run_build_count();
+    let binds = tracer.bind_group_build_count();
+    let bytes = tracer.uploaded_bytes();
+    assert_eq!((builds, materials, lights, runs), (1, 1, 1, 1));
+    assert!(binds > 0 && bytes > 0);
+
+    // A camera turn is its own revision and touches no scene cache or per-run resource.
+    let turned = Camera::new(DVec3::new(120.0, -40.0, 900.0), 3200.0).expect("a turned camera");
+    let turned_revisions = crate::Revisions { camera: 2, ..revisions };
+    assert!(!tracer.prepare_revisions(&device, &frame, turned_revisions).expect("the frame prepares"));
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, turned, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the turned render traces");
+    assert_eq!(tracer.build_count(), builds, "a camera turn rebuilds no BVH");
+    assert_eq!(tracer.material_build_count(), materials, "and uploads no material buffer");
+    assert_eq!(tracer.light_build_count(), lights, "and rebuilds no light table");
+    assert_eq!(tracer.run_build_count(), runs, "the accumulator run cache is reused");
+    assert_eq!(tracer.bind_group_build_count(), binds, "and no bind group is recreated");
+    assert_eq!(tracer.uploaded_bytes(), bytes, "no upload happens on a camera turn");
+
+    // Returning to the first camera reuses the same accumulators; sample zero overwrites every sum
+    // so the reused picture is the first picture and not the turned one plus it.
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let again = tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the repeated render traces")
+        .raw_image()
+        .expect("the repeated raw picture")
+        .linear()
+        .to_vec();
+    assert_eq!(again, first, "reusing the run cache reproduces the picture exactly");
+    assert_eq!(tracer.run_build_count(), runs, "the repeated render built no new run buffers");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_material_edit_keeps_the_bvh_and_a_light_edit_rebuilds_only_light_tables() {
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check selective invalidation");
+        return;
+    };
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let base = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    tracer.prepare_revisions(&device, &frame, base).expect("the frame uploads");
+    let request = Request::new(24, 18, 1).expect("a small render");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the first render traces");
+    assert_eq!((tracer.build_count(), tracer.material_build_count(), tracer.light_build_count()), (1, 1, 1));
+
+    // A material edit replaces only the material buffers over the same tree.
+    let mut recoloured = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.color = [0.15, 0.55, 0.85, 1.0];
+        recoloured.push(drawable);
+    }
+    let material_rev = crate::Revisions { material: 2, ..base };
+    assert!(tracer.prepare_revisions(&device, &recoloured, material_rev).expect("the material uploads"));
+    assert_eq!(tracer.build_count(), 1, "a material edit keeps the BVH");
+    assert_eq!(tracer.material_build_count(), 2, "and rebuilds only the material buffers");
+    assert_eq!(tracer.light_build_count(), 1, "leaving the light tables alone");
+
+    // A light edit rebuilds only the light tables buffer.
+    let mut relit = frame.clone();
+    relit.lighting.key_color = [0.35, 0.35, 0.4];
+    let light_rev = crate::Revisions { light: 2, ..material_rev };
+    let before_light_bytes = tracer.uploaded_bytes();
+    let before_binds = tracer.bind_group_build_count();
+    let before_runs = tracer.run_build_count();
+    assert!(!tracer.prepare_revisions(&device, &relit, light_rev).expect("the light change prepares"));
+    assert_eq!(tracer.build_count(), 1, "a light edit keeps the BVH and material");
+    assert_eq!(tracer.material_build_count(), 2, "and leaves the material cache intact");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, camera, &relit.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the relit render traces");
+    assert_eq!(tracer.light_build_count(), 2, "the light tables are rebuilt once");
+    assert_eq!(tracer.run_build_count(), before_runs, "the run buffers are reused");
+    assert!(tracer.bind_group_build_count() > before_binds, "only the scene bind groups are recreated");
+    let light_upload = tracer.uploaded_bytes() - before_light_bytes;
+    assert!(light_upload < 64 * 1024, "only the small light tables upload: {light_upload} bytes");
+
+    // A geometry edit is the only thing that rebuilds the tree.
+    let mut moved = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.world_transform = DMat4::from_translation(DVec3::new(25.0, 0.0, 0.0)) * drawable.world_transform;
+        moved.push(drawable);
+    }
+    let geometry_rev = crate::Revisions { geometry: 2, ..light_rev };
+    assert!(tracer.prepare_revisions(&device, &moved, geometry_rev).expect("the geometry uploads"));
+    assert_eq!(tracer.build_count(), 2, "a geometry edit rebuilds the BVH");
+    assert_eq!(tracer.material_build_count(), 3, "and the material buffers over it");
+    assert_eq!(tracer.light_build_count(), 2, "while the light cache stays");
+}
+
+#[test]
+#[ignore = "scene cache probe; run with `cargo test -p final --lib scene_cache_probe -- --ignored --nocapture`"]
+fn scene_cache_probe_reports_uploads_and_selective_rebuilds() {
+    use std::time::Instant;
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("no GPU adapter for the scene cache probe");
+        return;
+    };
+    let width = 128u32;
+    let height = 96u32;
+    let texels = vec![[0.5f32, 0.5, 0.5]; (width * height) as usize];
+    let image = scene::HdriImage::new(width, height, texels).expect("an HDRI image");
+    let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("an environment map");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let request = Request::new(480, 270, 1).expect("a draft-sized request");
+    let base = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    tracer.prepare_revisions(&device, &frame, base).expect("the frame prepares");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let start = Instant::now();
+    tracer
+        .render(
+            &device,
+            &queue,
+            camera,
+            &frame.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the first render traces");
+    let first = start.elapsed();
+    let uploaded = tracer.uploaded_bytes();
+    println!(
+        "first render 480x270 1spp: {:?}, uploaded {} bytes, run_builds {} binds {}",
+        first,
+        uploaded,
+        tracer.run_build_count(),
+        tracer.bind_group_build_count()
+    );
+    let builds = tracer.build_count();
+    let materials = tracer.material_build_count();
+    let lights = tracer.light_build_count();
+    let runs = tracer.run_build_count();
+    let binds = tracer.bind_group_build_count();
+    let turned = Camera::new(DVec3::new(120.0, -40.0, 900.0), 3200.0).expect("a turned camera");
+    let revs = crate::Revisions { camera: 2, ..base };
+    let start = Instant::now();
+    tracer.prepare_revisions(&device, &frame, revs).expect("camera prepare");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            &device,
+            &queue,
+            turned,
+            &frame.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the turned render traces");
+    println!(
+        "camera turn: {:?}, builds {}->{} materials {}->{} lights {}->{} runs {}->{} binds {}->{} bytes {}->{}",
+        start.elapsed(),
+        builds,
+        tracer.build_count(),
+        materials,
+        tracer.material_build_count(),
+        lights,
+        tracer.light_build_count(),
+        runs,
+        tracer.run_build_count(),
+        binds,
+        tracer.bind_group_build_count(),
+        uploaded,
+        tracer.uploaded_bytes()
+    );
+    let mut recoloured = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.color = [0.15, 0.55, 0.85, 1.0];
+        recoloured.push(drawable);
+    }
+    let before = tracer.uploaded_bytes();
+    let start = Instant::now();
+    tracer.prepare_revisions(&device, &recoloured, crate::Revisions { material: 2, ..revs }).expect("material prepare");
+    println!(
+        "material edit prepare: {:?}, {} bytes, builds {} materials {}",
+        start.elapsed(),
+        tracer.uploaded_bytes() - before,
+        tracer.build_count(),
+        tracer.material_build_count()
+    );
+    let mut relit = frame.clone();
+    relit.lighting.key_color = [0.35, 0.35, 0.4];
+    let before = tracer.uploaded_bytes();
+    let start = Instant::now();
+    tracer
+        .prepare_revisions(&device, &relit, crate::Revisions { light: 2, material: 2, ..revs })
+        .expect("light prepare");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            &device,
+            &queue,
+            turned,
+            &relit.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the relit render traces");
+    println!(
+        "light edit render: {:?}, {} bytes, lights {}",
+        start.elapsed(),
+        tracer.uploaded_bytes() - before,
+        tracer.light_build_count()
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
     // Y48: the instanced frame keeps one template per source and places members by rigid instance;
@@ -302,7 +669,7 @@ fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
         frame.lighting.key_direction = DVec3::new(0.0, -0.7, 0.7).try_normalize().unwrap_or(DVec3::Z);
         frame.lighting.key_color = [1.0, 1.0, 1.0];
     }
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare an instanced render with");
         return;
     };
@@ -326,10 +693,11 @@ fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
     assert_eq!(expanded_soup.faces.len(), 10, "four panels and the floor expanded");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to match a camera with");
         return;
     };
@@ -342,7 +710,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 3, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(3), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -368,10 +736,11 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     assert_eq!(pixels.first().copied(), Some([0, 0, 0, 255]), "the empty corner is black");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to write a final image with");
         return;
     };
@@ -391,7 +760,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -414,7 +783,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
         &settings,
         &second,
         &Snapshots::new(),
@@ -423,10 +792,11 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     assert_eq!(tracer.build_count(), 1, "the second render rebuilt no tree");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to cancel a render on");
         return;
     };
@@ -444,7 +814,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(2), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -461,7 +831,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(2), light_ids: &crate::LightIds::default() },
         &settings,
         &fresh,
         &Snapshots::new(),
@@ -601,9 +971,10 @@ fn the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the bounce limit on");
         return;
     };
@@ -631,6 +1002,9 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
+                    gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -642,6 +1016,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the frame renders");
@@ -657,13 +1032,14 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
     assert!(unclamped_brightest > 0.05, "the fixture has light above the clamp: {unclamped_brightest}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_white_sphere_in_a_white_room_disappears() {
     // The furnace, which is the one test that catches every energy error at once: with a reflectance
     // of one and a uniform environment, the sphere must return exactly the environment's radiance, so
     // the picture is flat. A grey sphere returns exactly its albedo times that radiance, so the same
     // test reads the albedo out of the image rather than trusting it.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a sphere in a white room");
         return;
     };
@@ -793,6 +1169,7 @@ fn sphere_band(
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_lacquered_sphere_sheens_where_the_matte_one_turns_away() {
     // The clause Y9 owes: the fourth surface a catalogue sells — a dielectric layer over a decal —
     // is a picture and not a number (ADR 0243). Two spheres of the same white board stand under one
@@ -800,7 +1177,7 @@ fn a_lacquered_sphere_sheens_where_the_matte_one_turns_away() {
     // percent of the beam and passes the rest, so the two spheres still agree there; in the grazing
     // band the matte sphere has turned away from the lamp, where the layer's Fresnel is a quarter and
     // rising, so the lacquered one carries a sheen and the matte one does not.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to sheen a lacquered sphere on");
         return;
     };
@@ -835,13 +1212,14 @@ fn linear_of_texel(value: u8) -> f32 {
     if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_boards_grain_reaches_the_filtered_picture() {
     // The clause Y9 owes the denoiser: a picture of a decor is a picture of the board, so the filter
     // must take the noise and leave the grain. The board is one texel per pixel across 64 columns,
     // waved at two values of albedo under a white room — the furnace, where a diffuse board returns
     // exactly its own albedo — so what the image should be is known without a reference render.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to filter a board's grain on");
         return;
     };
@@ -914,13 +1292,14 @@ fn board(side: f32) -> Arc<MeshData> {
     })
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way() {
     // The clause about the catalogue's decor: a board is drawn with the picture the shop scanned,
     // at the size the record names, and a quarter turn makes the grain cross the board. The furnace
     // says what a diffuse surface returns under a uniform environment — its own albedo — so the
     // picture is read out of the image exactly and the light needs no lamp of its own.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to draw a decor with");
         return;
     };
@@ -957,11 +1336,12 @@ fn a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_two_hundred_sample_image_agrees_with_a_converged_reference() {
     // The clause about convergence: the estimator a person waits for at 200 samples must already be
     // the converged picture within the noise the final image will carry.
     let (mut frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a reference on");
         return;
     };
@@ -1063,11 +1443,12 @@ fn edge_column(linear: &[[f32; 3]], width: u32, height: u32) -> Option<u32> {
     (0..width).find(|column| mean_of(*column) > 0.5 * brightest)
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pane_displaces_the_floor_it_covers_by_the_angle_it_refracts() {
     // One slab, one incidence: what is under it moves by the amount a parallel plate moves a beam,
     // read out of the picture because that is what a catalogue shows.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a pane with");
         return;
     };
@@ -1131,12 +1512,13 @@ fn expected_through(ior: f64, thickness: f64, incidence: f64, sigma: f64) -> f64
     expected
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside() {
     // Looking through a pane at the empty room is a path with no bounce and no variance: the picture is
     // the environment times the interfaces' Fresnel and the Beer-Lambert loss over the distance the
     // beam travels inside, and every number of it is known before the render starts.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a pane with");
         return;
     };
@@ -1190,8 +1572,9 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a shadow ray through a pane");
         return;
     };
@@ -1269,12 +1652,13 @@ fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     // Y10's clause, in the picture: the same bright bar under a pane of roughness zero and of 0.6. The
     // clear one is a sharp bar and the picture the tracer took before this entry, sample for sample;
     // the frosted one carries the bar's light into the dark air beside it, and the noise that spreads it
     // is the variance the entry adds, measured against a reference of the same frame.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to frost a pane on");
         return;
     };
@@ -1352,12 +1736,13 @@ fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     assert!(clear_noise > 0.0, "a clear pane is still a picture the sampler draws");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
     // Y2 carries one clamp on what a single sample may bring, and owes its bias measured rather than
     // felt. The measurement is two renders of the same plate under a lamp of two powers: light is
     // linear, so the image must scale with the lamp until a sample meets the clamp.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a clamp on");
         return;
     };
@@ -1404,11 +1789,12 @@ fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
     assert!(huge < unclamped, "the clamp fires on a lamp this bright");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_studio_is_the_render_settings_and_not_the_frames() {
     // The frame's own environment is zero here, so a picture that is not black can only come from the
     // command's studio: this is the test that the setting reaches the shader through `run`.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a studio with");
         return;
     };
@@ -1429,7 +1815,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 5, light_ids: &crate::LightIds::default() },
+            Input { frame: &frame, camera, revisions: crate::Revisions::at(5), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -1447,12 +1833,13 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
     assert_eq!((lit[0], lit[1], lit[2]), (lit[0], lit[0], lit[0]), "a neutral studio is not a colour");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
     // The render place starts with global light off: the built-in key must not light a scene whose
     // lamps are all hidden, while an authored sun keeps working. Turning global light on brings the
     // built-in key and the studio back.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to switch global light with");
         return;
     };
@@ -1471,7 +1858,7 @@ fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
+            Input { frame, camera, revisions: crate::Revisions::at(7), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -1549,12 +1936,13 @@ fn two_boards() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference() {
     // With the pixel's scramble fixed across its samples the Sobol net stratifies the light draw too,
     // so the raw 128-sample picture is already close to the 4096-sample reference; the filter must
     // keep it in that neighbourhood rather than smearing its texture or its edge.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to filter a reference with");
         return;
     };
@@ -1600,11 +1988,12 @@ fn codes(picture: &[[f32; 3]]) -> Vec<f32> {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value() {
     // The entry's second clause, and the one that rules out a permanent blur: an image that is already
     // converged is not moved by a code value when the filter is done with it.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a picture on");
         return;
     };
@@ -1621,13 +2010,14 @@ fn at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value()
     assert!(rms < 1.0, "a converged picture is not blurred: {rms:.4} code values RMS");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     // The entry's third clause, adaptive retirement: a pixel whose error bar is under the target stops
     // being traced, and the count it stops at is the divisor its mean is averaged by. A white room
     // around a white plate is the deterministic case — one sample is exact — so every pixel retires at
     // the floor and the picture is still the radiance that was asked for.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to retire a pixel on");
         return;
     };
@@ -1651,12 +2041,13 @@ fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     assert!((filtered[0] - centre[0]).abs() < 1.0e-4, "a converged pixel is not moved: {centre:?} became {filtered:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_no_retire_render_traces_every_pixel_to_the_full_requested_count() {
     // Y39: the diagnostic switch turns early retirement off. The deterministic white room retires
     // every pixel at the floor under the default; with `retire = false` every pixel must reach the
     // requested sample count, and the picture must still be the room.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to count every pixel's samples on");
         return;
     };
@@ -1733,11 +2124,12 @@ fn plate_point_of(camera: Camera, request: Request, x: u32, y: u32) -> Option<DV
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     // The clause about a soft source: a diffuse plate under a one-metre window must read the
     // irradiance the rectangle gives it, which this test computes twice — once by the tracer sampling
     // the face by solid angle, and once by integrating the same cosine law here, pixel by pixel.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a window over a plate");
         return;
     };
@@ -1827,12 +2219,160 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     assert!(unlit.iter().flatten().all(|channel| *channel <= 0.0), "a window of no power lights nothing");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other() {
+    // Y55: a delta sun and a rectangular softbox light the same floor, and an opaque horizontal
+    // blocker over it throws two shadows at separate places — the sun's straight below at (-250, 0)
+    // and the area light's at (-800, 0), along the line from the softbox through the blocker. With
+    // both lights on, each shadow must keep the other light's contribution and remove its own; the
+    // area light must not lose its shadow because a sun is present (or the sun its shadow because
+    // a rectangle is present). The black blocker and two bounces isolate the direct light: one
+    // bounce carries the area light's BSDF-sampling complement and no light returns from the blocker.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a sun and an area light together");
+        return;
+    };
+    let mut base = dark();
+    base.push(Drawable::new(
+        id(1),
+        plate(-1_200.0, -1_200.0, 1_200.0, 1_200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    base.push(Drawable::new(id(2), plate(-100.0, -100.0, 100.0, 100.0, 500.0), DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0]));
+    base.lighting.key_direction = DVec3::new(0.5, 0.0, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    base.lighting.key_color = [1.0, 1.0, 1.0];
+    let window = scene::AreaLight {
+        origin: DVec3::new(800.0, 0.0, 1_000.0),
+        half_width: DVec3::new(100.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 100.0, 0.0),
+        color: [1.0; 3],
+        power: 1_000.0,
+        portal: None,
+    };
+    let sun_only = base.clone();
+    let mut area_only = base.clone();
+    area_only.lighting.key_color = [0.0; 3];
+    area_only.lighting.areas.push(window);
+    let mut both = base.clone();
+    both.lighting.areas.push(window);
+
+    // Straight-down orthographic view centred between the two shadows: the blocker sits at z = 500
+    // and its shadow points are unobstructed from above.
+    let camera = look_at(DVec3::new(-200.0, 0.0, 3_000.0), DVec3::new(-200.0, 0.0, 0.0), DVec3::Y)
+        .with_projection(scene::Projection::Orthographic { height: 2_200.0 });
+    let request = Request::new(48, 48, 128).expect("a small shadow render");
+    let trace = |frame: &SceneFrame| -> Vec<[f32; 3]> {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, frame, 97).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.bounces = 2;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+        linear_of(&accumulation)
+    };
+    let sun = trace(&sun_only);
+    let area = trace(&area_only);
+    let both = trace(&both);
+
+    let patch = |picture: &[[f32; 3]], point: DVec3| -> f64 {
+        let Some((cx, cy)) = pixel_of(camera, point, request) else {
+            panic!("the sample point {point:?} is in the picture");
+        };
+        let mut sum = 0.0f64;
+        let mut count = 0.0f64;
+        for y in (cy.saturating_sub(1))..=(cy + 1).min(request.height() - 1) {
+            for x in (cx.saturating_sub(1))..=(cx + 1).min(request.width() - 1) {
+                if let Some(pixel) = picture.get((y * request.width() + x) as usize) {
+                    sum += f64::from(pixel[0]);
+                    count += 1.0;
+                }
+            }
+        }
+        sum / count.max(1.0)
+    };
+    let open = DVec3::new(400.0, 0.0, 0.0);
+    let sun_shadow = DVec3::new(-250.0, 0.0, 0.0);
+    let area_shadow = DVec3::new(-800.0, 0.0, 0.0);
+    let readings =
+        |picture: &[[f32; 3]]| (patch(picture, open), patch(picture, sun_shadow), patch(picture, area_shadow));
+    let (sun_open, sun_under_sun, sun_under_area) = readings(&sun);
+    let (area_open, area_under_sun, area_under_area) = readings(&area);
+    let (both_open, both_under_sun, both_under_area) = readings(&both);
+    println!(
+        "sun-only open {sun_open:.4} sun-shadow {sun_under_sun:.4} area-shadow {sun_under_area:.4}; \
+         area-only open {area_open:.4} sun-shadow {area_under_sun:.4} area-shadow {area_under_area:.4}; \
+         both open {both_open:.4} sun-shadow {both_under_sun:.4} area-shadow {both_under_area:.4}"
+    );
+
+    // Each light alone lights the open floor and its own shadow is dark while the other shadow is lit.
+    assert!(sun_open > 0.1 && area_open > 0.1, "both lights light the open floor");
+    assert!(sun_under_sun < 0.05 * sun_open, "the sun casts a real shadow on its own: {sun_under_sun} vs {sun_open}");
+    assert!(
+        area_under_area < 0.05 * area_open,
+        "the area light casts a real shadow on its own: {area_under_area} vs {area_open}"
+    );
+    assert!(sun_under_area > 0.5 * sun_open, "the sun still lights the area light's shadow patch");
+    assert!(
+        area_under_sun > 0.2 * area_open && area_under_sun > 0.05,
+        "the area light still lights the sun's shadow patch: {area_under_sun} vs {area_open}"
+    );
+
+    // With both lights on, the sun's shadow keeps the area contribution and the area light's shadow
+    // keeps the sun contribution. If the area light lost its shadow beside a sun, `both` would stay
+    // as bright as `open` at its shadow patch; if the sun lost its shadow, the same at the sun patch.
+    let open_area = both_open - sun_open;
+    let sun_shadow_area = both_under_sun - sun_under_sun;
+    let area_shadow_area = both_under_area - sun_under_area;
+    let open_sun = both_open - area_open;
+    let sun_shadow_sun = both_under_sun - area_under_sun;
+    let area_shadow_sun = both_under_area - area_under_area;
+    println!(
+        "both-minus-sun area contribution: open {open_area:.4} sun-shadow {sun_shadow_area:.4} \
+         area-shadow {area_shadow_area:.4}; both-minus-area sun contribution: open {open_sun:.4} \
+         sun-shadow {sun_shadow_sun:.4} area-shadow {area_shadow_sun:.4}"
+    );
+    assert!(open_area > 0.1, "the area light contributes beside the sun on the open floor: {open_area}");
+    for (name, both_value, sum) in [
+        ("open", both_open, sun_open + area_open),
+        ("sun shadow", both_under_sun, sun_under_sun + area_under_sun),
+        ("area shadow", both_under_area, sun_under_area + area_under_area),
+    ] {
+        let relative = (both_value - sum).abs() / sum.max(f64::MIN_POSITIVE);
+        assert!(
+            relative < 0.02,
+            "{name}: the two lights add without losing a shadowed contribution: both {both_value}, sum {sum}"
+        );
+    }
+    assert!(
+        sun_shadow_area > 0.2 * open_area && sun_shadow_area > 0.05,
+        "the area light still lightens the sun shadow beside the sun: {sun_shadow_area} vs {open_area}"
+    );
+    assert!(
+        area_shadow_area < 0.15 * open_area,
+        "the area light's own shadow stays dark beside the sun: {area_shadow_area} vs {open_area}"
+    );
+    assert!(open_sun > 0.1, "the sun contributes beside the area light on the open floor: {open_sun}");
+    assert!(
+        area_shadow_sun > 0.6 * open_sun,
+        "the sun still lightens the area light's shadow beside the area light: {area_shadow_sun} vs {open_sun}"
+    );
+    assert!(
+        sun_shadow_sun < 0.15 * open_sun,
+        "the sun's own shadow stays dark beside the area light: {sun_shadow_sun} vs {open_sun}"
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     // The clause the defect filed after the still life: a window is a hole in the wall, not a dark
     // obstacle. A rectangle that emits upwards and stands between the camera and a lit plate must
     // leave the picture exactly as it was, because its back face is not geometry.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a window from behind");
         return;
     };
@@ -1968,12 +2508,13 @@ fn picture_mean_luminance(picture: &[[f32; 3]]) -> f64 {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
     // Y24: the kitchen window behind a wall opening is mostly occluded, so uniform rectangle sampling
     // rejects most samples and leaves a rare high-weight survivor. The portal samples the opening
     // instead, connected to the same emitter; against a 4096-sample reference the 32-sample portal
     // picture is cleaner, and both the behind-wall and in-opening cases keep their mean brightness.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare a portal on");
         return;
     };
@@ -2025,11 +2566,12 @@ fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_scene_without_a_portal_renders_the_same_bytes() {
     // Y24: a scene without a portal takes no portal draw and the same two-strategy MIS, so an
     // empty portal is dropped and the picture is the portal-less one bit for bit.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare a portal-less scene on");
         return;
     };
@@ -2045,12 +2587,13 @@ fn a_scene_without_a_portal_renders_the_same_bytes() {
     assert_eq!(bits(&without), bits(&dropped), "a zero-area portal leaves the picture byte for byte unchanged");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_through_a_pinhole_is_the_render_it_always_was() {
     // The clause about costing nothing: a lens of no radius is the pinhole, sample for sample, so a
     // caller who names a focus and no aperture gets the identical picture (Y5).
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare two pinholes on");
         return;
     };
@@ -2091,6 +2634,7 @@ fn dot_at(x: f64, y: f64, z: f64, side: f64) -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
     // The clause about the lens, measured on a picture: a board a metre in front of a camera focused at
     // two metres, seen through a lens of a hundred millimetres, has an edge that ramps over exactly the
@@ -2100,7 +2644,7 @@ fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
     // diameter (`C(s) = 0.5 - (s sqrt(r^2-s^2) + r^2 asin(s/r)) / (pi r^2)`), which is one number and
     // a row of pixels — a statistic of a *plane*, not of a dot, so a hundred samples of a point that
     // is smaller than a pixel are not what this test is made of.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to blur an edge with");
         return;
     };
@@ -2162,13 +2706,14 @@ fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
     // The clause about noise: a lens spends the same samples the estimator always spent, so the count
     // a person waits for must still land inside the two percent the pinhole image does (Y2). A wide
     // aperture is the worst case — the picture mixes two strategies across a blur — so the count this
     // test measures is the count `plan/notes/Y5.md` records.
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a lens on");
         return;
     };
@@ -2199,9 +2744,10 @@ fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to render an emission with");
         return;
     };
@@ -2224,9 +2770,10 @@ fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
     assert!(centre[0] > centre[1] * 3.0, "and keeps its colour: {centre:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to shade a normal map on");
         return;
     };
@@ -2258,12 +2805,13 @@ fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
     assert!(b[0] > a[0] * 1.1, "the tilted normal faces the light: plain {a:?}, mapped {b:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_texture_direction_turns_a_decor_in_the_traced_picture() {
     // U183: along the length the two stripes stand left and right; along the width they cross the
     // board; at 45 degrees the boundary runs diagonally, so the top right is the blue half and
     // the top left is the red one.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a directed decor with");
         return;
     };
@@ -2362,13 +2910,14 @@ fn centre_of(
     linear.get(at * size as usize + at).copied().unwrap_or([0.0; 3])
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
     // The directionality narrows the emitted radiance about the face normal: on axis the lobe is
     // `(n+2)/2` times the diffuser's radiance and at 60 degrees `((n+2)/2) cos^n`, so the same
     // power is spread over a narrower beam. A camera on axis and at 60 degrees reads both halves of
     // that distribution (Y18, ADR 0319).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a directional emitter on");
         return;
     };
@@ -2395,12 +2944,13 @@ fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_two_sided_light_emits_from_the_back_of_its_face() {
     // A single-sided emitter lights only the side its winding faces; the two-sided switch lights
     // both. A black frame has two diffuse receivers, one above the emitting sheet and one below it,
     // and each camera sees the receiver's own lit face.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a two-sided emitter on");
         return;
     };
@@ -2445,11 +2995,12 @@ fn a_two_sided_light_emits_from_the_back_of_its_face() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
     // The mask multiplies the emitted radiance: a white picture lets the whole strength through, a
     // black one hides it and a grey one scales it by its linear value (Y18, ADR 0319).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to mask an emitter on");
         return;
     };
@@ -2478,12 +3029,13 @@ fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
     // The near fade dims what an emitter casts very close to it: at or below the start the light
     // casts nothing, past the end it is untouched, so the inverse-square falloff far from the
     // emitter is the same with or without a fade (Y18).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a near fade on");
         return;
     };
@@ -2525,11 +3077,12 @@ fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
     // A closed body whose winding normals point out emits from its outside everywhere, with the
     // two-sided switch off: a camera on any axis sees the sphere's own radiance (Y18).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to view an emitting sphere from every side on");
         return;
     };
@@ -2550,12 +3103,13 @@ fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot() {
     // U202: a texture asset carries no colour space — the slot decides. The same eight-bit grey
     // (128) is an albedo's sRGB colour in a decor slot (decoded to linear 0.216, not 0.502), and a
     // normal map's linear component in a normal-map slot (0.502, a tilt of 0.004, not -0.568).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to read a texture by slot");
         return;
     };
@@ -2612,9 +3166,10 @@ fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_learned_pass_on_the_device_matches_the_host_forward() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare the learned pass on");
         return;
     };
@@ -2760,6 +3315,7 @@ fn board_edge_column(picture: &[[f32; 3]], width: u32, height: u32) -> Option<u3
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
     // Y20: the learned pass refines the plain filter without moving the join between the boards, two
     // runs are identical, and the option off is the plain path byte for byte. Since Y41 that plain
@@ -2767,7 +3323,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
     // residual weights were trained on, so this pins the measured class instead of a strict win:
     // linear PSNR within 1.5 dB and SSIM within 0.01 of the split picture at 32 and 64 samples.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the learned denoiser on");
         return;
     };
@@ -2800,6 +3356,9 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
+                        batch_target: crate::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: crate::DEFAULT_PHOTON_COUNT,
                         photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -2811,6 +3370,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         denoise_levels: crate::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &crate::LightIds::default(),
+                        volume: crate::Volume::default(),
                     },
                 )
                 .expect("the frame renders")
@@ -2882,11 +3442,12 @@ fn four_stripes() -> (SceneFrame, Camera) {
     (frame, camera)
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter_leaves_it() {
     // Y20: the pass leaves the edge columns where the wavelet filter drew them on every join, not
     // just the centre one of the board fixture.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the learned pass's edge columns on");
         return;
     };
@@ -2915,6 +3476,9 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -2926,6 +3490,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the stripes render")
@@ -2965,9 +3530,10 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
-    let Some((device, _queue)) = gpu_device() else {
+    let Some((device, _queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to refuse a learned-denoise tile on");
         return;
     };
@@ -2980,11 +3546,12 @@ fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
     assert!(matches!(zero, FinalError::NeuralTile { .. }), "{zero}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     // Y21: a budget run ends cleanly after a whole sample, reports how many it took, and still draws
     // a picture; a budget of zero seconds still takes one sample rather than producing nothing.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to spend a time budget on");
         return;
     };
@@ -3011,6 +3578,9 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3022,6 +3592,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the budget run finishes");
@@ -3041,7 +3612,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 12, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(12), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &snapshots,
@@ -3052,6 +3623,236 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     let last = snapshots.take().expect("the run published its finished picture");
     assert_eq!(last.samples(), taken, "the published picture names the samples it took");
     assert!(pictures.finished(&settings).is_ok(), "the picture is complete enough to tone");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
+    // Y64: a lower legacy load value is accepted and recorded for workspace/metadata
+    // compatibility, but the tracer runs every sample continuously at full speed with no sleep or
+    // artificial delay; the picture stays byte-identical to the 100% run and cancel stays prompt.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the legacy load value on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(96, 72, 32).expect("a render long enough to cancel at a sample boundary");
+    let full = Settings::default_for(request).expect("a setting").with_gpu_load_limit(100).expect("100%");
+    let low = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    // Warm the lazy pipeline/frame cache once, then time both values on the same tracer.
+    let _warm = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the warm-up render finishes");
+    let started = std::time::Instant::now();
+    let pictures_full = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
+        &full,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the 100% render finishes");
+    let full_elapsed = started.elapsed();
+    let started = std::time::Instant::now();
+    let pictures_low = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the legacy 10% render finishes");
+    let low_elapsed = started.elapsed();
+    assert_eq!(pictures_low.raw(), pictures_full.raw(), "the legacy value's raw picture matches 100%");
+    assert_eq!(
+        pictures_low.finished(&low).expect("blend"),
+        pictures_full.finished(&full).expect("blend"),
+        "and the finished picture is identical too"
+    );
+    assert!(
+        low_elapsed <= full_elapsed.saturating_mul(2) + std::time::Duration::from_millis(100),
+        "a legacy 10% value must not add a duty pause: 100% {full_elapsed:?}, 10% {low_elapsed:?}"
+    );
+    println!("legacy GPU load 10% vs 100%: {low_elapsed:?} vs {full_elapsed:?} on 96 x 72 x 32");
+
+    // A cancel still returns the refusal at a sample boundary and reports the samples it took.
+    let progress = Arc::new(Progress::new(request.samples()));
+    let snapshots = Arc::new(Snapshots::new());
+    let (device_worker, queue_worker) = (device.clone(), queue.clone());
+    let frame_worker = frame.clone();
+    let progress_worker = Arc::clone(&progress);
+    let snapshots_worker = Arc::clone(&snapshots);
+    let low_worker = low.clone();
+    let worker = std::thread::spawn(move || {
+        let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
+        run(
+            &mut tracer,
+            &device_worker,
+            &queue_worker,
+            Input {
+                frame: &frame_worker,
+                camera,
+                revisions: crate::Revisions::at(632),
+                light_ids: &crate::LightIds::default(),
+            },
+            &low_worker,
+            &progress_worker,
+            &snapshots_worker,
+        )
+    });
+    let waited = std::time::Instant::now();
+    while progress.done() < 1 && !worker.is_finished() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the render started a sample");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(progress.done() >= 1, "progress advances as samples finish");
+    let cancel_at = std::time::Instant::now();
+    progress.cancel();
+    let outcome = worker.join().expect("the worker thread ends");
+    let error = outcome.expect_err("a cancelled run does not finish every sample");
+    assert!(error.is_cancelled(), "{error}");
+    assert!(
+        cancel_at.elapsed() < std::time::Duration::from_millis(250),
+        "a cancel is honoured promptly: {:?}",
+        cancel_at.elapsed()
+    );
+    let done = progress.done();
+    assert!(done >= 1 && done < request.samples(), "the cancelled run stops on a whole sample: {done}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_tiled_sample_matches_a_single_tile_without_seams_or_drift() {
+    // Y65: splitting a sample into 32 x 32 tiles (and adapting their size as the row strips go)
+    // must trace the same pixels with the same seeds and accumulate into the same band buffers as
+    // one tile per band. The odd 131 x 97 frame puts tile edges through the middle of the picture.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare tiled and single-tile samples on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(131, 97, 8).expect("an odd-sized short render");
+    let render = |target: std::time::Duration, tile: Option<u32>| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 651).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.batch_target = target;
+        watch.batch_tile = tile;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the tiled fixture renders");
+        let report = tracer.last_batch_report();
+        (accumulation, report)
+    };
+    let (tiled, tiled_report) = render(std::time::Duration::from_millis(4), Some(32));
+    let (whole, whole_report) = render(std::time::Duration::from_millis(32), Some(1024));
+    assert_eq!(whole_report.batches(), u64::from(request.samples()), "the reference is one tile per sample");
+    assert!(
+        tiled_report.batches() > whole_report.batches(),
+        "the tiled run submitted {} batches vs {}",
+        tiled_report.batches(),
+        whole_report.batches()
+    );
+    assert_eq!(tiled.samples_taken(), whole.samples_taken(), "sample counts agree");
+    assert_eq!(
+        tiled.raw_image().expect("raw sums").linear(),
+        whole.raw_image().expect("raw reference sums").linear(),
+        "the raw accumulation is identical: no seam and no seed drift"
+    );
+    assert_eq!(tiled.denoised(), whole.denoised(), "the filtered picture is identical too");
+    for (x, y) in [(0, 0), (31, 0), (32, 0), (63, 63), (130, 96)] {
+        assert_eq!(tiled.sample_count(x, y), whole.sample_count(x, y), "sample count at {x},{y}");
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample() {
+    // Y65: cancellation is checked after every bounded batch, not at a sample boundary. The run
+    // reports the refusal with the whole samples it finished, and a snapshot always names a whole
+    // completed sample — a partially traced sample is never published as complete.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to cancel a tiled render on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(192, 144, 64).expect("a long tiled render");
+    let settings = Settings::default_for(request).expect("a render setting");
+    let progress = Arc::new(Progress::new(request.samples()));
+    let snapshots = Arc::new(Snapshots::new());
+    let (device_worker, queue_worker) = (device.clone(), queue.clone());
+    let frame_worker = frame.clone();
+    let progress_worker = Arc::clone(&progress);
+    let snapshots_worker = Arc::clone(&snapshots);
+    let worker = std::thread::spawn(move || {
+        let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
+        run(
+            &mut tracer,
+            &device_worker,
+            &queue_worker,
+            Input {
+                frame: &frame_worker,
+                camera,
+                revisions: crate::Revisions::at(652),
+                light_ids: &crate::LightIds::default(),
+            },
+            &settings,
+            &progress_worker,
+            &snapshots_worker,
+        )
+    });
+    let waited = std::time::Instant::now();
+    while progress.done() < 1 && !worker.is_finished() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(20), "the tiled render started a sample");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(progress.done() >= 1, "progress advances as whole samples finish");
+    assert!(!worker.is_finished(), "the long render is still running when it is cancelled");
+    let cancel_at = std::time::Instant::now();
+    progress.cancel();
+    let outcome = worker.join().expect("the worker thread ends");
+    let latency = cancel_at.elapsed();
+    println!("cancel latency between tiles: {:.2} ms", latency.as_secs_f64() * 1000.0);
+    let error = outcome.expect_err("a cancelled run does not finish every sample");
+    assert!(error.is_cancelled(), "{error}");
+    assert!(
+        latency <= std::time::Duration::from_millis(50),
+        "a cancel is honoured within 50 ms between batches: {latency:?}"
+    );
+    let done = progress.done();
+    assert!(done >= 1 && done < request.samples(), "the cancelled run stops between samples: {done}");
+    let mut last = None;
+    while let Some(snapshot) = snapshots.take() {
+        assert!(
+            snapshot.samples() <= done,
+            "a published picture names at most the completed samples: {} vs {done}",
+            snapshot.samples()
+        );
+        last = Some(snapshot);
+    }
+    if let Some(snapshot) = last {
+        // Committing a whole sample advances the counter before the next checkpoint is due; a
+        // cancel that lands in that window stops before publishing another picture, so the last
+        // published checkpoint may legitimately trail the last completed sample but never passes it.
+        assert!(
+            snapshot.samples() >= 1 && snapshot.samples() <= done,
+            "the last checkpoint names a completed sample no later than the counter: {} vs {done}",
+            snapshot.samples()
+        );
+    }
 }
 
 /// A small helper so the budget test reads the cancel flag without naming its type.
@@ -3115,10 +3916,11 @@ fn display_psnr_ssim(picture: &[[f32; 3]], reference: &[[f32; 3]], width: u32, h
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fixture() {
     // Y21: one accumulation carries both pictures; the direct/indirect split with demodulated
     // indirect light beats the single-buffer wavelet filter on PSNR and SSIM at 16 and 32 samples.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare the split filter on");
         return;
     };
@@ -3176,6 +3978,9 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3187,6 +3992,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the frame renders");
@@ -3332,6 +4138,9 @@ fn render_with_photons_map(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: photons.photon_map,
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
@@ -3343,17 +4152,19 @@ fn render_with_photons_map(
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the frame renders")
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
     // Y26's done clause: at 32 samples the switch on is measurably closer to the converged fixture
     // than the switch off, the picture at one seed is deterministic, and the fixture really has a
     // glass ball, a metal ball and a caustic (its mean carries the caustic's energy).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to carry a photon map");
         return;
     };
@@ -3394,11 +4205,12 @@ fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
     // The switch off is the tracer of before: the two photon numbers never reach the shader's path,
     // the same seed gives the same PNG bytes, and a dark frame with no emitter keeps the map off
     // even with the switch on.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold the photon switch");
         return;
     };
@@ -3477,11 +4289,12 @@ fn two_plate_fixture() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
     // Y33's done clause on the two-plate fixture: the normal bin and its cosine weight keep the
     // floor (+Z) and the wall (-Y) from sharing each other's flux at the corner, so the 32-sample
     // photon-map picture is closer to the converged path-traced reference than the switch-off path.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the photon kernel's normals on");
         return;
     };
@@ -3511,11 +4324,12 @@ fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_emits_from_emitting_faces_and_an_hdr_environment() {
     // Y33's other two source classes: a scene lit only by an emitting face and a scene lit only by
     // an HDR environment map both drive the photon pass, stay deterministic, and the environment
     // picture agrees with the path-traced environment instead of swallowing or doubling its flux.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to emit photons from an emitter and an environment");
         return;
     };
@@ -3687,9 +4501,10 @@ fn environment_reference(map: &scene::EnvironmentMap, albedo: f64) -> [f64; 3] {
     [sum[0] * scale, sum[1] * scale, sum[2] * scale]
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_variance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a plate with an HDRI map");
         return;
     };
@@ -3749,9 +4564,10 @@ fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_v
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a plate with the sky");
         return;
     };
@@ -3811,9 +4627,10 @@ fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
     assert!((luminance_of(mean) - luminance_of(uniform_mean)).abs() > 0.01, "the physical sky is its own light");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_bare_lamp() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to read a photometric profile");
         return;
     };
@@ -3865,9 +4682,10 @@ fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_
     assert!((same[0] - bare[0]).abs() / bare[0] < 1.0e-3, "a uniform profile is the bare lamp: {same:?} vs {bare:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the absent-field picture");
         return;
     };
@@ -3880,10 +4698,10 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         assert!((mean[channel] - 0.8 * 0.3).abs() < 1.0e-4, "the uniform picture changed: {mean:?}");
     }
 
-    // The shared data buffer is untouched when no map and no photometry are present.
-    let base = vec![11u32, 22, 33];
-    let (data, fields) = crate::gpu::layout::scene_tables(&base, &frame.lighting, None).expect("plain tables");
-    assert_eq!(data, base, "an absent map appends nothing");
+    // The light tables buffer holds only the reserved zero sentinel when no map and no photometry
+    // are present (Y67), so no table starts at offset zero.
+    let (data, fields) = crate::gpu::layout::scene_tables(&frame.lighting, None).expect("plain tables");
+    assert_eq!(data, vec![0], "an absent map appends nothing beyond the zero sentinel");
     assert_eq!(fields, crate::gpu::layout::TableFields::default(), "and names no table");
 
     // Two full renders through the entry point, one naming no map explicitly, write the same bytes.
@@ -3901,7 +4719,12 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 77, light_ids: &crate::LightIds::default() },
+            Input {
+                frame: &frame,
+                camera,
+                revisions: crate::Revisions::at(77),
+                light_ids: &crate::LightIds::default(),
+            },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -3929,7 +4752,7 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         candela: vec![10.0],
     })];
     broken.lighting.point_ies_frames = vec![Some(DQuat::IDENTITY)];
-    let error = crate::gpu::layout::scene_tables(&base, &broken.lighting, None).expect_err("a broken table is refused");
+    let error = crate::gpu::layout::scene_tables(&broken.lighting, None).expect_err("a broken table is refused");
     assert!(error.to_string().contains("IES"), "{error}");
 }
 
@@ -4013,13 +4836,22 @@ fn kitchen_pictures(
     let mut tracer = Tracer::new(device).expect("the integrator compiles");
     let progress = Progress::new(request.samples());
     let snapshots = Snapshots::new();
-    run(&mut tracer, device, queue, Input { frame, camera, revision: 201, light_ids }, settings, &progress, &snapshots)
-        .expect("the kitchen renders")
+    run(
+        &mut tracer,
+        device,
+        queue,
+        Input { frame, camera, revisions: crate::Revisions::at(201), light_ids },
+        settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the kitchen renders")
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_picture() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to recombine a light mix on");
         return;
     };
@@ -4104,6 +4936,7 @@ fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
     // Caps are computed before any device allocation: more named lights than the channel cap, and a
@@ -4139,7 +4972,7 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
         (base.clone().with_time_budget(5.0).expect("a budget"), "time budget"),
         (base.clone().with_neural_denoise(), "learned denoiser"),
     ] {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             return;
         };
         let mut tracer = Tracer::new(&device).expect("the tracer");
@@ -4148,7 +4981,7 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera: _camera, revision: 5, light_ids: &_ids },
+            Input { frame: &frame, camera: _camera, revisions: crate::Revisions::at(5), light_ids: &_ids },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -4205,6 +5038,9 @@ fn render_with_reservoir(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -4216,6 +5052,7 @@ fn render_with_reservoir(
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the frame renders")
@@ -4268,8 +5105,9 @@ fn reservoir_fixture() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to carry a reservoir");
         return;
     };
@@ -4301,8 +5139,9 @@ fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_sampl
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold the reservoir switch");
         return;
     };
@@ -4360,7 +5199,7 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(7), light_ids: &crate::LightIds::default() },
         &mixed,
         &progress,
         &Snapshots::new(),
@@ -4374,11 +5213,12 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
 // The finish channels of Y34: bounded-diffusion subsurface, anisotropic GGX and glass dispersion.
 // ---------------------------------------------------------------------------------------------------
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn subsurface_scattering_matches_the_bounded_diffusion_furnace() {
     // A white non-absorbing diffusion is a white furnace whatever its radius; a coloured or
     // absorbing one returns the same Kubelka–Munk reflectance the CPU model defines, per channel.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a subsurface sphere in a white room");
         return;
     };
@@ -4478,9 +5318,10 @@ fn highlight_moments(linear: &[[f32; 3]], width: u32, height: u32) -> (f64, f64)
     ((sxx / sum - (sx / sum).powi(2)).max(0.0), (syy / sum - (sy / sum).powi(2)).max(0.0))
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_anisotropic_metal_stretches_its_highlight_along_the_decor_direction() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to stretch a metal highlight on");
         return;
     };
@@ -4523,8 +5364,9 @@ fn channel_edge_column(linear: &[[f32; 3]], width: u32, height: u32, channel: us
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane with");
         return;
     };
@@ -4552,8 +5394,9 @@ fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare spectral and RGB transport on");
         return;
     };
@@ -4589,8 +5432,9 @@ fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() 
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_dispersion_produces_ordered_fringes_that_without_dispersion_or_in_rgb_do_not() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane spectrally");
         return;
     };
@@ -4718,13 +5562,14 @@ fn picture_range(linear: &[[f32; 3]]) -> (f64, f64, f64) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_bumped_panel_at_16_mm_shows_no_leak_or_dot_against_the_no_bump_render() {
     // Y38: a single 16 mm panel face with a steep checker bump, under a uniform room and two
     // bounces so the only light is the environment the BSDF ray escapes to. A flat diffuse face
     // returns its albedo; a bump that tilts the shading normal near the geometric plane must still
     // be clipped by the geometric face, never leaked through it (the defect let the below-plane
     // directions escape and read 0.50 instead of the clipped 0.31), and must have no dark dots.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a bumped 16 mm panel");
         return;
     };
@@ -4763,6 +5608,7 @@ fn bumped_uniform(bump: f32) -> SceneFrame {
     frame
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel() {
     // Y38's reproduced leak: the key light lies just below the face plane, within the tilted
@@ -4770,7 +5616,7 @@ fn a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel() {
     // the panel. The old offset along the shading normal was almost tangent and missed the face
     // (its perpendicular gap fell under `T_MIN`), letting the light below leak through; the offset
     // along the geometric normal hits the face and blocks it, so the picture is black.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a grazing bumped shadow ray");
         return;
     };
@@ -5082,8 +5928,9 @@ fn bench_limit(name: &str) -> f64 {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to run the reference bench on");
         return;
     };
@@ -5110,8 +5957,9 @@ fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure deliberate changes on");
         return;
     };
@@ -5171,7 +6019,7 @@ fn refresh_bench_reference_images() {
         println!("set Z3L_BENCH_REFRESH=1 to rewrite crates/final/assets/bench/*.f32");
         return;
     }
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to refresh the references on");
         return;
     };
@@ -5244,10 +6092,11 @@ fn metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_
 // Y40: the diagnostic AOVs and the filter depth.
 // ---------------------------------------------------------------------------------------------------
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the diagnostic AOVs on");
         return;
     };
@@ -5377,7 +6226,7 @@ fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 401, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(401), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -5399,4 +6248,259 @@ fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples
             );
         }
     }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`; prints the Y72 volume overhead"]
+#[test]
+fn volume_cost_probe_reports_overhead_against_volume_off() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the volume overhead on");
+        return;
+    };
+    let (name, mut frame, camera) = bench_fixtures().remove(0);
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.key_direction = DVec3::new(-0.4, -0.5, 0.75).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 200.0, 700.0),
+        color: [1.0, 1.0, 1.0],
+        power: 1800.0,
+        proxy: false,
+    });
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+    let off = crate::Volume::default();
+    let on = crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.0).expect("the default haze volume");
+    for (label, request, target) in [
+        ("preview", Request::new(320, 180, 4).expect("a preview"), crate::PROGRESSIVE_BATCH_TARGET),
+        ("final", Request::new(960, 540, 4).expect("a final"), crate::FINAL_BATCH_TARGET),
+    ] {
+        let run_once = |volume: crate::Volume, tracer: &mut Tracer| {
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let mut watch = Watch::new(&progress, &snapshots);
+            watch.volume = volume;
+            watch.batch_target = target;
+            let started = std::time::Instant::now();
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the probe renders");
+            started.elapsed()
+        };
+        for _ in 0..2 {
+            let _ = run_once(off, &mut tracer);
+            let _ = run_once(on, &mut tracer);
+        }
+        let (mut baseline, mut overlay) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..5 {
+            baseline = baseline.min(run_once(off, &mut tracer));
+            overlay = overlay.min(run_once(on, &mut tracer));
+        }
+        let overhead = (overlay.as_secs_f64() / baseline.as_secs_f64() - 1.0) * 100.0;
+        println!(
+            "volume cost probe ({name} + sun + point, {label} {}x{} {} spp): off {baseline:?}, on {overlay:?}, overhead {overhead:+.1}%",
+            request.width(),
+            request.height(),
+            request.samples()
+        );
+        let budget = if label == "final" { 25.0 } else { 20.0 };
+        assert!(overhead <= budget, "Y72 volume overhead {overhead:+.1}% exceeds the {budget}% {label} budget");
+    }
+}
+
+/// Traces `frame` with an explicit volume setting (Y72).
+fn trace_linear_volume(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    volume: crate::Volume,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 91).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.volume = volume;
+    tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders")
+}
+
+/// The camera of the volume fixtures: orthographic, looking along `+Y`, `Z` up.
+fn volume_camera() -> Camera {
+    let eye = DVec3::new(0.0, 0.0, 1000.0);
+    let right = DVec3::X;
+    let up = DVec3::Z;
+    let forward = DVec3::Y;
+    Camera::default()
+        .looked_from(eye, right, up, forward)
+        .with_projection(scene::Projection::Orthographic { height: 1000.0 })
+}
+
+/// A black opaque wall at `y`, perpendicular to the volume camera's axis.
+fn volume_wall(y: f32) -> Drawable {
+    let mesh = mesh(
+        vec![[-5000.0, y, -5000.0], [5000.0, y, -5000.0], [5000.0, y, 5000.0], [-5000.0, y, 5000.0]],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    Drawable::new(id(40), mesh, DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0])
+}
+
+/// A volume lit by a sun through an optional horizontal glass slab (Y72).
+fn volume_sun_scene(glass: Option<[f32; 3]>, blocked: bool) -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    frame.push(volume_wall(4000.0));
+    if let Some(absorption) = glass {
+        let surface =
+            scene::Surface { roughness: 0.0, ior: 1.5, transmission: 1.0, absorption, ..scene::Surface::MATTE };
+        for drawable in slab(4000.0, 400.0, surface) {
+            frame.push(drawable);
+        }
+    }
+    if blocked {
+        frame.push(Drawable::new(
+            id(41),
+            plate(-5000.0, -5000.0, 5000.0, 5000.0, 4000.0),
+            DMat4::IDENTITY,
+            [0.0, 0.0, 0.0, 1.0],
+        ));
+    }
+    frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.clear();
+    (frame, volume_camera())
+}
+
+fn channel_means(linear: &[[f32; 3]], channel: usize) -> f64 {
+    let sum: f64 = linear.iter().map(|pixel| f64::from(pixel[channel])).sum();
+    sum / linear.len().max(1) as f64
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_off_and_zero_density_leave_the_picture_byte_identical() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare a volume with");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(32, 24, 2).expect("a small render");
+    let baseline = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+    let switched_off = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(false, 1.5, [0.2, 0.3, 0.4], 3.0, 0.6).expect("a legal volume"),
+    ));
+    assert_eq!(baseline, switched_off, "volume off must be byte-identical to before");
+    let zero_density = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(true, 0.0, [1.0; 3], 1.0, 0.0).expect("zero density is legal"),
+    ));
+    assert_eq!(baseline, zero_density, "density zero has no volume effect");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_volume_lit_through_glass_is_attenuated_and_an_opaque_wall_blocks_the_shaft() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a volume through glass");
+        return;
+    };
+    let request = Request::new(24, 16, 4).expect("a small render");
+    let volume = crate::Volume::new(true, 0.2, [1.0; 3], 1.0, 0.0).expect("a haze volume");
+    let (open_frame, camera) = volume_sun_scene(None, false);
+    let open = linear_of(&trace_linear_volume(&device, &queue, &open_frame, camera, request, volume));
+    let open_mean = channel_means(&open, 0);
+    assert!(open_mean > 0.01, "the sun lights the haze in front of the wall: {open_mean}");
+    let (clear_frame, _) = volume_sun_scene(Some([0.0; 3]), false);
+    let clear = linear_of(&trace_linear_volume(&device, &queue, &clear_frame, camera, request, volume));
+    let clear_mean = channel_means(&clear, 0);
+    let tint = [0.001f32, 0.002, 0.004];
+    let (tinted_frame, _) = volume_sun_scene(Some(tint), false);
+    let tinted = linear_of(&trace_linear_volume(&device, &queue, &tinted_frame, camera, request, volume));
+    let red = channel_means(&tinted, 0);
+    let blue = channel_means(&tinted, 2);
+    assert!(clear_mean < open_mean, "clear glass Fresnel reduces the shaft: {clear_mean} vs {open_mean}");
+    assert!(red < clear_mean && blue < red, "tinted glass tints and darkens the shaft: red {red}, blue {blue}");
+    let (blocked_frame, _) = volume_sun_scene(None, true);
+    let blocked = linear_of(&trace_linear_volume(&device, &queue, &blocked_frame, camera, request, volume));
+    let blocked_mean = channel_means(&blocked, 0);
+    assert!(blocked_mean < 1.0e-5, "an opaque wall blocks the sun shaft: {blocked_mean}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_point_lamp_lights_a_localized_glow_in_the_volume() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a lamp in a volume");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    let lamp = DVec3::new(200.0, 1200.0, 1000.0);
+    frame.lighting.points.push(scene::PointLight {
+        position: lamp,
+        color: [1.0, 1.0, 1.0],
+        power: 4000.0,
+        proxy: false,
+    });
+    let camera = volume_camera();
+    let request = Request::new(24, 24, 8).expect("a small render");
+    let density = 0.1;
+    let volume = crate::Volume::new(true, density, [1.0; 3], 1.0, 0.0).expect("a haze volume");
+    let lit = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+    let at = |x: usize, y: usize| lit[y * 24 + x][0];
+    let centre = at(12, 12);
+    let corners = 0.25 * (at(0, 0) + at(23, 0) + at(0, 23) + at(23, 23));
+    assert!(centre > 0.0, "the lamp lights the haze: {centre}");
+    assert!(centre > corners * 1.5, "the glow is localized around the lamp: centre {centre}, corners {corners}");
+    let dark = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(true, density, [1.0; 3], 1.0, 0.0).expect("a haze volume"),
+    ));
+    assert_eq!(lit, dark, "the volume trace is deterministic at fixed seeds");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_anisotropy_prefers_forward_scatter() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to test phase anisotropy");
+        return;
+    };
+    let frame = SceneFrame {
+        lighting: scene::Lighting {
+            key_direction: DVec3::new(0.0, 1.0, 0.0),
+            key_color: [1.0, 1.0, 1.0],
+            environment: [0.0; 3],
+            points: Vec::new(),
+            ..scene::Lighting::default()
+        },
+        ..SceneFrame::default()
+    };
+    let camera = volume_camera();
+    let request = Request::new(16, 16, 2).expect("a small render");
+    let density = 1.0e-5;
+    let trace = |g: f32| {
+        let volume = crate::Volume::new(true, density, [1.0; 3], 1.0, g).expect("a legal anisotropy");
+        let linear = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+        channel_means(&linear, 0)
+    };
+    let forward = trace(0.7);
+    let isotropic = trace(0.0);
+    let backward = trace(-0.7);
+    assert!(
+        forward > isotropic * 1.5 && backward < isotropic,
+        "forward {forward}, isotropic {isotropic}, backward {backward}"
+    );
 }

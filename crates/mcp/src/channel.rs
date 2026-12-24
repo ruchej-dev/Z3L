@@ -47,11 +47,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::ServeError;
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest, RunRequest, TOOL_ACTION,
-    TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
-    TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest,
+    PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY,
+    TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY,
+    TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -115,8 +117,8 @@ pub enum Call {
     Findings,
     /// `render_preview`: the scene as one picture, drawn by the host that owns the device.
     Preview(PreviewRequest),
-    /// `ui_inspect`: the window's own state.
-    Inspect,
+    /// `ui_inspect`: the window's own state and a bounded target snapshot.
+    Inspect(InspectRequest),
     /// `materials`: one shared material-library operation or a material preview (J34).
     Materials(Box<MaterialRequest>),
     /// `ui_open`: open or focus one UI surface of the window as view state (J36).
@@ -124,6 +126,14 @@ pub enum Call {
     /// `ui_action`: one view-state operation on the window — tabs, panels, selection, fields and
     /// named controls (J37).
     Ui(UiRequest),
+    /// `assistant_sessions`: read-only list/search/show/export of local assistant chats (J47).
+    Sessions(SessionsRequest),
+    /// `calculate`: the shared expression calculator, read-only and document-free (J48).
+    Calculate(CalculateRequest),
+    /// `blueprint_check`: validate a Furniture Blueprint, read-only (J53).
+    BlueprintCheck(BlueprintCheckRequest),
+    /// `blueprint_verify`: compare a Furniture Blueprint with the scene, read-only (J53).
+    BlueprintVerify(BlueprintVerifyRequest),
 }
 
 impl Call {
@@ -136,10 +146,14 @@ impl Call {
             Self::Undo => "undo",
             Self::Findings => "inspection",
             Self::Preview(_) => "preview",
-            Self::Inspect => "window report",
+            Self::Inspect(_) => "window report",
             Self::Materials(_) => "material",
             Self::Open(_) => "open surface",
             Self::Ui(_) => "ui action",
+            Self::Sessions(_) => "assistant sessions",
+            Self::Calculate(_) => "calculation",
+            Self::BlueprintCheck(_) => "blueprint check",
+            Self::BlueprintVerify(_) => "blueprint verification",
         }
     }
 }
@@ -760,14 +774,31 @@ impl AttachedServer {
 /// The tool list of the attached channel: the headless tools and the window's own report.
 const INSTRUCTIONS: &str = "\
 These tools drive a running Z3L window: the document a person is looking at, not a file. Call \
-`ui_inspect` first to learn which scenes are open, which one is in front and what is selected; \
+`ui_inspect` first to learn which scenes are open, which one is in front, what is selected and \
+which UI targets are visible; \
+`calculate` evaluates arithmetic, percentages, functions and unit conversions with the same \
+bounded evaluator numeric fields use; \
 `command_list` names every command this build dispatches and answers the JSON Schema of the one \
 whose id you name; \
 `query` reads the scene and never writes; `render_preview` answers the picture the window draws; \
 `ui_open` opens the Materials window, the Render place, Settings or the assistant panel as view \
 state with no revision and no undo entry; `ui_action` switches tabs, shows or hides panels, \
-selects and reveals nodes, focuses or fills fields and presses named controls, all view state \
-allowed in plan mode and shown on screen with a brief highlight. A change lands at the next frame \
+selects and reveals nodes, focuses or fills fields and presses named controls, including \
+`show_material` with optional `id` or exact `name` and `materials_tab` \
+(`materials`/`textures`/`procedural`) to unfold, select and highlight a material row after \
+`materials` creates or edits it without asking the person to click, and acts on any stable \
+target id from `ui_inspect` (`open_target`, `press`, `focus_target`, `type_target`, \
+`select_target`, `reveal`, `highlight`); `ui_inspect` reports the window's `materials` state \
+(`open`, `tab`, `selected`, `visible_rows`) and the filterable/pageable target snapshot \
+(`filter`, `kind`, `include_hidden`, `cursor`, `limit` 1..200) with stable ids, labels, kinds, \
+values, `enabled`, `visible`, tooltip, rect and optional command-bound command id across the \
+editor, Materials window, Settings, Render place, camera card, assistant and dialogs. Call \
+`ui_inspect` first and act on those ids with `open_target`, `press`, `focus_target`, \
+`type_target`, `select_target`, `reveal` or `highlight` instead of asking the person to click, \
+open a window, switch tabs or fill a field; disabled, hidden or command-backed targets are \
+refused readably (naming the command id), so document edits stay on `command_run`/`command_batch`. \
+All view actions are allowed in plan mode and shown on screen with a brief highlight. A change lands \
+at the next frame \
 of the window, so it is one undo entry the person can take back.";
 
 impl ServerHandler for AttachedServer {
@@ -830,18 +861,27 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
             Call::Findings
         }
         TOOL_PREVIEW => Call::Preview(parse::<PreviewRequest>(TOOL_PREVIEW, arguments).map_err(tool_error)?),
-        TOOL_INSPECT => Call::Inspect,
+        TOOL_INSPECT => Call::Inspect(parse::<InspectRequest>(TOOL_INSPECT, arguments).map_err(tool_error)?),
         TOOL_MATERIALS => {
             Call::Materials(Box::new(parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?))
         }
         TOOL_OPEN => Call::Open(parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?),
         TOOL_ACTION => Call::Ui(parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?),
+        TOOL_SESSIONS => Call::Sessions(parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?),
+        TOOL_CALCULATE => Call::Calculate(parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?),
+        TOOL_BLUEPRINT_CHECK => {
+            Call::BlueprintCheck(parse::<BlueprintCheckRequest>(TOOL_BLUEPRINT_CHECK, arguments).map_err(tool_error)?)
+        }
+        TOOL_BLUEPRINT_VERIFY => Call::BlueprintVerify(
+            parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?,
+        ),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
                      {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
-                     {TOOL_OPEN}, {TOOL_ACTION}"
+                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
+                     {TOOL_BLUEPRINT_VERIFY}"
                 ),
                 None,
             ));
@@ -872,6 +912,16 @@ mod tests {
     }
 
     #[test]
+    fn the_calculate_tool_parses_into_the_document_free_call() {
+        let arguments =
+            serde_json::from_value(json!({ "expression": "1 m + 500 mm to cm" })).expect("an arguments object");
+        let call = intent(TOOL_CALCULATE, Some(arguments)).expect("calculate parses");
+        assert!(
+            matches!(call, Call::Calculate(request) if request.expression.as_deref() == Some("1 m + 500 mm to cm"))
+        );
+    }
+
+    #[test]
     fn the_action_tool_parses_into_the_view_call() {
         let arguments = serde_json::from_value(json!({ "action": "panel", "panel": "inspector", "state": "show" }))
             .expect("an arguments object");
@@ -886,6 +936,62 @@ mod tests {
             ),
             "the view operation reaches the host"
         );
+    }
+
+    #[test]
+    fn the_attached_channel_reads_show_material_and_publishes_the_materials_state() {
+        let show = json!({"action": "show_material", "name": "Oak", "materials_tab": "textures"});
+        let arguments = serde_json::from_value(show).expect("an arguments object");
+        let call = intent(TOOL_ACTION, Some(arguments)).expect("show_material parses");
+        assert!(
+            matches!(
+                call,
+                Call::Ui(UiRequest::ShowMaterial { id: None, ref name, materials_tab: Some(crate::tools::MaterialsTab::Textures) })
+                    if name.as_deref() == Some("Oak")
+            ),
+            "the selector and tab reach the host"
+        );
+        let old = json!({"action": "show_material"});
+        let arguments = serde_json::from_value(old).expect("an arguments object");
+        let call = intent(TOOL_ACTION, Some(arguments)).expect("a bare show_material parses");
+        assert!(
+            matches!(call, Call::Ui(UiRequest::ShowMaterial { id: None, name: None, materials_tab: None })),
+            "all selectors stay optional"
+        );
+        let mistyped = json!({"action": "show_material", "id": 17, "future": true});
+        let arguments = serde_json::from_value(mistyped).expect("an arguments object");
+        assert!(intent(TOOL_ACTION, Some(arguments)).is_err(), "an unknown key is refused on the channel too");
+
+        // The attached instructions teach the same action and inspect state to a foreign agent.
+        for phrase in [
+            "show_material",
+            "materials_tab",
+            "`materials`/`textures`/`procedural`",
+            "`ui_inspect`",
+            "`open`, `tab`, `selected`, `visible_rows`",
+            "without asking the person to click",
+            "`filter`",
+            "`kind`",
+            "`include_hidden`",
+            "`cursor`",
+            "`limit`",
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "`open_target`",
+            "`press`",
+            "`focus_target`",
+            "`type_target`",
+            "`select_target`",
+            "`reveal`",
+            "`highlight`",
+            "command id",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "the attached instructions name {phrase:?}: {INSTRUCTIONS}");
+        }
     }
 
     #[test]
@@ -955,7 +1061,7 @@ mod tests {
         mailbox.watch(counting(&rung));
         assert_eq!(rung.load(Ordering::SeqCst), 1, "the host is woken for the call it slept through");
 
-        let _answered = mailbox.post(Call::Inspect).expect("a second call queues");
+        let _answered = mailbox.post(Call::Inspect(InspectRequest::default())).expect("a second call queues");
         assert_eq!(rung.load(Ordering::SeqCst), 2, "and every call after that rings at once");
         channel.shutdown();
     }

@@ -12,6 +12,8 @@
 //! range. Angles in this module are radians (the scene crate's convention), and a length or size is
 //! a count of pixels.
 
+use std::sync::Arc;
+
 use thiserror::Error;
 
 /// The largest side of an environment picture, in pixels.
@@ -410,11 +412,22 @@ impl HdriImage {
 }
 
 /// An environment map ready for the tracer: a decoded picture, its rotation and its intensity.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The decoded picture is shared, so cloning a map for another render request copies a pointer and
+/// not a megabyte of texels (Y67); equality compares the shared picture by address first.
+#[derive(Clone, Debug)]
 pub struct EnvironmentMap {
-    image: HdriImage,
+    image: Arc<HdriImage>,
     rotation: f32,
     intensity: f32,
+}
+
+impl PartialEq for EnvironmentMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.rotation.to_bits() == other.rotation.to_bits()
+            && self.intensity.to_bits() == other.intensity.to_bits()
+            && (Arc::ptr_eq(&self.image, &other.image) || self.image == other.image)
+    }
 }
 
 impl EnvironmentMap {
@@ -426,12 +439,12 @@ impl EnvironmentMap {
         if !intensity.is_finite() || !(0.0..=1000.0).contains(&intensity) {
             return Err(HdriError::Intensity);
         }
-        Ok(Self { image, rotation, intensity })
+        Ok(Self { image: Arc::new(image), rotation, intensity })
     }
 
     /// The decoded picture.
     pub fn image(&self) -> &HdriImage {
-        &self.image
+        self.image.as_ref()
     }
 
     /// The rotation about world `+Z` in radians.

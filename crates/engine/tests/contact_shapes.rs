@@ -36,6 +36,10 @@ impl ShapeProvider for TestShapes {
         mesh::panel_shape(panel, &mut *self.0.lock().ok()?)
     }
 
+    fn panel_shape_with(&self, panel: &Panel, cutters: &dyn Fn(model::ItemId) -> Option<Length>) -> Option<Shape> {
+        mesh::panel_shape_with(panel, &mut *self.0.lock().ok()?, cutters)
+    }
+
     fn constructive_shape(&self, constructive: &Constructive) -> Option<Shape> {
         mesh::constructive_shape(constructive, &mut *self.0.lock().ok()?)
     }

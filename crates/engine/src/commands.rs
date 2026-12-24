@@ -3,7 +3,7 @@
 use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
 use materials::Catalog as RenderCatalog;
-use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError, Resting};
+use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 use text::Message;
@@ -29,38 +29,58 @@ use crate::session::Session;
 use crate::sweep_cmds;
 
 /// The result of a successful command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct CommandOutcome {
     created_id: Option<Id>,
     created_machining: Option<MachiningId>,
+    warnings: Vec<crate::inspect::Finding>,
 }
 
 impl CommandOutcome {
     /// A command that changed the document without creating a new entity.
     pub const fn changed() -> Self {
-        Self { created_id: None, created_machining: None }
+        Self { created_id: None, created_machining: None, warnings: Vec::new() }
     }
 
     /// A command that created a node.
     pub const fn created(id: Id) -> Self {
-        Self { created_id: Some(id), created_machining: None }
+        Self { created_id: Some(id), created_machining: None, warnings: Vec::new() }
     }
 
     /// A command that created a machining record.
     pub const fn created_machining(id: MachiningId) -> Self {
-        Self { created_id: None, created_machining: Some(id) }
+        Self { created_id: None, created_machining: Some(id), warnings: Vec::new() }
     }
 
     /// The created node id, if the command created one.
-    pub const fn created_id(self) -> Option<Id> {
+    pub const fn created_id(&self) -> Option<Id> {
         self.created_id
     }
 
     /// The created machining id, if the command created one.
-    pub const fn created_machining_id(self) -> Option<MachiningId> {
+    pub const fn created_machining_id(&self) -> Option<MachiningId> {
         self.created_machining
     }
+
+    /// The non-blocking warnings this command produced: the edit landed and the reader decides.
+    pub fn warnings(&self) -> &[crate::inspect::Finding] {
+        &self.warnings
+    }
+
+    /// Attaches the warnings the session derived after the command landed.
+    pub fn with_warnings(mut self, warnings: Vec<crate::inspect::Finding>) -> Self {
+        self.warnings = warnings;
+        self
+    }
 }
+
+impl PartialEq for CommandOutcome {
+    fn eq(&self, other: &Self) -> bool {
+        self.created_id == other.created_id && self.created_machining == other.created_machining
+    }
+}
+
+impl Eq for CommandOutcome {}
 
 /// What a creating command adds, as the word a discovery report prints.
 ///
@@ -447,6 +467,8 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
+    scene_cmds::CAMERA_LOOK_SET,
+    scene_cmds::CAMERA_LOOK_CLEAR,
     scene_cmds::CAMERA_SIZE_SET,
     scene_cmds::SCENE_ROOM_CREATE,
     scene_cmds::SCENE_ENVIRONMENT_SET,
@@ -737,20 +759,6 @@ impl CommandError {
     pub(crate) fn class(command: &'static str, refusal: ClassRefusal) -> Self {
         Self::ClassRefused { command, refusal }
     }
-
-    /// A placement that would land a part inside one that stays behind, naming both (ADR 0162).
-    pub(crate) fn resting(command: &'static str, project: &Project, resting: Resting) -> Self {
-        Self::RestingInTheWay {
-            command,
-            moved: part_name(project, resting.moved),
-            standing: part_name(project, resting.standing),
-        }
-    }
-}
-
-/// The name a refusal calls a part by: its own, or its id when the tree no longer holds it.
-fn part_name(project: &Project, id: Id) -> String {
-    project.node(id).map_or_else(|| id.to_string(), |node| node.name().to_owned())
 }
 
 #[cfg(test)]
@@ -1060,6 +1068,10 @@ mod tests {
         // (Y11, ADR 0249).
         let lens = registry.get("camera.lens.set").expect("camera.lens.set is registered");
         assert_eq!(lens.label().text(Lang::En), "Set camera lens");
+        let look = registry.get("camera.look.set").expect("camera.look.set is registered");
+        assert_eq!(look.label().text(Lang::En), "Set camera look");
+        let clear = registry.get("camera.look.clear").expect("camera.look.clear is registered");
+        assert_eq!(clear.label().text(Lang::En), "Clear camera look");
         // A camera's frame size is its own field and command too (U167).
         let frame = registry.get("camera.size.set").expect("camera.size.set is registered");
         assert_eq!(frame.label().text(Lang::En), "Set camera frame size");
@@ -1134,7 +1146,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 145);
+        assert_eq!(registry.specs().len(), 147);
     }
 
     #[test]

@@ -4,23 +4,20 @@ A photo-staged render is chosen by comparison, not by one attempt. Render severa
 that differ in one variable, tile them into a contact sheet, and pick with the eyes before
 spending samples on the final frame.
 
-## The loop until a batch/crop command exists
+## Native batch render (U192 is implemented)
 
-The render command takes one scene, one output and the flags in `references/exposure-studio.md`.
-The batch/crop render task (`U192`) is not built yet, so a short shell loop writes one small PNG
-per variant and the sheet is assembled offline with ImageMagick (`montage`) or a scratch script:
+Use a fresh output directory and keep the scene, camera, studio and size fixed while varying exposure.
 
 ```sh
-mkdir -p work/looks
-target/debug/z3l render work/kitchen-02.z3l --out work/looks/v1.png \
-  --size 480x360 --samples 8 --camera scene --studio 6 --exposure 0.85
-target/debug/z3l render work/kitchen-02.z3l --out work/looks/v2.png \
-  --size 480x360 --samples 8 --camera scene --studio 9 --exposure 0.94
-target/debug/z3l render work/kitchen-02.z3l --out work/looks/v3.png \
-  --size 480x360 --samples 8 --camera scene --studio 12 --exposure 1.05
-montage work/looks/v1.png work/looks/v2.png work/looks/v3.png \
-  -tile 3x1 -geometry +4+4 work/looks/sheet-exposure.png
+target/debug/z3l render-batch work/kitchen-02.z3l --out work/looks-exp \
+  --size 480x360 --samples 8 --camera scene --studio 9 --sweep exposure=0.85,0.94,1.05
 ```
+
+The CLI writes numbered variant images, contact-sheet.png and metadata.json. The supported sweep
+keys are size, samples, studio, exposure, camera; repeated sweeps form a Cartesian product (at most
+64 variants), so vary one key per comparison. Read the current `z3l --help` and `app/src/cli.rs` for
+`--manifest` shape and base flags. Scene-changing light or material experiments need separate scene
+copies/recipes, not invented sweep keys.
 
 Each variant's name should say what changed (`v1-studio6-exp085.png`), or keep a sibling text file
 with the exact command lines. A sheet of unlabelled tiles cannot be reproduced.
@@ -60,9 +57,8 @@ command.
   a 4–8 sample draft is for composition and balance, not for a grain verdict.
 - Tile crops at the same scale; comparing a 480 px tile against a 1600 px crop hides detail loss.
 
-## When the batch/crop command lands
+## Inspect one region
 
-U192 adds a crop/region render and a batch/sweep mode. Until it exists the shell loop above is the
-procedure; when it exists, replace the loop with the documented batch flags and keep the same
-discipline — one variable per variant, labelled outputs, stdout and stderr captured, whole-scene
-verification, exact final settings recorded.
+Use `--crop x,y,w,h` or `--region <node>` on a fixed camera/frame, never both. This is diagnostic
+only; retain an uncropped whole-scene render. Use separate render calls if the installed binary
+predates U192, and record exact flags and outputs.

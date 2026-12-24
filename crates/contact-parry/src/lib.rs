@@ -23,7 +23,7 @@
     clippy::unreachable
 )]
 
-use geom::{Contact, DQuat, DVec3, Impact, Penetration, Pose, Shape, Shared, Solid};
+use geom::{Contact, ContactDetail, DQuat, DVec3, Impact, MAX_CONTACT_POINTS, Penetration, Pose, Shape, Shared, Solid};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -167,6 +167,67 @@ impl Solid for Body {
         }
         let (depth_mm, normal) = sunk_depth(self.bounds(), body_b.bounds())?;
         Some(Penetration { depth_mm, normal })
+    }
+
+    fn contact_detail(&self, other: &dyn Solid) -> Option<ContactDetail> {
+        let body_b = as_body(other)?;
+        let (low_a, high_a) = self.bounds();
+        let (low_b, high_b) = body_b.bounds();
+        let bounds_min = low_a.max(low_b);
+        let bounds_max = high_a.min(high_b);
+        let valid_bounds = (0..3).all(|axis| {
+            bounds_min[axis].is_finite() && bounds_max[axis].is_finite() && bounds_max[axis] >= bounds_min[axis]
+        });
+        let centre_of = |min: DVec3, max: DVec3| (min + max) / 2.0;
+
+        let found = parry_contact(&self.pose, &*self.shape, &body_b.pose, &*body_b.shape, 0.0).ok().flatten();
+        if let Some(found) = found.filter(|found| found.dist < 0.0) {
+            let depth_mm = -found.dist;
+            if !depth_mm.is_finite() {
+                return None;
+            }
+            let normal = point(found.normal1);
+            if !normal.is_finite() || normal.length_squared() <= f64::EPSILON {
+                return None;
+            }
+            let mut points = Vec::new();
+            let a = point(found.point1);
+            let b = point(found.point2);
+            if a.is_finite() {
+                points.push(a);
+            }
+            if b.is_finite() && points.first().is_none_or(|first: &DVec3| (*first - b).length() > 1.0e-6) {
+                points.push(b);
+            }
+            if valid_bounds {
+                let center = centre_of(bounds_min, bounds_max);
+                if center.is_finite() && points.len() < MAX_CONTACT_POINTS {
+                    points.push(center);
+                }
+                points.truncate(MAX_CONTACT_POINTS);
+                return Some(ContactDetail { bounds_min, bounds_max, center, depth_mm, normal, points });
+            }
+            let point = a.is_finite().then_some(a).or_else(|| b.is_finite().then_some(b))?;
+            let bounds_min = point;
+            let bounds_max = point;
+            return Some(ContactDetail { bounds_min, bounds_max, center: point, depth_mm, normal, points });
+        }
+
+        let intersecting = intersection_test(&self.pose, &*self.shape, &body_b.pose, &*body_b.shape)
+            .map(|hit| hit.intersecting)
+            .unwrap_or(false);
+        if !intersecting {
+            return None;
+        }
+        let (depth_mm, normal) = sunk_depth((low_a, high_a), (low_b, high_b))?;
+        if !valid_bounds {
+            return None;
+        }
+        let center = centre_of(bounds_min, bounds_max);
+        if !center.is_finite() {
+            return None;
+        }
+        Some(ContactDetail { bounds_min, bounds_max, center, depth_mm, normal, points: vec![center] })
     }
 }
 
@@ -474,5 +535,16 @@ mod tests {
             );
         }
         Shape::mesh(vertices, triangles).expect("a plate is a triangle surface")
+    }
+    #[test]
+    fn a_pair_detail_names_the_shared_box_its_centre_and_a_contact_point() {
+        let a = prepared(&cube(100.0), at(0.0, 0.0, 0.0));
+        let b = prepared(&cube(100.0), at(50.0, 0.0, 0.0));
+        let detail = a.contact_detail(&*b).expect("the cubes overlap");
+        assert!((detail.depth_mm - 50.0).abs() < 1.0e-6, "was {detail:?}");
+        assert!(detail.bounds_min.x >= 0.0 && detail.bounds_max.x <= 50.0, "{detail:?}");
+        assert!((detail.center.x - 25.0).abs() < 1.0e-6, "the shared box is centred: {detail:?}");
+        assert!(!detail.points.is_empty() && detail.points.len() <= MAX_CONTACT_POINTS);
+        assert!(a.contact_detail(&*prepared(&cube(100.0), at(200.0, 0.0, 0.0))).is_none(), "apart is no detail");
     }
 }

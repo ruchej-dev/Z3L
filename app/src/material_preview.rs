@@ -319,7 +319,7 @@ pub(crate) fn render_with_spec(
         &mut tracer,
         device,
         queue,
-        Input { frame: &frame, camera, revision: 1, light_ids: &r#final::LightIds::default() },
+        Input { frame: &frame, camera, revisions: r#final::Revisions::at(1), light_ids: &r#final::LightIds::default() },
         &settings,
         &progress,
         &snapshots,
@@ -777,6 +777,7 @@ mod tests {
 
     use super::*;
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_preview_picture_has_the_preview_size_and_shows_more_than_one_colour() {
         let Ok(state) = crate::preview::render_state() else {
@@ -888,6 +889,7 @@ mod tests {
         assert_eq!(floor.surface.emission_strength, 0.0, "the studio floor is not painted with the Light");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn an_embossed_flat_board_changes_the_preview_visibly() {
         let Ok(state) = crate::preview::render_state() else {
@@ -955,6 +957,7 @@ mod tests {
         }
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn every_emboss_field_changes_the_traced_preview_picture() {
         // Y19: the preview reads the generated relief map the way the render does, so every field
@@ -1017,6 +1020,7 @@ mod tests {
         assert!(frame.drawables().iter().any(|drawable| drawable.surface.roughness == 1.0));
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn each_shape_and_environment_produces_a_visibly_different_preview() {
         // U203: the preview draws one selected shape at a time — flat board, cube, sphere or a model

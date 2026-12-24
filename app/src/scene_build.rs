@@ -502,7 +502,7 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
     let mut evaluation =
-        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials, None);
+        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None, None), materials, None);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -696,8 +696,18 @@ pub fn evaluate_with(
     materials: FrameMaterials<'_>,
     camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials, camera_size_mm)
+    let project = session.project();
+    let eye = active_camera_eye(project);
+    evaluate_eye(
+        cache,
+        kernel,
+        session,
+        flags,
+        open_product,
+        Cutaway::view(eye, project.active_camera()),
+        materials,
+        camera_size_mm,
+    )
 }
 
 /// Evaluates the first frame of a document before any view has chosen its camera (U212).
@@ -731,10 +741,20 @@ pub fn evaluate_view_with(
     flags: &ViewFlags,
     open_product: Option<Id>,
     eye: DVec3,
+    look_through: Option<Id>,
     materials: FrameMaterials<'_>,
     camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials, camera_size_mm)
+    evaluate_eye(
+        cache,
+        kernel,
+        session,
+        flags,
+        open_product,
+        Cutaway::view(Some(eye), look_through),
+        materials,
+        camera_size_mm,
+    )
 }
 
 /// Evaluates the frame the final render traces (U211).
@@ -1631,26 +1651,27 @@ enum CutawayRule {
 struct Cutaway {
     rule: CutawayRule,
     eye: Option<DVec3>,
-    /// Whether an authored camera standing exactly at `eye` is the view looking through it and is
-    /// omitted from the frame, so its figure never stands in front of its own lens (U212).
-    omit_eye_camera: bool,
+    /// The authored camera this view looks through, whose own figure is omitted because it would
+    /// stand in front of its lens; `None` when the view is free or fitted, so every authored camera
+    /// figure is drawn (U232).
+    omit_camera: Option<Id>,
 }
 
 impl Cutaway {
-    /// The viewport rule read at `eye`, or no cutaway while there is no camera.
-    const fn view(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::View, eye, omit_eye_camera: true }
+    /// The viewport rule read at `eye`, omitting only the camera the view really looks through.
+    const fn view(eye: Option<DVec3>, look_through: Option<Id>) -> Self {
+        Self { rule: CutawayRule::View, eye, omit_camera: look_through }
     }
 
     /// The first frame before any view has chosen its camera: the same viewport cutaway rule, with
     /// every authored camera figure drawn.
     const fn initial(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::View, eye, omit_eye_camera: false }
+        Self { rule: CutawayRule::View, eye, omit_camera: None }
     }
 
     /// The final render's mark rule read at the active camera `eye`.
     const fn render(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::Render, eye, omit_eye_camera: true }
+        Self { rule: CutawayRule::Render, eye, omit_camera: None }
     }
 
     /// Whether `id` is a saved cutaway node this eye stands outside of.
@@ -2174,11 +2195,10 @@ impl<'a> Evaluation<'a> {
             return Ok(Bounds::empty());
         }
         let world = Placement::compose(parent, camera.placement()).map_err(describe)?;
-        // A camera whose origin is the eye the frame looks through is omitted: its own figure would
-        // otherwise stand in front of its lens and fill the picture (U212).
-        if self.cutaway.omit_eye_camera
-            && self.cutaway.eye.is_some_and(|eye| (world.translation() - eye).length_squared() < 1.0e-6)
-        {
+        // The camera this view looks through is omitted: its own figure would otherwise stand in
+        // front of its lens and fill the picture (U212). It is compared by id, never by eye
+        // position, so a free view that happens to stand at the camera's eye still draws it (U232).
+        if self.cutaway.omit_camera == Some(camera.id()) {
             return Ok(Bounds::empty());
         }
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
@@ -2632,6 +2652,67 @@ pub fn scene_camera(project: &Project, view: Camera) -> Camera {
     authored_camera(project).unwrap_or(view)
 }
 
+/// The physical look profile of the active authored camera, when it carries one (U241).
+pub fn authored_camera_look(project: &Project) -> Option<&model::CameraLook> {
+    project.active_camera().and_then(|id| project.camera(id)).and_then(model::CameraNode::look)
+}
+
+/// The physical look profile of one authored camera node, when it carries one (U241).
+pub fn camera_look_by_id(project: &Project, id: Id) -> Option<&model::CameraLook> {
+    project.camera(id).and_then(model::CameraNode::look)
+}
+
+/// Applies a document camera look to a final-render grade (U241).
+///
+/// The model and the renderer are separate layers, so the shell converts the validated document
+/// values into the renderer's own look builders here. A missing or identity look returns `base`
+/// unchanged, keeping the render byte-identical to the picture before looks existed.
+pub fn apply_camera_look(base: r#final::Look, look: Option<&model::CameraLook>) -> r#final::Look {
+    let Some(look) = look else { return base };
+    let mut grade = base;
+    if let Ok(next) = grade.with_color_matrix(look.matrix()) {
+        grade = next;
+    }
+    if let Ok(next) = grade.with_tone_curve(look.tone()) {
+        grade = next;
+    }
+    let vignette = look.vignette();
+    if let Ok(next) = grade.with_profile_vignette(vignette.strength(), vignette.radius(), vignette.falloff()) {
+        grade = next;
+    }
+    if let Ok(next) = grade.with_transmission(look.transmission()) {
+        grade = next;
+    }
+    let grain = look.grain();
+    if let Ok(next) = grade.with_grain(grain.luminance(), grain.chroma(), grain.size()) {
+        grade = next;
+    }
+    grade
+}
+
+/// The localized display name of a camera look: its matched generic profile, `Custom`, or `None`
+/// when the camera carries no look (U241).
+pub fn camera_look_label(look: Option<&model::CameraLook>, lang: text::Lang) -> Option<String> {
+    let look = look?;
+    let matched = model::LOOK_PRESETS.iter().find(|preset| {
+        look.matrix() == preset.matrix
+            && look.tone() == preset.tone
+            && look.vignette() == preset.vignette
+            && look.transmission() == preset.transmission
+            && look.grain() == preset.grain
+    });
+    let name = match matched.map(|preset| preset.id) {
+        Some("natural") => text::Message::LookProfileNatural.text(lang),
+        Some("warm-print") => text::Message::LookProfileWarmPrint.text(lang),
+        Some("cool-clear") => text::Message::LookProfileCoolClear.text(lang),
+        Some("high-contrast") => text::Message::LookProfileHighContrast.text(lang),
+        Some("muted-matte") => text::Message::LookProfileMutedMatte.text(lang),
+        Some("monochrome") => text::Message::LookProfileMonochrome.text(lang),
+        _ => text::Message::PresetCustom.text(lang),
+    };
+    Some(name.to_owned())
+}
+
 fn id(value: u64) -> Result<Id, String> {
     Id::new(value).ok_or_else(|| "ids start at one".to_owned())
 }
@@ -2731,6 +2812,70 @@ fn rectangle(x: i64, y: i64, width: i64, height: i64) -> Result<PanelRect, Strin
 #[cfg(test)]
 fn cutout(x: i64, y: i64, width: i64, height: i64) -> Result<CutoutShape, String> {
     Ok(CutoutShape::Rectangle(rectangle(x, y, width, height)?))
+}
+
+/// Whether the final render's geometry changed between two frames (Y67).
+///
+/// Only the drawables the tracer traces as lit bodies take part: a source pane is skipped by the
+/// soup, and its light changes are the lighting comparison's own business. Geometry means the mesh
+/// allocation, the rigid transform, the shared-geometry source and the camera-ray visibility — the
+/// inputs the BVH and node buffer are built from. Material fields are excluded so recolouring a
+/// board does not rebuild the tree.
+pub(crate) fn geometry_changed(previous: &SceneFrame, next: &SceneFrame) -> bool {
+    let mut old = previous.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    let mut new = next.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    loop {
+        match (old.next(), new.next()) {
+            (None, None) => return false,
+            (Some(a), Some(b)) => {
+                if a.id != b.id
+                    || a.geometry_source != b.geometry_source
+                    || !Arc::ptr_eq(&a.mesh, &b.mesh)
+                    || a.world_transform.to_cols_array().map(f64::to_bits)
+                        != b.world_transform.to_cols_array().map(f64::to_bits)
+                    || a.hidden_from_camera != b.hidden_from_camera
+                {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+}
+
+/// Whether the final render's material inputs changed between two frames (Y67).
+///
+/// The colour, surface finish, decor mapping and pictures, normal map, emission mask and relief
+/// map are everything the face buffer's material channels carry. Changing one rebuilds the face
+/// and emitter buffers over the same BVH.
+pub(crate) fn material_changed(previous: &SceneFrame, next: &SceneFrame) -> bool {
+    let mut old = previous.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    let mut new = next.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    loop {
+        match (old.next(), new.next()) {
+            (None, None) => return false,
+            (Some(a), Some(b)) => {
+                let same_emboss = match (&a.emboss, &b.emboss) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x == y && x.length() == y.length() && x.width() == y.width(),
+                    _ => false,
+                };
+                let same_emission = a.faces == b.faces
+                    && a.color.map(f32::to_bits) == b.color.map(f32::to_bits)
+                    && a.surface == b.surface
+                    && a.decor == b.decor
+                    && a.normal_map == b.normal_map
+                    && a.emission_mask == b.emission_mask
+                    && same_emboss
+                    && a.decor_mapping == b.decor_mapping
+                    && a.decor_direction == b.decor_direction;
+                if !same_emission {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
 }
 
 fn describe(error: impl std::fmt::Display) -> String {
@@ -3370,6 +3515,44 @@ mod tests {
             initial.frame.polylines().iter().any(|line| line.id == camera),
             "the initial free viewport still draws the authored camera"
         );
+        // A free view standing exactly at the camera's eye still draws that camera: hiding it is
+        // decided by which camera the view looks through, never by a coincident eye (U232).
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let same_eye = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            DVec3::ZERO,
+            None,
+            materials,
+            Some(200.0),
+        )
+        .expect("the free view at the camera's origin");
+        assert!(
+            same_eye.frame.polylines().iter().any(|line| line.id == camera),
+            "a free view at the same eye position still draws the camera figure"
+        );
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let through = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            DVec3::ZERO,
+            Some(camera),
+            materials,
+            Some(200.0),
+        )
+        .expect("the view looking through the camera");
+        assert!(
+            through.frame.polylines().iter().all(|line| line.id != camera),
+            "only the camera the view looks through omits its own figure"
+        );
     }
 
     #[test]
@@ -3397,6 +3580,47 @@ mod tests {
         assert_eq!(lensed.eye(), plain.eye());
         assert_eq!(lensed.forward(), plain.forward());
         assert_eq!(lensed.projection(), plain.projection());
+    }
+
+    #[test]
+    fn a_camera_look_is_a_separate_finishing_layer_and_never_moves_the_optics() {
+        // U241: the look is inline on the camera, separate from lens/projection/frame; the bridge
+        // converts it into the final look and a missing look returns the base grade unchanged.
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Presentation", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        project.set_active_camera(Some(camera)).expect("active camera");
+        assert!(authored_camera_look(&project).is_none());
+        let base = r#final::Look::new();
+        assert_eq!(apply_camera_look(base, authored_camera_look(&project)), base);
+        assert_eq!(camera_look_label(None, text::Lang::En), None);
+
+        let before = authored_camera(&project).expect("the camera");
+        let look = model::look_preset("warm-print").expect("a generic profile").look().expect("a look");
+        project.set_camera_look(camera, Some(look.clone())).expect("the look");
+        let after = authored_camera(&project).expect("the camera");
+        assert_eq!(authored_camera_look(&project), Some(&look));
+        assert_eq!(after.eye(), before.eye(), "a look never moves the camera");
+        assert_eq!(after.forward(), before.forward());
+        assert_eq!(after.projection(), before.projection());
+        assert_eq!(after.aperture(), before.aperture());
+        assert_eq!(after.focus(), before.focus());
+        let graded = apply_camera_look(base, authored_camera_look(&project));
+        assert_ne!(graded, base);
+        assert_eq!(graded.color_matrix(), look.matrix());
+        assert_eq!(graded.tone_curve(), look.tone());
+        assert_eq!(graded.transmission(), look.transmission());
+        assert_eq!(camera_look_label(Some(&look), text::Lang::En).as_deref(), Some("Warm print"));
+        assert_eq!(camera_look_label(Some(&look), text::Lang::Ru).as_deref(), Some("Тёплая печать"));
+        let mut custom = look.clone();
+        let mut matrix = custom.matrix();
+        matrix[0] = 1.3;
+        custom =
+            model::CameraLook::new(matrix, custom.tone(), custom.vignette(), custom.transmission(), custom.grain())
+                .expect("a custom look");
+        assert_eq!(camera_look_label(Some(&custom), text::Lang::En).as_deref(), Some("Custom"));
     }
 
     #[test]
@@ -5582,6 +5806,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             outside_eye,
+            None,
             materials,
             Some(DEFAULT_CAMERA_SIZE_MM),
         )
@@ -5598,6 +5823,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             inside_eye,
+            None,
             materials,
             Some(DEFAULT_CAMERA_SIZE_MM),
         )
@@ -5830,7 +6056,89 @@ mod tests {
             "and the countertop owns the click"
         );
     }
-    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the
+    /// Measures the viewport depth-of-field preview's per-frame cost and interaction inFPS (U240).
+    ///
+    /// The reference is the demonstration scene at 1280 x 800, best of repeated completed frames;
+    /// the off view is the same frame with no request and runs zero DoF passes. Ignored: it needs a
+    /// real adapter and a wall clock. Run with `cargo test -p app --bin z3l -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a GPU adapter; measures viewport DoF frame cost and inFPS"]
+    fn the_viewport_dof_preview_costs_a_bounded_gather_per_frame() {
+        use std::time::{Duration, Instant};
+        let Ok(render_state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the DoF preview with");
+            return;
+        };
+        let session = demo_session().expect("the demonstration scene");
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut frame = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None)
+            .expect("the demonstration scene evaluates")
+            .frame;
+        let camera =
+            scene_camera(session.project(), scene::Camera::default()).with_lens(25.0, 500.0).expect("a preview lens");
+        frame.camera = camera;
+        let mut renderer = render::ViewportRenderer::new(&render_state.device, 1280, 800);
+        renderer.upload(&render_state.device, &render_state.queue, &frame).expect("the frame uploads");
+        let region = render::ViewRegion { x: 0, y: 0, width: 1280, height: 800 };
+        fn measure(
+            renderer: &mut render::ViewportRenderer,
+            render_state: &eframe::egui_wgpu::RenderState,
+            frame: &SceneFrame,
+            camera: scene::Camera,
+            region: render::ViewRegion,
+            dof: Option<render::DepthOfField>,
+            passes: u32,
+        ) -> Duration {
+            let view = |dof| render::ViewSpec {
+                camera,
+                region,
+                shading: scene::ShadingStyle::ShadedWithEdges,
+                shadows: frame.contact_shadows,
+                decor_grid: None,
+                dof,
+            };
+            let mut best = Duration::MAX;
+            for _ in 0..20 {
+                let started = Instant::now();
+                for _ in 0..passes {
+                    renderer.render_views(
+                        &render_state.device,
+                        &render_state.queue,
+                        frame,
+                        &frame.lighting,
+                        &[view(dof)],
+                    );
+                    let _ = render_state.device.poll(eframe::wgpu::PollType::wait_indefinitely());
+                }
+                best = best.min(started.elapsed() / passes);
+            }
+            best
+        }
+        // Warm the lazily built DoF pipeline and targets before timing either side.
+        let _ = measure(&mut renderer, &render_state, &frame, camera, region, Some(render::DepthOfField::new(12.0)), 2);
+        let off = measure(&mut renderer, &render_state, &frame, camera, region, None, 1);
+        let passes_off = renderer.dof_passes();
+        let on =
+            measure(&mut renderer, &render_state, &frame, camera, region, Some(render::DepthOfField::new(12.0)), 1);
+        let passes_on = renderer.dof_passes();
+        let added = on.saturating_sub(off);
+        let in_fps = |duration: Duration| 1.0 / duration.as_secs_f64();
+        println!(
+            "viewport DoF at 1280x800: off {off:?} ({:.1} inFPS), on {on:?} ({:.1} inFPS), added {added:?}",
+            in_fps(off),
+            in_fps(on)
+        );
+        println!(
+            "DoF passes: off run {passes_off} (expected unchanged from warm-up), on run {}",
+            passes_on - passes_off
+        );
+        assert_eq!(passes_off, 40, "the warm-up ran 2 passes x 20 frames and the off frames none");
+        assert_eq!(passes_on - passes_off, 20, "each on frame runs exactly one DoF pass");
+        assert!(added < Duration::from_millis(15), "the preview keeps the frame interactive: added {added:?}");
+    }
+
+    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the
     /// 927-drawable scene, and a group preview rebuilds only the transformed drawables (X158).
     #[test]
     #[ignore = "needs a GPU adapter and Z3L_SCENE; measures kitchen upload reuse"]
@@ -6325,6 +6633,7 @@ mod tests {
                 &ViewFlags::default(),
                 None,
                 eye,
+                None,
                 materials,
                 Some(DEFAULT_CAMERA_SIZE_MM),
             )
@@ -6393,5 +6702,29 @@ mod tests {
         assert_eq!(from_preview.eye(), moved.translation(), "the previewed camera eye is the previewed placement");
         assert_ne!(from_preview.eye(), from_document.eye(), "the previewed placement differs from the document's");
         assert_eq!(from_preview.projection(), from_document.projection(), "the projection is the camera's own");
+    }
+    #[test]
+    fn render_frame_comparisons_split_geometry_material_and_light() {
+        let mesh = Arc::new(box_mesh(DVec3::ZERO, DVec3::new(100.0, 100.0, 100.0)));
+        let frame = |colour: [f32; 4], transform: DMat4| {
+            let mut frame = SceneFrame::default();
+            frame.push(Drawable::new(id(1).expect("an id"), Arc::clone(&mesh), transform, colour));
+            frame
+        };
+        let base = frame([0.2, 0.4, 0.6, 1.0], DMat4::IDENTITY);
+        let recoloured = frame([0.8, 0.4, 0.1, 1.0], DMat4::IDENTITY);
+        let moved = frame([0.2, 0.4, 0.6, 1.0], DMat4::from_translation(DVec3::new(10.0, 0.0, 0.0)));
+        assert!(!geometry_changed(&base, &recoloured), "a colour edit keeps the geometry revision");
+        assert!(material_changed(&base, &recoloured), "a colour edit moves the material revision");
+        assert!(geometry_changed(&base, &moved), "a move moves the geometry revision");
+        assert!(
+            !material_changed(&base, &moved),
+            "a pure move leaves the material fields unchanged; the document bumps material with geometry"
+        );
+        assert!(!geometry_changed(&base, &base) && !material_changed(&base, &base));
+        let mut relit = base.clone();
+        relit.lighting.key_color = [0.1, 0.2, 0.3];
+        assert!(!geometry_changed(&base, &relit) && !material_changed(&base, &relit));
+        assert_ne!(base.lighting, relit.lighting, "a light edit is caught by the lighting comparison");
     }
 }

@@ -2,10 +2,11 @@
 //! what the page shows meanwhile.
 //!
 //! The page (`ui::render_page`) owns the numbers and the drawing; this module owns the run, the
-//! picture and the save. A final render takes minutes, so it runs on its own thread and never on the
-//! frame path: the page polls the run's own counter between frames, the Cancel button sets the run's
-//! own flag, and the finished value is taken at the frame boundary exactly like a directory or a
-//! file-manager answer (`docs/domain/nomenclature.md` §13, ADR 0182). Nothing here touches a
+//! picture and the save. A final render takes minutes, so one persistent worker thread per place
+//! serves every Interactive, Progressive and Final request (Y66) and never touches the frame path:
+//! the page polls the run's own counter between frames, the Cancel button sets the run's own flag,
+//! and the finished value is taken at the frame boundary like a directory or a file-manager answer
+//! (`docs/domain/nomenclature.md` §13, ADR 0182). Nothing here touches a
 //! document: the frame is a clone of the one the viewport draws, and the file the place writes is one
 //! PNG, written when the person asks for it and not when the run ends (Y12, ADR 0210).
 //!
@@ -32,7 +33,8 @@
 //! lands, changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -40,25 +42,99 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use r#final::{
-    Curve, Image, Input, Look as Grade, Progress, RenderMetadata, Settings as RenderSettings, Snapshot, Snapshots,
-    Tracer,
+    Curve, Freshness, Image, Input, Look as Grade, Progress, RenderMetadata, Settings as RenderSettings, Snapshot,
+    Snapshots, Tracer,
 };
 
 use ui::render_page::{
-    Bounds, CameraChoice, FrameRect, LookCurve, Picture, PictureFrame, PictureMode, PictureView, Run, Saved, Settings,
-    Stage,
+    Bounds, CameraChoice, FrameRect, FrameStamp, LookCurve, PerformanceMode, Picture, PictureFrame, PictureMode,
+    PictureView, RenderInputs, Run, Saved, SceneTrace, Settings, Stage,
 };
 
 /// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
 type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
 
-/// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
+/// What kind of work a persistent render worker is doing (Y66).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkKind {
+    /// The cheap 320–480 px / 1-sample picture that follows a moving camera (Y68).
+    Interactive,
+    /// The 480–960 px accumulating picture after 600–1000 ms of stillness (Y66, Y68).
+    Progressive,
+    /// The explicit full-quality Render action.
+    Final,
+}
+
+/// How the render place's live preview currently stands (Y66).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewMode {
+    /// The full Render place before its explicit first render.
+    Idle,
+    /// Opening or moving: saved preview or cheap Interactive Preview.
+    Interactive,
+    /// Stillness lasted past the progressive delay: Progressive Preview.
+    Progressive,
+    /// An explicit Final Render was asked for.
+    Final,
+}
+
+/// One job's completion slot, filled by the persistent worker or a test stand-in.
+#[derive(Debug, Default)]
+struct JobSlot {
+    outcome: Mutex<Option<RunOutcome>>,
+    ready: Condvar,
+    finished: AtomicBool,
+}
+
+impl JobSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn complete(&self, outcome: RunOutcome) {
+        let mut slot = lock_mutex(&self.outcome);
+        if slot.is_none() {
+            *slot = Some(outcome);
+        }
+        drop(slot);
+        self.finished.store(true, Ordering::SeqCst);
+        self.ready.notify_all();
+    }
+
+    fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::SeqCst)
+    }
+
+    fn join(&self) -> Result<RunOutcome, ()> {
+        let mut slot = lock_mutex(&self.outcome);
+        while slot.is_none() && !self.is_finished() {
+            slot = match self.ready.wait(slot) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        slot.take().ok_or(())
+    }
+}
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// One run's shell handle: the counter the page reads, the mailbox of pictures and the slot that
+/// receives its answer from the persistent worker (Y66).
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
     /// The mailbox this run publishes its checkpoints into, of one.
     snapshots: Arc<Snapshots>,
-    thread: JoinHandle<RunOutcome>,
+    /// The persistent worker's or test stand-in's answer slot.
+    thread: Arc<JobSlot>,
+    /// The work this job asked the worker for (Y66).
+    kind: WorkKind,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -73,21 +149,297 @@ struct Job {
     frame: PictureFrame,
     /// The record this run's saved picture carries; samples and size are filled when it finishes (Y47).
     metadata: RenderMetadata,
+    /// The pre-render inputs this run was started with, kept so a later change marks it stale (Y59).
+    inputs: RenderInputs,
 }
 
-/// One worker's setup, passed as one value so the spawn call stays readable.
-struct RunThread {
-    name: &'static str,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+/// One queued request before the worker starts it (Y66).
+struct Tagged<T> {
+    generation: u64,
+    revision: u64,
+    kind: WorkKind,
+    progress: Arc<Progress>,
+    payload: T,
+}
+
+/// What `LatestWins::enqueue` did with a request.
+enum Enqueued<T> {
+    Accepted { replaced: Option<Tagged<T>> },
+    Refused(Tagged<T>),
+}
+
+/// The latest-wins queue of one persistent worker: one pending request (the newest), one running
+/// request, and no accumulation of stale work (Y66).
+struct LatestWins<T> {
+    pending: Option<Tagged<T>>,
+    current: Option<(u64, WorkKind, Arc<Progress>)>,
+    stopped: bool,
+}
+
+impl<T> Default for LatestWins<T> {
+    fn default() -> Self {
+        Self { pending: None, current: None, stopped: false }
+    }
+}
+
+impl<T> LatestWins<T> {
+    /// Submits `new`: a newer generation replaces the pending request and cancels the running one;
+    /// an automatic progressive preview is refused while an explicit final render is current or
+    /// pending, so a steady camera never starves Final Render and Final Render never starves motion.
+    fn enqueue(&mut self, new: Tagged<T>) -> Enqueued<T> {
+        if self.stopped {
+            return Enqueued::Refused(new);
+        }
+        let final_busy = matches!(&self.current, Some((_, WorkKind::Final, _)))
+            || matches!(&self.pending, Some(pending) if pending.kind == WorkKind::Final);
+        if new.kind == WorkKind::Progressive && final_busy {
+            return Enqueued::Refused(new);
+        }
+        let mut replaced = None;
+        if let Some(pending) = self.pending.take() {
+            if pending.generation > new.generation {
+                self.pending = Some(pending);
+                return Enqueued::Refused(new);
+            }
+            pending.progress.cancel();
+            replaced = Some(pending);
+        }
+        if let Some((generation, _, progress)) = &self.current
+            && *generation < new.generation
+        {
+            progress.cancel();
+        }
+        self.pending = Some(new);
+        Enqueued::Accepted { replaced }
+    }
+
+    /// Takes the newest pending request when nothing is running, marking it current.
+    fn take_next(&mut self) -> Option<Tagged<T>> {
+        if self.current.is_some() {
+            return None;
+        }
+        let request = self.pending.take()?;
+        self.current = Some((request.generation, request.kind, Arc::clone(&request.progress)));
+        Some(request)
+    }
+
+    /// Marks the running generation finished, if it still is the running one.
+    fn finish(&mut self, generation: u64) {
+        if matches!(&self.current, Some((current, _, _)) if *current == generation) {
+            self.current = None;
+        }
+    }
+
+    /// Stops the worker, returning the pending request and cancelling the running one.
+    fn stop(&mut self) -> Option<Tagged<T>> {
+        self.stopped = true;
+        if let Some((_, _, progress)) = &self.current {
+            progress.cancel();
+        }
+        let pending = self.pending.take();
+        if let Some(pending) = &pending {
+            pending.progress.cancel();
+        }
+        pending
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+/// The worker thread's one request: the frozen scene, settings and worker-owned mailboxes (Y66).
+struct WorkRequest {
+    frame: Arc<scene::SceneFrame>,
+    camera: scene::Camera,
+    revisions: r#final::Revisions,
+    light_ids: r#final::LightIds,
+    settings: RenderSettings,
+    snapshots: Arc<Snapshots>,
+    slot: Arc<JobSlot>,
     ctx: egui::Context,
+}
+
+/// One preview request's inputs, grouped so the preview start stays one readable value (Y66).
+struct PreviewStart<'a> {
+    kind: WorkKind,
+    ctx: &'a egui::Context,
+    render_state: Option<&'a egui_wgpu::RenderState>,
     frame: Arc<scene::SceneFrame>,
     camera: scene::Camera,
     revision: u64,
-    light_ids: r#final::LightIds,
-    settings: RenderSettings,
-    progress: Arc<Progress>,
-    snapshots: Arc<Snapshots>,
+}
+
+/// State shared between the render place and its one persistent worker thread (Y66).
+struct WorkerShared {
+    queue: Mutex<LatestWins<WorkRequest>>,
+    wake: Condvar,
+    freshness: Freshness,
+    tracer_ready: AtomicBool,
+    tracer_builds: AtomicU64,
+}
+
+impl WorkerShared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(LatestWins::default()),
+            wake: Condvar::new(),
+            freshness: Freshness::new(),
+            tracer_ready: AtomicBool::new(false),
+            tracer_builds: AtomicU64::new(0),
+        })
+    }
+
+    fn begin(&self, kind: WorkKind, revision: u64) -> Option<(u64, Freshness)> {
+        let queue = lock_mutex(&self.queue);
+        let final_busy = matches!(&queue.current, Some((_, WorkKind::Final, _)))
+            || matches!(&queue.pending, Some(pending) if pending.kind == WorkKind::Final);
+        if kind == WorkKind::Progressive && final_busy {
+            return None;
+        }
+        let generation = self.freshness.advance(revision);
+        Some((generation, self.freshness.clone()))
+    }
+
+    fn final_busy(&self) -> bool {
+        let queue = lock_mutex(&self.queue);
+        matches!(&queue.current, Some((_, WorkKind::Final, _)))
+            || matches!(&queue.pending, Some(pending) if pending.kind == WorkKind::Final)
+    }
+
+    fn submit(&self, tagged: Tagged<WorkRequest>) {
+        let mut queue = lock_mutex(&self.queue);
+        match queue.enqueue(tagged) {
+            Enqueued::Accepted { replaced } => {
+                drop(queue);
+                if let Some(old) = replaced {
+                    old.payload.slot.complete((Err("superseded by a newer render".to_owned()), None));
+                }
+            }
+            Enqueued::Refused(refused) => {
+                drop(queue);
+                refused.progress.cancel();
+                refused.payload.slot.complete((Err("the request was superseded before it started".to_owned()), None));
+            }
+        }
+        self.wake.notify_all();
+    }
+
+    fn finish(&self, generation: u64) {
+        let mut queue = lock_mutex(&self.queue);
+        queue.finish(generation);
+    }
+}
+
+/// The one persistent render worker of a place: it owns the tracer and outlives every request
+/// (Y66), so movement and settles never recreate the thread.
+struct RenderWorker {
+    shared: Arc<WorkerShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RenderWorker {
+    fn stop(&mut self) {
+        let pending = {
+            let mut queue = lock_mutex(&self.shared.queue);
+            queue.stop()
+        };
+        if let Some(pending) = pending {
+            pending.progress.cancel();
+            pending.payload.slot.complete((Err("the render worker stopped".to_owned()), None));
+        }
+        self.shared.wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Spawns the one persistent worker thread that owns `warm` or builds one `Tracer` lazily (Y66).
+fn spawn_worker(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    shared: Arc<WorkerShared>,
+    warm: Option<Tracer>,
+    warming: Option<JoinHandle<Option<Tracer>>>,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name("z3l-final-worker".to_owned()).spawn(move || {
+        let mut tracer = warm;
+        let mut warming = warming;
+        loop {
+            let request = {
+                let mut inner = lock_mutex(&shared.queue);
+                loop {
+                    if let Some(request) = inner.take_next() {
+                        break Some(request);
+                    }
+                    if inner.stopped() {
+                        break None;
+                    }
+                    inner = match shared.wake.wait(inner) {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+            };
+            let Some(request) = request else { break };
+            if !shared.freshness.current(request.generation, request.revision) || request.progress.cancelled() {
+                request.progress.cancel();
+                shared.finish(request.generation);
+                request.payload.slot.complete((Err("superseded by a newer render".to_owned()), None));
+                request.payload.ctx.request_repaint();
+                continue;
+            }
+            if tracer.is_none()
+                && let Some(thread) = warming.take()
+                && let Ok(Some(warmed)) = thread.join()
+            {
+                tracer = Some(warmed);
+            }
+            if tracer.is_none() {
+                match Tracer::new(&device) {
+                    Ok(created) => tracer = Some(created),
+                    Err(error) => {
+                        shared.finish(request.generation);
+                        request.payload.slot.complete((Err(error.to_string()), None));
+                        request.payload.ctx.request_repaint();
+                        continue;
+                    }
+                }
+            }
+            if let Some(created) = &tracer {
+                shared.tracer_ready.store(true, Ordering::SeqCst);
+                shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+            }
+            let result = match tracer.as_mut() {
+                Some(created) => r#final::run(
+                    created,
+                    &device,
+                    &queue,
+                    Input {
+                        frame: request.payload.frame.as_ref(),
+                        camera: request.payload.camera,
+                        revisions: request.payload.revisions,
+                        light_ids: &request.payload.light_ids,
+                    },
+                    &request.payload.settings,
+                    &request.progress,
+                    &request.payload.snapshots,
+                )
+                .map_err(|error| error.to_string()),
+                None => Err("no tracer was created".to_owned()),
+            };
+            if let Some(created) = &tracer {
+                shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+            }
+            shared.finish(request.generation);
+            let current =
+                shared.freshness.current(request.generation, request.revision) && !request.progress.cancelled();
+            let outcome = if current { (result, None) } else { (Err("superseded by a newer render".to_owned()), None) };
+            request.payload.slot.complete(outcome);
+            request.payload.ctx.request_repaint();
+        }
+    })
 }
 
 /// The picture the place shows: the last snapshot's radiance and the texture it is toned into.
@@ -132,6 +484,9 @@ struct Kept {
     pictures: r#final::Pictures,
     display_raw: Image,
     display_filtered: Image,
+    /// Whether this run traced the filtered pair (Denoise was on); a raw render has no denoised
+    /// pixels to re-blend until Render runs again with Denoise on (Y60).
+    filtered_available: bool,
     /// Where the picture's pixels sit inside the render frame (Y44).
     frame: PictureFrame,
     /// The run's render record, updated with the saved exposure, look and denoise blend (Y47).
@@ -226,6 +581,77 @@ pub(crate) enum MixEdit {
     },
 }
 
+/// The adaptive long sides of the two preview kinds, in pixels (Y68).
+///
+/// Interactive stays inside 320–480 px and Progressive inside 480–960 px; Final never reads this
+/// state and keeps the page's full requested resolution and samples. Each completed preview
+/// adjusts its own kind against the mode's preview budget, so a slow scene settles smaller and a
+/// fast scene grows back without touching the final picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewScale {
+    /// The interactive preview's long side in pixels.
+    interactive: u32,
+    /// The progressive preview's long side in pixels.
+    progressive: u32,
+}
+
+impl PreviewScale {
+    /// The starting sides for a performance mode.
+    const fn for_mode(mode: PerformanceMode) -> Self {
+        match mode {
+            PerformanceMode::Interactive => {
+                Self { interactive: INTERACTIVE_MIN_LONG_SIDE, progressive: PROGRESSIVE_MIN_LONG_SIDE }
+            }
+            PerformanceMode::Balanced => Self { interactive: DRAFT_LONG_SIDE, progressive: PROGRESSIVE_LONG_SIDE },
+            PerformanceMode::Maximum => {
+                Self { interactive: INTERACTIVE_MAX_LONG_SIDE, progressive: PROGRESSIVE_MAX_LONG_SIDE }
+            }
+        }
+    }
+
+    /// The current long side for `kind`; Final keeps no preview side.
+    const fn long_side(self, kind: WorkKind) -> u32 {
+        match kind {
+            WorkKind::Interactive => self.interactive,
+            WorkKind::Progressive => self.progressive,
+            WorkKind::Final => DRAFT_LONG_SIDE,
+        }
+    }
+
+    /// Resets both sides to the mode's starting point when the workspace mode changes.
+    fn reset(&mut self, mode: PerformanceMode) {
+        *self = Self::for_mode(mode);
+    }
+
+    /// Adapts the completed preview's long side within its kind's bounds from measured elapsed time.
+    fn observe(&mut self, kind: WorkKind, elapsed: Duration, samples: u32, mode: PerformanceMode) {
+        let budget = preview_budget(mode);
+        match kind {
+            WorkKind::Interactive => {
+                self.interactive = adapt_preview_side(
+                    self.interactive,
+                    elapsed,
+                    samples,
+                    budget,
+                    INTERACTIVE_MIN_LONG_SIDE,
+                    INTERACTIVE_MAX_LONG_SIDE,
+                );
+            }
+            WorkKind::Progressive => {
+                self.progressive = adapt_preview_side(
+                    self.progressive,
+                    elapsed,
+                    samples,
+                    budget,
+                    PROGRESSIVE_MIN_LONG_SIDE,
+                    PROGRESSIVE_MAX_LONG_SIDE,
+                );
+            }
+            WorkKind::Final => {}
+        }
+    }
+}
+
 /// Which render place a shell action acts on: the full Render place, or one viewport leaf's live
 /// render pane (U219).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -234,6 +660,17 @@ pub(crate) enum RenderSlot {
     Place,
     /// One viewport leaf's live render pane.
     Pane(crate::view_layout::PaneKey),
+}
+
+/// The preview limits a fast camera-view overlay asks for (Y69).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayLimits {
+    /// The largest long side the overlay preview may take, in physical pixels of the frame.
+    pub long_side: u32,
+    /// The chosen sample count the progressive preview accumulates toward.
+    pub samples: u32,
+    /// The chosen time budget in seconds, when one is set; the preview still caps at Y68's own budget.
+    pub budget_seconds: Option<f32>,
 }
 
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
@@ -263,9 +700,17 @@ pub(crate) struct RenderPlace {
     /// It is view state of this place and never document data: the scene's camera stays what the
     /// document says, and a reset returns to it (U163).
     free_camera: Option<scene::Camera>,
+    /// The document projection the free camera last copied, so a later document projection change
+    /// reaches it without overwriting the wheel zoom the person added on top of it (Y58).
+    synced_projection: Option<scene::Projection>,
     /// The scene camera the render is from, when the person chose one in the place; `None` follows
     /// the document's active camera and falls back to the viewport's own view (U167).
     camera_choice: Option<CameraChoice>,
+    /// The chosen authored camera's film frame, when the render is from one: its aspect shapes the
+    /// render request so the picture covers the camera's passepartout instead of the window (Y61).
+    camera_frame: Option<model::CameraSize>,
+    /// The chosen authored camera's physical look profile, when it carries one (U241).
+    camera_look: Option<model::CameraLook>,
     /// Whether a picture gesture inspects the frozen image or moves the render's own camera (U167).
     mode: PictureMode,
     /// The picture viewer's zoom and pan, view state of this place (U167).
@@ -278,11 +723,13 @@ pub(crate) struct RenderPlace {
     draft_due: Option<Instant>,
     /// Whether the camera moved again while a draft was in flight.
     draft_pending: bool,
-    /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
-    /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
+    /// A warmed tracer waiting for the persistent worker's first run (Y43).
     tracer: Option<Tracer>,
     /// A tracer being compiled on a background thread for the first run (Y43).
     warming: Option<JoinHandle<Option<Tracer>>>,
+    /// The place's one persistent render worker, created on first use and reused across every
+    /// draft, progressive preview and final render (Y66).
+    worker: Option<RenderWorker>,
     /// The scene path and environment the loaded map was decoded from, so camera moves do not
     /// re-read an HDRI from disk every draft (Y43).
     environment_key: Option<(Option<PathBuf>, model::Environment)>,
@@ -294,17 +741,40 @@ pub(crate) struct RenderPlace {
     light_ids: r#final::LightIds,
     /// The traced-window plan the shell computed for the next run, or the reason it refused (Y28).
     pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
+    /// The camera and frame identity the shell computed for the next run (Y59).
+    pending_trace: Option<SceneTrace>,
+    /// The independent cache revisions the shell computed for the next ask (Y67).
+    pending_revisions: Option<r#final::Revisions>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
     /// Whether a full run has ever been started here, so a live pane starts its first picture once
     /// when the leaf becomes a render pane (U219).
     started: bool,
+    /// Whether this live pane's compact view switcher has its layout menu open (U233).
+    view_menu_open: bool,
+    /// Whether this place is a live render pane rather than the full Render place (Y64): a pane
+    /// previews with cheap drafts on camera moves and starts a full run only when asked, so moving
+    /// the camera never restarts a heavy full-render on every settle.
+    live_pane: bool,
+    /// The preview state machine: Interactive on movement, Progressive after stillness, Final for
+    /// the explicit full run (Y66).
+    preview_mode: PreviewMode,
+    /// The adaptive long side of each preview kind (Y68); Final never reads it.
+    preview_scale: PreviewScale,
+    /// When the camera last moved or settled, so 600–1000 ms of stillness can promote the preview
+    /// to Progressive Preview (Y66).
+    still_since: Option<Instant>,
+    /// The fast camera-view overlay's preview limits (Y69); `None` for the Render place and live panes.
+    overlay_limits: Option<OverlayLimits>,
 }
 
 impl Drop for RenderPlace {
     fn drop(&mut self) {
-        // A background warm-up still compiling owns the device: joining it before the tab and the
-        // window drop their GPU handles keeps a detached thread off process teardown (Y43).
+        // The persistent worker owns the tracer and the device handles: stop it first, then a
+        // background warm-up still compiling, so no detached thread outlives the window (Y43, Y66).
+        if let Some(mut worker) = self.worker.take() {
+            worker.stop();
+        }
         if let Some(thread) = self.warming.take() {
             let _ = thread.join();
         }
@@ -325,7 +795,10 @@ impl RenderPlace {
             kept: None,
             saved: None,
             free_camera: None,
+            synced_projection: None,
             camera_choice: None,
+            camera_frame: None,
+            camera_look: None,
             mode: PictureMode::View,
             view: PictureView::default(),
             pending: None,
@@ -333,14 +806,175 @@ impl RenderPlace {
             draft_pending: false,
             tracer: None,
             warming: None,
+            worker: None,
             environment_key: None,
             environment_map: None,
             mix: None,
             light_ids: r#final::LightIds::default(),
             pending_plan: None,
+            pending_trace: None,
+            pending_revisions: None,
             light_bases: Vec::new(),
             started: false,
+            view_menu_open: false,
+            live_pane: false,
+            preview_mode: PreviewMode::Idle,
+            preview_scale: PreviewScale::for_mode(PerformanceMode::Balanced),
+            still_since: None,
+            overlay_limits: None,
         }
+    }
+
+    /// A live render pane's place: Camera mode, cheap drafts on its own, full render only when the
+    /// person presses Render (Y64).
+    pub(crate) fn live_pane() -> Self {
+        let mut place = Self::new();
+        place.mode = PictureMode::Camera;
+        place.live_pane = true;
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
+        place
+    }
+
+    /// The fast camera-view overlay's own place (Y69): a live-pane preview worker with its own
+    /// pictures, never touching the Render place's kept picture, save or light mix.
+    pub(crate) fn overlay() -> Self {
+        let mut place = Self::live_pane();
+        place.started = false;
+        place.still_since = None;
+        place
+    }
+
+    /// The current Render settings, read-only, for the overlay to copy before its own run (Y69).
+    pub(crate) fn settings_snapshot(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    /// The current Render settings by reference, for the overlay's per-frame out-of-date check.
+    pub(crate) fn settings_ref(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Installs the copied Render settings and preview limits before an overlay run (Y69).
+    pub(crate) fn prepare_overlay(&mut self, settings: Settings, limits: OverlayLimits) {
+        self.mode = PictureMode::Camera;
+        self.live_pane = true;
+        self.overlay_limits = Some(limits);
+        self.settings = settings;
+        self.preview_scale.reset(self.settings.performance);
+        self.preview_mode = PreviewMode::Interactive;
+        self.still_since = Some(Instant::now());
+        self.pending = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.saved = None;
+        self.mix = None;
+        self.kept = None;
+        self.finished = Stage::Idle;
+    }
+
+    /// Starts the first interactive draft of an overlay run (Y69).
+    pub(crate) fn start_overlay_draft(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_draft(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Starts the progressive accumulation of an overlay run (Y69).
+    pub(crate) fn start_overlay_progressive(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_progressive(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Whether an overlay preview is currently tracing (Y69).
+    pub(crate) fn overlay_is_running(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// The overlay preview's current or last run, for its progress and status row (Y69).
+    pub(crate) fn overlay_run(&self) -> Option<Run> {
+        self.draft.as_ref().map(Self::run_of).or_else(|| self.finished.run().cloned())
+    }
+
+    /// Takes the due Progressive Preview of an overlay when it still has samples to accumulate
+    /// toward the chosen quality sample count (Y69).
+    pub(crate) fn take_due_overlay_progressive(&mut self, now: Instant) -> bool {
+        let target = self.overlay_limits.map_or(PROGRESSIVE_SAMPLES, |limits| limits.samples.max(1));
+        if target <= 1 || self.finished.run().is_some_and(|run| run.done >= target) {
+            self.still_since = None;
+            return false;
+        }
+        self.take_due_progressive(now)
+    }
+
+    /// Stops an overlay's still-preview timer when it became out of date or was superseded (Y69).
+    pub(crate) fn stop_overlay_waiting(&mut self) {
+        self.still_since = None;
+    }
+
+    /// Stops an overlay's in-flight run while keeping its last picture, for an out-of-date mark
+    /// (Y69).
+    pub(crate) fn cancel_overlay_run(&mut self) {
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        self.job = None;
+        self.draft = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.pending = None;
+        self.still_since = None;
+    }
+
+    /// Cancels and drops an overlay run and its pictures, keeping the persistent worker alive for
+    /// the next overlay (Y69). No document, settings or Render place state is touched.
+    pub(crate) fn clear_overlay(&mut self, state: Option<&egui_wgpu::RenderState>) {
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        self.job = None;
+        self.draft = None;
+        for slot in [&mut self.shown, &mut self.preview] {
+            if let Some(shown) = slot.take()
+                && let Some(state) = state
+            {
+                state.renderer.write().free_texture(&shown.id);
+            }
+        }
+        self.preview_active = false;
+        self.finished = Stage::Idle;
+        self.saved = None;
+        self.mix = None;
+        self.kept = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.pending = None;
+        self.still_since = None;
+        self.preview_mode = PreviewMode::Interactive;
+        self.started = false;
+        self.overlay_limits = None;
+    }
+
+    /// Whether this pane's compact view switcher has its layout menu open (U233).
+    pub(crate) fn view_menu_open(&mut self) -> &mut bool {
+        &mut self.view_menu_open
     }
 
     /// Stores the node ids aligned with the frame's lighting before a mixed run (Y27).
@@ -353,6 +987,47 @@ impl RenderPlace {
         self.light_bases = bases;
     }
 
+    /// Remembers the chosen authored camera's film frame, or clears it for the viewport's own view
+    /// (Y61). The shell sets this before planning and starting a run, so the request aspect matches
+    /// the camera's passepartout in the full place and a live pane alike.
+    pub(crate) fn set_camera_frame(&mut self, frame: Option<model::CameraSize>) {
+        self.camera_frame = frame;
+    }
+
+    /// Sets the chosen camera's physical look profile (U241); returns whether it changed.
+    pub(crate) fn set_camera_look(&mut self, look: Option<model::CameraLook>) -> bool {
+        let changed = self.camera_look != look;
+        self.camera_look = look;
+        changed
+    }
+
+    /// Sets the read-only display label of the chosen camera's look (U241).
+    pub(crate) fn set_camera_look_label(&mut self, label: Option<String>) {
+        self.settings.camera_look = label;
+    }
+
+    /// The settings a run actually uses: an authored camera's film aspect fits the requested size
+    /// (Y61), and the mode without a camera keeps the window's own shape.
+    fn framed_settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        settings.fit_to_camera(self.camera_frame);
+        settings
+    }
+
+    /// Brings the place's own numbers onto the chosen camera's film aspect before a run (Y61).
+    fn normalize_camera_frame(&mut self) {
+        if let Some(frame) = self.camera_frame {
+            let mut settings = self.settings.clone();
+            settings.fit_to_camera(Some(frame));
+            self.settings.width = settings.width;
+            self.settings.height = settings.height;
+            self.settings.crop_width = self.settings.crop_width.min(settings.width);
+            self.settings.crop_height = self.settings.crop_height.min(settings.height);
+            self.settings.crop_x = self.settings.crop_x.min(settings.width.saturating_sub(1));
+            self.settings.crop_y = self.settings.crop_y.min(settings.height.saturating_sub(1));
+        }
+    }
+
     /// The traced-window plan these settings, the chosen camera and the scene ask for (Y28).
     ///
     /// The shell resolves a region node against the document here; a rectangle out of the frame,
@@ -362,7 +1037,8 @@ impl RenderPlace {
         camera: scene::Camera,
         project: Option<&model::Project>,
     ) -> Result<crate::render_plan::WindowPlan, String> {
-        crate::render_plan::from_settings(&self.settings, camera, project)
+        let settings = self.framed_settings();
+        crate::render_plan::from_settings(&settings, camera, project)
     }
 
     /// The frame-pixel rectangle the chosen region node projects to, when Region is the area
@@ -373,20 +1049,24 @@ impl RenderPlace {
         }
         let id = self.settings.region?;
         let project = project?;
-        let rect = crate::render_plan::region_rect(
-            project,
-            id,
-            camera,
-            self.settings.width.max(1),
-            self.settings.height.max(1),
-        )
-        .ok()?;
+        let settings = self.framed_settings();
+        let rect =
+            crate::render_plan::region_rect(project, id, camera, settings.width.max(1), settings.height.max(1)).ok()?;
         Some(FrameRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
     }
 
     /// Hands the next start the plan the shell computed with the scene in hand (Y28).
     pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
         self.pending_plan = Some(plan);
+    }
+
+    /// Hands the next full run the camera and frame identity the shell computed now (Y59).
+    pub(crate) fn set_revisions(&mut self, revisions: r#final::Revisions) {
+        self.pending_revisions = Some(revisions);
+    }
+
+    pub(crate) fn set_trace(&mut self, trace: SceneTrace) {
+        self.pending_trace = Some(trace);
     }
 
     /// The kept-mix row of one scene light, when the place holds a mixed picture for it (Y27).
@@ -450,7 +1130,8 @@ impl RenderPlace {
         let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
         let frame = kept.frame;
         let metadata = kept.metadata.clone();
-        self.kept = Some(Kept { pictures, display_raw, display_filtered, frame, metadata });
+        let filtered_available = kept.filtered_available;
+        self.kept = Some(Kept { pictures, display_raw, display_filtered, filtered_available, frame, metadata });
         self.saved = None;
         if let Some(state) = render_state {
             self.show_finished(state);
@@ -486,7 +1167,7 @@ impl RenderPlace {
     /// Compiles the tracer on a background thread so the first render does not pay the driver's
     /// shader compilation when it starts (Y43).
     pub(crate) fn warm(&mut self, render_state: Option<&egui_wgpu::RenderState>) {
-        if self.tracer.is_some() || self.warming.is_some() {
+        if self.has_tracer() || self.warming.is_some() {
             return;
         }
         let Some(state) = render_state else {
@@ -511,7 +1192,12 @@ impl RenderPlace {
                     &mut tracer,
                     &device,
                     &queue,
-                    r#final::Input { frame: &frame, camera, revision: 0, light_ids: &light_ids },
+                    r#final::Input {
+                        frame: &frame,
+                        camera,
+                        revisions: r#final::Revisions::at(0),
+                        light_ids: &light_ids,
+                    },
                     &settings,
                     &progress,
                     &snapshots,
@@ -552,6 +1238,9 @@ impl RenderPlace {
         let changed = self.camera_choice != Some(choice);
         self.camera_choice = Some(choice);
         let was_free = self.free_camera.take().is_some();
+        if was_free {
+            self.synced_projection = None;
+        }
         if !changed && !was_free {
             return;
         }
@@ -566,7 +1255,12 @@ impl RenderPlace {
         if self.shown.is_some() {
             self.preview_active = false;
         }
-        self.schedule(Duration::ZERO);
+        if self.live_pane {
+            self.pending = None;
+            self.request_draft();
+        } else {
+            self.schedule(Duration::ZERO);
+        }
     }
 
     /// What a picture gesture does now: inspect the picture, or move the camera.
@@ -590,12 +1284,16 @@ impl RenderPlace {
         if mode != PictureMode::Camera {
             self.draft_due = None;
             self.draft_pending = false;
+            self.still_since = None;
             if let Some(draft) = &self.draft {
                 draft.progress.cancel();
             }
             if self.shown.is_some() {
                 self.preview_active = false;
             }
+        } else if self.live_pane {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
         }
     }
 
@@ -605,6 +1303,7 @@ impl RenderPlace {
         self.settings.width = size.width();
         self.settings.height = size.height();
         self.settings.auto_size = false;
+        self.camera_frame = Some(size);
         self.settings.clamp(Self::bounds());
     }
 
@@ -613,15 +1312,76 @@ impl RenderPlace {
         self.preview_active && self.preview.is_some()
     }
 
+    /// Whether a warmed tracer is held by the place or its persistent worker (Y43, Y66).
+    pub(crate) fn has_tracer(&self) -> bool {
+        self.tracer.is_some()
+            || self.worker.as_ref().is_some_and(|worker| worker.shared.tracer_ready.load(Ordering::SeqCst))
+    }
+
     /// Whether the background warm-up handed a tracer to the place, for a shot test (Y43).
     #[cfg(test)]
     pub(crate) fn is_tracer_ready(&self) -> bool {
-        self.tracer.is_some()
+        self.has_tracer()
+    }
+
+    /// How many times the persistent worker built its tracer cache, for a reuse test (Y43, Y66).
+    #[cfg(test)]
+    pub(crate) fn tracer_builds(&self) -> Option<u64> {
+        self.worker.as_ref().map(|worker| worker.shared.tracer_builds.load(Ordering::SeqCst))
+    }
+
+    /// The preview state machine's current state (Y66).
+    #[cfg(test)]
+    pub(crate) fn preview_mode(&self) -> PreviewMode {
+        self.preview_mode
+    }
+
+    /// Whether a still live pane is waiting out the progressive delay (Y66).
+    pub(crate) fn waiting_for_progressive(&self) -> bool {
+        self.live_pane
+            && self.mode == PictureMode::Camera
+            && self.preview_mode == PreviewMode::Interactive
+            && self.still_since.is_some()
+            && self.draft.is_none()
+            && self.job.is_none()
+            && !self.has_pending_draft()
+    }
+
+    /// The persistent worker's thread id, for a no-restart test (Y66).
+    #[cfg(test)]
+    pub(crate) fn worker_thread_id(&self) -> Option<std::thread::ThreadId> {
+        self.worker.as_ref().and_then(|worker| worker.thread.as_ref()).map(JoinHandle::thread).map(|thread| thread.id())
     }
 
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
+    ///
+    /// A free orbit keeps the turn, pan and zoom the person gave it, while its lens stays the
+    /// document camera's and a document projection change is carried onto it without discarding the
+    /// wheel zoom: lowering the focus distance, changing the f-stop or switching projection in the
+    /// camera card reaches the next render even after the picture was orbited or zoomed (U232, Y58).
     pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
-        self.free_camera.unwrap_or(document)
+        let Some(mut camera) = self.free_camera else {
+            return document;
+        };
+        let synced = self.synced_projection.unwrap_or_else(|| document.projection());
+        camera = camera.with_document_projection(document.projection(), synced);
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            camera = lensed;
+        }
+        camera
+    }
+
+    /// Brings the free camera up to the document's projection and lens before a gesture changes it,
+    /// preserving the wheel zoom relative to the projection it was synced from.
+    fn sync_free_camera(&mut self, document: scene::Camera) {
+        let Some(camera) = self.free_camera.as_mut() else {
+            return;
+        };
+        let synced = self.synced_projection.replace(document.projection()).unwrap_or(document.projection());
+        *camera = camera.with_document_projection(document.projection(), synced);
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            *camera = lensed;
+        }
     }
 
     /// Detaches the place's camera from the scene's, starting from the camera the scene shows.
@@ -648,11 +1408,13 @@ impl RenderPlace {
             camera = lensed;
         }
         self.free_camera = Some(camera);
+        self.synced_projection = Some(document.projection());
     }
 
     /// Turns the free camera: `dx` and `dy` are the drag in screen points.
     pub(crate) fn orbit(&mut self, document: scene::Camera, dx: f32, dy: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.orbit(-f64::from(dx) * ORBIT_RADIANS_PER_POINT, -f64::from(dy) * ORBIT_RADIANS_PER_POINT);
         }
@@ -662,6 +1424,7 @@ impl RenderPlace {
     /// Slides the free camera across the picture.
     pub(crate) fn pan(&mut self, document: scene::Camera, dx: f32, dy: f32, height: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.pan_pixels(f64::from(dx), f64::from(dy), f64::from(height));
         }
@@ -671,6 +1434,7 @@ impl RenderPlace {
     /// Scales the free camera by the wheel: positive points bring the scene closer.
     pub(crate) fn zoom(&mut self, document: scene::Camera, points: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.zoom_render((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
         }
@@ -680,6 +1444,7 @@ impl RenderPlace {
     /// Drops the free camera and returns to the scene's own, redrawing if a picture is held.
     pub(crate) fn reset_camera(&mut self) {
         if self.free_camera.take().is_some() {
+            self.synced_projection = None;
             self.draft_due = None;
             self.draft_pending = false;
             if let Some(draft) = &self.draft {
@@ -688,20 +1453,34 @@ impl RenderPlace {
             if self.shown.is_some() {
                 self.preview_active = false;
             }
-            self.schedule(Duration::ZERO);
+            if self.live_pane {
+                self.pending = None;
+                self.request_draft();
+            } else {
+                self.schedule(Duration::ZERO);
+            }
         }
     }
 
     /// A drag ended: redraw from the settled camera after the interactive debounce (Y43).
+    ///
+    /// A live pane never schedules the heavy settle on its own (Y64): its cheap draft already shows
+    /// the camera, and the full render waits for the person to press Render.
     pub(crate) fn settle_camera(&mut self) {
-        if self.free_camera.is_some() {
+        if self.live_pane {
+            self.still_since = Some(Instant::now());
+        } else if self.free_camera.is_some() {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
 
-    /// The wheel moved: redraw once the notches have paused for the same debounce (Y43).
+    /// The wheel moved: redraw once the notches have paused for the same debounce (Y43), except in
+    /// a live pane where the cheap draft stays the automatic preview (Y64) and stillness starts the
+    /// progressive preview timer (Y66).
     pub(crate) fn settle_zoom(&mut self) {
-        if self.free_camera.is_some() {
+        if self.live_pane {
+            self.still_since = Some(Instant::now());
+        } else if self.free_camera.is_some() {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
@@ -758,6 +1537,33 @@ impl RenderPlace {
         }
     }
 
+    /// Takes the due Progressive Preview after 600–1000 ms of stillness in a live pane (Y66).
+    ///
+    /// Movement resets `still_since` and returns the state to Interactive; a running or pending
+    /// explicit Final Render is never superseded by this automatic promotion.
+    pub(crate) fn take_due_progressive(&mut self, now: Instant) -> bool {
+        if !self.live_pane
+            || self.mode != PictureMode::Camera
+            || self.preview_mode != PreviewMode::Interactive
+            || self.draft.is_some()
+            || self.job.is_some()
+            || self.has_pending_draft()
+            || !self.started
+        {
+            return false;
+        }
+        let Some(since) = self.still_since else { return false };
+        if now.saturating_duration_since(since) < PROGRESSIVE_DELAY {
+            return false;
+        }
+        if self.worker.as_ref().is_some_and(|worker| worker.shared.final_busy()) {
+            return false;
+        }
+        self.still_since = None;
+        self.preview_mode = PreviewMode::Progressive;
+        true
+    }
+
     /// Asks for a draft preview after the camera moved, cancelling an old full run and any settled
     /// redraw still waiting; the shell starts the draft at the next frame boundary.
     fn request_draft(&mut self) {
@@ -765,10 +1571,22 @@ impl RenderPlace {
             return;
         }
         self.pending = None;
+        self.preview_mode = PreviewMode::Interactive;
+        self.still_since = Some(Instant::now());
         if let Some(job) = &self.job {
             job.progress.cancel();
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
+            if draft.kind == WorkKind::Progressive {
+                // A medium progressive preview must not delay the cheap interactive picture after
+                // new movement: cancel it at its batch boundary and queue the latest draft (Y66).
+                draft.progress.cancel();
+            }
+            // The camera moved again while a draft traced the old one: let it finish and publish
+            // its checkpoints instead of cancelling it on every event, and coalesce all moves into
+            // one pending flag. The next draft starts with the latest camera when the worker hands
+            // the tracer back, so a continuous gesture never starves the picture or queues jobs
+            // (Y54, Y57).
             self.draft_pending = true;
         } else {
             self.draft_due = Some(Instant::now());
@@ -778,6 +1596,12 @@ impl RenderPlace {
     /// Schedules a full redraw from the settled camera, cancelling a run of the old camera if one is
     /// live. The draft preview is left running and stays on screen until the full run replaces it.
     fn schedule(&mut self, delay: Duration) {
+        if self.live_pane {
+            // A live pane's automatic preview is its cheap draft; a heavy full redraw is never
+            // scheduled behind the camera, only started by the explicit Render action (Y64).
+            self.pending = None;
+            return;
+        }
         if self.kept.is_none() && self.job.is_none() {
             return;
         }
@@ -785,6 +1609,23 @@ impl RenderPlace {
         if let Some(job) = &self.job {
             job.progress.cancel();
         }
+    }
+
+    /// Applies the workspace preview performance mode to this place (Y68).
+    ///
+    /// The mode changes the adaptive preview budget and resets the two preview scales; it never
+    /// touches the final picture's requested resolution, samples or quality.
+    pub(crate) fn set_performance(&mut self, mode: PerformanceMode) {
+        if self.settings.performance == mode {
+            return;
+        }
+        self.settings.performance = mode;
+        self.preview_scale.reset(mode);
+    }
+
+    /// The workspace preview performance mode this place holds (Y68).
+    pub(crate) fn performance(&self) -> PerformanceMode {
+        self.settings.performance
     }
 
     /// The limits the page keeps its numbers inside, read from the tracer's own constants.
@@ -810,6 +1651,32 @@ impl RenderPlace {
         (&mut self.settings, self.kept.is_some(), self.saved.as_ref(), &mut self.view)
     }
 
+    /// Whether the kept picture carries a filtered pair that Denoise can blend live (Y60).
+    pub(crate) fn denoise_available(&self) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.filtered_available)
+    }
+
+    /// Resets every post-render adjustment and kept light-mix row without tracing or editing the
+    /// document (Y60). With a device the shown picture is re-toned immediately.
+    pub(crate) fn reset_adjustments(&mut self, render_state: Option<&egui_wgpu::RenderState>) -> bool {
+        self.settings.reset_adjustments();
+        if let Some(mix) = self.mix.as_mut() {
+            for light in &mut mix.lights {
+                light.on = true;
+                light.strength = 1.0;
+                light.colour = light.base;
+            }
+        }
+        let Some(state) = render_state else { return false };
+        if self.mix.is_some() {
+            self.recombine(Some(state))
+        } else if self.kept.is_some() {
+            self.show_finished(state)
+        } else {
+            false
+        }
+    }
+
     /// The Denoise look the page's settings ask for, with the strength kept inside zero to one.
     fn noise_look(&self) -> NoiseLook {
         let strength = self.settings.denoise_strength;
@@ -832,17 +1699,27 @@ impl RenderPlace {
         grade = grade.with_contrast(s.contrast).unwrap_or(grade);
         grade = grade.with_saturation(s.saturation).unwrap_or(grade);
         grade = grade.with_vignette(s.vignette).unwrap_or(grade);
-        grade.with_aberration(s.aberration).unwrap_or(grade)
+        grade = grade.with_aberration(s.aberration).unwrap_or(grade);
+        crate::scene_build::apply_camera_look(grade, self.camera_look.as_ref())
     }
 
     /// The render settings every run shares: exposure, studio, and the Denoise switch and strength
     /// the page shows now, with no learned pass or time budget.
     fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        let volume = r#final::Volume::new(
+            self.settings.volume_enabled,
+            self.settings.volume_density,
+            self.settings.volume_color,
+            self.settings.volume_brightness / 100.0,
+            self.settings.volume_anisotropy / 100.0,
+        )
+        .map_err(|error| error.to_string())?;
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .map(|settings| settings.with_environment_map(self.environment_map.clone()))
             .map(|settings| settings.with_global_light(self.settings.global_light))
             .map(|settings| settings.with_light_mix(self.settings.light_mix))
+            .and_then(|settings| settings.with_volume(volume))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
             .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
@@ -873,6 +1750,45 @@ impl RenderPlace {
             // (Y43).
             .map(RenderSettings::without_denoise)
             .map_err(|error| error.to_string())
+    }
+
+    /// The settings a preview of `kind` runs with: the draft's cheap raw trace plus, for
+    /// Progressive Preview, a bounded wall-clock GPU budget (Y68). Interactive is one sample; the
+    /// explicit Final Render never uses this path and keeps its own full settings.
+    /// The long side a preview of `kind` asks for, capped by an overlay's frame size (Y69).
+    fn preview_long_side(&self, kind: WorkKind) -> u32 {
+        let band_side = self.preview_scale.long_side(kind);
+        match self.overlay_limits {
+            Some(limits) if kind != WorkKind::Final => {
+                band_side.min(limits.long_side.clamp(r#final::MIN_SIDE, r#final::MAX_SIDE))
+            }
+            _ => band_side,
+        }
+    }
+
+    /// The samples a preview of `kind` asks for: an overlay uses its chosen quality count for the
+    /// progressive accumulation (Y69).
+    fn preview_sample_count(&self, kind: WorkKind) -> u32 {
+        match (kind, self.overlay_limits) {
+            (WorkKind::Progressive, Some(limits)) => limits.samples.clamp(r#final::MIN_SAMPLES, r#final::MAX_SAMPLES),
+            _ => preview_samples(kind),
+        }
+    }
+
+    /// The time budget a progressive overlay preview runs under (Y69): the chosen budget when set,
+    /// otherwise the existing Y68 preview budget.
+    fn overlay_progressive_budget(&self) -> f32 {
+        self.overlay_limits.and_then(|limits| limits.budget_seconds).unwrap_or(PROGRESSIVE_TIME_BUDGET_SECONDS)
+    }
+
+    fn preview_settings(&self, kind: WorkKind, request: r#final::Request) -> Result<RenderSettings, String> {
+        let settings = self.draft_settings(request)?;
+        match kind {
+            WorkKind::Progressive => {
+                settings.with_time_budget(self.overlay_progressive_budget()).map_err(|error| error.to_string())
+            }
+            WorkKind::Interactive | WorkKind::Final => Ok(settings),
+        }
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
@@ -1002,10 +1918,17 @@ impl RenderPlace {
         self.finished = Stage::Failed(reason.into());
     }
 
-    /// Stops the run in flight at its next sample; the page keeps drawing until it answers.
+    /// Stops the run in flight at its next sample or batch; the page keeps drawing until it answers.
     pub(crate) fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        if self.live_pane && self.preview_mode == PreviewMode::Final {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
         }
     }
 
@@ -1019,8 +1942,10 @@ impl RenderPlace {
     /// is still current, and the last finished picture stays underneath it all the while.
     pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
         let mut changed = false;
-        // A finished background warm-up keeps its tracer for the next run (Y43).
-        if self.warming.as_ref().is_some_and(JoinHandle::is_finished)
+        // A finished background warm-up keeps its tracer for the next run when no worker owns it
+        // yet (Y43, Y66).
+        if self.worker.is_none()
+            && self.warming.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(thread) = self.warming.take()
             && let Ok(Some(tracer)) = thread.join()
             && self.tracer.is_none()
@@ -1036,8 +1961,25 @@ impl RenderPlace {
             changed |= self.take_finished_draft(None);
             changed |= self.take_finished(None);
         }
-        if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(30));
+        if self.draft_due.is_some_and(|at| at <= Instant::now()) {
+            // The next draft is due now: start it on the next frame instead of waiting out the
+            // progress poll interval, so a continuous gesture keeps refreshing the picture (Y57).
+            ctx.request_repaint();
+        } else if self.draft.is_some()
+            || self.job.is_some()
+            || self.has_pending_draft()
+            || self.pending.is_some()
+            || self.waiting_for_progressive()
+        {
+            // Y64: draft previews refresh at 10–15 Hz, progress/final preview at 5–10 Hz; new
+            // snapshots and finished answers still return changed for one immediate notification.
+            // Y66: a still pane also wakes for its Progressive Preview promotion.
+            let interval = if self.draft.is_some() || self.has_pending_draft() {
+                Duration::from_millis(80)
+            } else {
+                Duration::from_millis(100)
+            };
+            ctx.request_repaint_after(interval);
         }
         changed
     }
@@ -1050,17 +1992,47 @@ impl RenderPlace {
             return false;
         }
         let Some(job) = self.draft.take() else { return false };
-        let cancelled = job.progress.cancelled();
+        let outdated = job.progress.outdated();
+        let kind = job.kind;
         let frame = job.frame;
-        if let Ok((_, tracer)) = job.thread.join() {
-            self.adopt_tracer(tracer);
-        }
+        let elapsed = job.started.elapsed();
+        let done = job.progress.done().max(1);
+        let answer = job.thread.join();
         let mut changed = false;
-        if !cancelled
+        if !outdated
+            && !matches!(answer, Ok((Err(ref reason), _)) if reason.contains("superseded"))
             && let Some(snapshot) = job.snapshots.take()
             && let Some(state) = state
         {
+            self.preview_scale.observe(kind, elapsed, done, self.settings.performance);
             changed |= self.show_preview(&snapshot, state, frame);
+            if self.live_pane {
+                let run = Run {
+                    width: snapshot.width(),
+                    height: snapshot.height(),
+                    done: snapshot.samples(),
+                    total: job.total,
+                    elapsed: job.started.elapsed(),
+                    estimate: None,
+                    inputs: job.inputs.clone(),
+                };
+                self.finished = Stage::Done(run);
+                self.preview_mode =
+                    if kind == WorkKind::Progressive { PreviewMode::Progressive } else { PreviewMode::Interactive };
+            }
+        }
+        if self.live_pane && !outdated && !job.progress.cancelled() && !job.progress.stale() {
+            match &answer {
+                Ok((Err(reason), _)) if !reason.contains("superseded") => {
+                    self.finished = Stage::Failed(reason.clone());
+                    changed = true;
+                }
+                Err(_) => {
+                    self.finished = Stage::Failed("the render thread stopped without an answer".to_owned());
+                    changed = true;
+                }
+                _ => {}
+            }
         }
         if self.draft_pending && self.mode == PictureMode::Camera {
             self.draft_pending = false;
@@ -1081,10 +2053,10 @@ impl RenderPlace {
         let frame = job.frame;
         let mut job_metadata = job.metadata;
         let was_cancelled = job.progress.cancelled();
+        let superseded = job.progress.stale();
         let mut changed = false;
         match job.thread.join() {
-            Ok((pictures, tracer)) => {
-                self.adopt_tracer(tracer);
+            Ok((pictures, _)) => {
                 match pictures {
                     Ok(pictures) => {
                         // A crop or region run traced its padded window for the filter; the output
@@ -1107,6 +2079,7 @@ impl RenderPlace {
                             total: job.total,
                             elapsed: job.started.elapsed(),
                             estimate: None,
+                            inputs: job.inputs.clone(),
                         };
                         // Both linear pictures of the run are kept, so ticking Denoise or moving its
                         // strength re-blends the shown picture and the next save without tracing again, and
@@ -1123,6 +2096,7 @@ impl RenderPlace {
                                 // one so the Scene lights rows return to the scene's own lamps (Y27).
                                 self.mix =
                                     pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
+                                let filtered_available = job_metadata.denoise;
                                 job_metadata.samples = pictures.samples_taken();
                                 job_metadata.width = pictures.raw().width();
                                 job_metadata.height = pictures.raw().height();
@@ -1130,11 +2104,15 @@ impl RenderPlace {
                                     pictures,
                                     display_raw,
                                     display_filtered,
+                                    filtered_available,
                                     frame,
                                     metadata: job_metadata,
                                 });
                                 self.saved = None;
                                 self.finished = Stage::Done(run);
+                                if self.live_pane {
+                                    self.preview_mode = PreviewMode::Final;
+                                }
                                 if let Some(state) = state {
                                     changed |= self.show_finished(state);
                                 }
@@ -1147,9 +2125,19 @@ impl RenderPlace {
                         }
                     }
                     Err(reason) => {
-                        self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        if superseded && !was_cancelled {
+                            // A newer generation or scene revision superseded this final run; the
+                            // newer request owns the picture, so do not publish a stale failure.
+                        } else {
+                            self.finished =
+                                if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        }
                         if !was_cancelled && self.shown.is_some() {
                             self.preview_active = false;
+                        }
+                        if self.live_pane && self.preview_mode == PreviewMode::Final {
+                            self.preview_mode = PreviewMode::Interactive;
+                            self.still_since = Some(Instant::now());
                         }
                     }
                 }
@@ -1164,14 +2152,6 @@ impl RenderPlace {
         changed
     }
 
-    /// Keeps a tracer a finished worker handed back for the next run of this place; a second tracer
-    /// arriving while one is already kept is dropped, since one compiled pipeline and BVH are enough.
-    fn adopt_tracer(&mut self, tracer: Option<Tracer>) {
-        if self.tracer.is_none() {
-            self.tracer = tracer;
-        }
-    }
-
     /// Drains the running runs' mailboxes so the picture area shows progressive intermediate results
     /// (Y51): a full run's snapshots update the shown picture as they arrive (including a later run
     /// over a previous kept picture), and a draft run's snapshots update the camera preview. A
@@ -1182,7 +2162,7 @@ impl RenderPlace {
         let draft = self
             .draft
             .as_ref()
-            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .filter(|job| !job.progress.outdated() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
         if let Some((snapshot, frame)) = draft {
             changed |= self.show_preview(&snapshot, state, frame);
@@ -1190,10 +2170,15 @@ impl RenderPlace {
         let full = self
             .job
             .as_ref()
-            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .filter(|job| !job.progress.outdated() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
-        if let Some((snapshot, frame)) = full {
-            changed |= self.show(&snapshot, state, frame);
+        if let Some((snapshot, frame)) = full
+            && self.show(&snapshot, state, frame)
+        {
+            // The full run's first clean checkpoint replaces the cheap draft preview; until this
+            // picture arrives the draft stays visible instead of blanking the room (Y54).
+            self.preview_active = false;
+            changed = true;
         }
         changed
     }
@@ -1209,6 +2194,7 @@ impl RenderPlace {
             total: job.total,
             elapsed,
             estimate: remaining(elapsed, done, job.total),
+            inputs: job.inputs.clone(),
         }
     }
 
@@ -1296,55 +2282,32 @@ impl RenderPlace {
         }
     }
 
-    /// Spawns one worker with the cached tracer when there is one, so a camera draft reuses the
-    /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
-    /// tracer travels back with the worker's result and is kept for the next run.
-    fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
-        let RunThread { name, device, queue, ctx, frame, camera, revision, light_ids, settings, progress, snapshots } =
-            setup;
-        let cached = self.tracer.take();
-        let warming = if cached.is_none() { self.warming.take() } else { None };
-        std::thread::Builder::new().name(name.to_owned()).spawn(move || {
-            let mut tracer = match cached {
-                Some(tracer) => tracer,
-                None => {
-                    // Wait for the background warm-up inside the worker when one is in flight, so
-                    // the UI thread never joins a compile and two pipelines are never built at once.
-                    let warmed = warming.and_then(|thread| thread.join().ok().flatten());
-                    match warmed {
-                        Some(tracer) => tracer,
-                        None => match Tracer::new(&device) {
-                            Ok(tracer) => tracer,
-                            Err(error) => {
-                                ctx.request_repaint();
-                                return (Err(error.to_string()), None);
-                            }
-                        },
-                    }
-                }
-            };
-            let result = r#final::run(
-                &mut tracer,
-                &device,
-                &queue,
-                Input { frame: frame.as_ref(), camera, revision, light_ids: &light_ids },
-                &settings,
-                &progress,
-                &snapshots,
+    /// Creates the place's one persistent worker on first use, handing it any warmed tracer so
+    /// drafts, progressive previews and final renders share the compiled pipelines and BVH (Y66).
+    fn ensure_worker(&mut self, render_state: &egui_wgpu::RenderState) -> Result<&RenderWorker, String> {
+        if self.worker.is_none() {
+            let shared = WorkerShared::new();
+            let warm = self.tracer.take();
+            let warming = if warm.is_none() { self.warming.take() } else { None };
+            let thread = spawn_worker(
+                render_state.device.clone(),
+                render_state.queue.clone(),
+                Arc::clone(&shared),
+                warm,
+                warming,
             )
-            .map_err(|error| error.to_string());
-            // A dropped context means the window closed under the run; nobody is left to tell.
-            ctx.request_repaint();
-            (result, Some(tracer))
-        })
+            .map_err(|error| format!("the render worker could not be started: {error}"))?;
+            self.worker = Some(RenderWorker { shared, thread: Some(thread) });
+        }
+        self.worker.as_ref().ok_or_else(|| "the render worker is unavailable".to_owned())
     }
 
-    /// Starts a full run over `frame`, from `camera`, at `revision`.
+    /// Starts a full run over `frame`, from `camera`, at `revision` as an explicit Final Render.
     ///
-    /// The frame is cloned into the thread: the person may keep editing while the image is drawn, and
-    /// a render of a document that changed under it would be an image nobody asked for. The device is
-    /// the window's own, borrowed for the run (ADR 0210). No file is named here: a run draws a picture
-    /// and where it lands is the save's own act (Y12).
+    /// The frame is cloned into the persistent worker: the person may keep editing while the image
+    /// is drawn, and a render of a document that changed under it would be an image nobody asked
+    /// for. The device is the window's own, borrowed for the run (ADR 0210). No file is named here:
+    /// a run draws a picture and where it lands is the save's own act (Y12).
     pub(crate) fn start(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -1361,15 +2324,18 @@ impl RenderPlace {
         self.pending = None;
         self.draft_due = None;
         self.draft_pending = false;
+        self.still_since = None;
         if let Some(draft) = &self.draft {
             draft.progress.cancel();
         }
-        // A running full render shows its own progressive pictures; the upscaled camera draft must
-        // not stay on screen as a blocky first frame while it starts (Y51, Y52).
-        self.preview_active = false;
+        // A running full render shows its own progressive pictures; the camera draft stays on
+        // screen until the first full checkpoint replaces it, so starting the run never blanks the
+        // picture (Y51, Y52, Y54). A place with no draft keeps whatever finished plate it holds.
+        self.preview_active = self.preview_active && self.preview.is_some();
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
+        self.normalize_camera_frame();
         let plan = match self.pending_plan.take() {
             Some(plan) => plan,
             None => self.plan(camera, None),
@@ -1425,44 +2391,156 @@ impl RenderPlace {
             region,
             revision,
         );
-        let progress = Arc::new(Progress::new(request.samples()));
-        let snapshots = Arc::new(Snapshots::new());
-        let spawned = self.spawn_run(RunThread {
-            name: "z3l-final-render",
-            device: render_state.device.clone(),
-            queue: render_state.queue.clone(),
-            ctx: ctx.clone(),
-            frame,
-            camera,
+        let trace = self
+            .pending_trace
+            .take()
+            .unwrap_or(SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } });
+        let inputs = RenderInputs::of(&self.settings, trace, &environment);
+        let light_ids = self.light_ids.clone();
+        let revisions = self.pending_revisions.take().unwrap_or_else(|| r#final::Revisions::at(revision));
+        let worker = self.ensure_worker(render_state)?;
+        let Some((generation, freshness)) = worker.shared.begin(WorkKind::Final, revision) else {
+            return Err("the render worker refused the request".to_owned());
+        };
+        let progress = Arc::new(Progress::tagged(request.samples(), generation, revision, freshness.clone()));
+        let snapshots = Arc::new(Snapshots::tagged(generation, revision, freshness));
+        let slot = JobSlot::new();
+        worker.shared.submit(Tagged {
+            generation,
             revision,
-            light_ids: self.light_ids.clone(),
-            settings,
+            kind: WorkKind::Final,
             progress: Arc::clone(&progress),
-            snapshots: Arc::clone(&snapshots),
+            payload: WorkRequest {
+                frame: Arc::clone(&frame),
+                camera,
+                revisions,
+                light_ids,
+                settings,
+                snapshots: Arc::clone(&snapshots),
+                slot: Arc::clone(&slot),
+                ctx: ctx.clone(),
+            },
         });
-        match spawned {
-            Ok(thread) => {
-                self.finished = Stage::Idle;
-                self.saved = None;
-                self.job = Some(Job {
-                    progress,
-                    snapshots,
-                    thread,
-                    width: output_width,
-                    height: output_height,
-                    total: request.samples(),
-                    started: Instant::now(),
-                    inner,
-                    frame: picture_frame,
-                    metadata,
-                });
-                Ok(())
-            }
-            Err(error) => Err(format!("the render thread could not be started: {error}")),
-        }
+        self.finished = Stage::Idle;
+        self.saved = None;
+        self.preview_mode = PreviewMode::Final;
+        self.job = Some(Job {
+            progress,
+            snapshots,
+            thread: slot,
+            kind: WorkKind::Final,
+            width: output_width,
+            height: output_height,
+            total: request.samples(),
+            started: Instant::now(),
+            inner,
+            frame: picture_frame,
+            metadata,
+            inputs,
+        });
+        Ok(())
     }
 
-    /// Starts the short draft preview of a moving camera, at a long side of [`DRAFT_LONG_SIDE`].
+    /// Starts a short preview of a moving camera at the adaptive side and sample count (Y43, Y66, Y68).
+    fn start_preview(&mut self, setup: PreviewStart<'_>) -> Result<(), String> {
+        let PreviewStart { kind, ctx, render_state, frame, camera, revision } = setup;
+        // Whether the first preview starts or has no device, the pane does not ask again every
+        // frame; `start` already marks the same flag for a full run (U219, Y64).
+        self.started = true;
+        if self.mode != PictureMode::Camera {
+            return Ok(());
+        }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+            return Ok(());
+        }
+        let Some(render_state) = render_state else {
+            if kind == WorkKind::Progressive {
+                self.preview_mode = PreviewMode::Interactive;
+                self.still_since = Some(Instant::now());
+            }
+            return Err("this machine has no device to preview with".to_owned());
+        };
+        if kind == WorkKind::Progressive && self.worker.as_ref().is_some_and(|worker| worker.shared.final_busy()) {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
+            return Ok(());
+        }
+        self.normalize_camera_frame();
+        let long_side = self.preview_long_side(kind);
+        let samples = self.preview_sample_count(kind);
+        let (width, height) = draft_size_for(self.settings.width, self.settings.height, long_side);
+        let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
+        let request = r#final::Request::new(width, height, samples).map_err(|error| error.to_string())?;
+        let settings = self
+            .preview_settings(kind, request)?
+            .with_batch_target(preview_batch_target(kind, self.settings.performance));
+        let metadata =
+            RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
+        let revisions = self.pending_revisions.take().unwrap_or_else(|| r#final::Revisions::at(revision));
+        let worker = match self.ensure_worker(render_state) {
+            Ok(worker) => worker,
+            Err(error) => {
+                if kind == WorkKind::Progressive {
+                    self.preview_mode = PreviewMode::Interactive;
+                    self.still_since = Some(Instant::now());
+                }
+                return Err(error);
+            }
+        };
+        let Some((generation, freshness)) = worker.shared.begin(kind, revision) else {
+            if kind == WorkKind::Progressive {
+                self.preview_mode = PreviewMode::Interactive;
+                self.still_since = Some(Instant::now());
+            }
+            return Ok(());
+        };
+        let progress = Arc::new(Progress::tagged(request.samples(), generation, revision, freshness.clone()));
+        let snapshots = Arc::new(Snapshots::tagged(generation, revision, freshness));
+        let slot = JobSlot::new();
+        worker.shared.submit(Tagged {
+            generation,
+            revision,
+            kind,
+            progress: Arc::clone(&progress),
+            payload: WorkRequest {
+                frame,
+                camera,
+                revisions,
+                light_ids: r#final::LightIds::default(),
+                settings,
+                snapshots: Arc::clone(&snapshots),
+                slot: Arc::clone(&slot),
+                ctx: ctx.clone(),
+            },
+        });
+        if kind == WorkKind::Progressive {
+            self.preview_mode = PreviewMode::Progressive;
+        } else {
+            self.preview_mode = PreviewMode::Interactive;
+        }
+        self.draft = Some(Job {
+            progress,
+            snapshots,
+            thread: slot,
+            kind,
+            width: request.width(),
+            height: request.height(),
+            total: request.samples(),
+            started: Instant::now(),
+            inner: None,
+            frame: picture_frame,
+            metadata,
+            inputs: RenderInputs::of(
+                &self.settings,
+                SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } },
+                &model::Environment::None,
+            ),
+        });
+        Ok(())
+    }
+
+    /// Starts the short draft preview of a moving camera, at the adaptive interactive side (Y68).
     ///
     /// The draft keeps the final picture's aspect and exposure but asks for a tiny image and a few
     /// samples, so a person turning the camera sees where the room and the light went before the
@@ -1475,56 +2553,40 @@ impl RenderPlace {
         camera: scene::Camera,
         revision: u64,
     ) -> Result<(), String> {
-        let frame = frame.into();
-        if self.mode != PictureMode::Camera {
-            return Ok(());
-        }
-        if self.draft.is_some() {
-            self.draft_pending = true;
-            return Ok(());
-        }
-        let Some(render_state) = render_state else {
-            return Err("this machine has no device to preview with".to_owned());
-        };
-        let (width, height) = draft_size(self.settings.width, self.settings.height);
-        let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
-        let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
-        let settings = self.draft_settings(request)?;
-        let metadata =
-            RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
-        let progress = Arc::new(Progress::new(request.samples()));
-        let snapshots = Arc::new(Snapshots::new());
-        let spawned = self.spawn_run(RunThread {
-            name: "z3l-render-draft",
-            device: render_state.device.clone(),
-            queue: render_state.queue.clone(),
-            ctx: ctx.clone(),
-            frame,
+        self.start_preview(PreviewStart {
+            kind: WorkKind::Interactive,
+            ctx,
+            render_state,
+            frame: frame.into(),
             camera,
             revision,
-            light_ids: r#final::LightIds::default(),
-            settings,
-            progress: Arc::clone(&progress),
-            snapshots: Arc::clone(&snapshots),
-        });
-        match spawned {
-            Ok(thread) => {
-                self.draft = Some(Job {
-                    progress,
-                    snapshots,
-                    thread,
-                    width: request.width(),
-                    height: request.height(),
-                    total: request.samples(),
-                    started: Instant::now(),
-                    inner: None,
-                    frame: picture_frame,
-                    metadata,
-                });
-                Ok(())
-            }
-            Err(error) => Err(format!("the draft thread could not be started: {error}")),
-        }
+        })
+    }
+
+    /// Starts the Progressive Preview after stillness in a live pane: adaptive 480–960 px,
+    /// accumulating raw samples within its bounded time budget (Y66, Y68).
+    pub(crate) fn start_progressive(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_preview(PreviewStart {
+            kind: WorkKind::Progressive,
+            ctx,
+            render_state,
+            frame: frame.into(),
+            camera,
+            revision,
+        })
+    }
+
+    /// The overlay preview's effective long side, sample count and progressive time budget (Y69).
+    #[cfg(test)]
+    fn overlay_preview_plan(&self, kind: WorkKind) -> (u32, u32, f32) {
+        (self.preview_long_side(kind), self.preview_sample_count(kind), self.overlay_progressive_budget())
     }
 
     /// Waits for the run in flight to answer and takes its last picture, which a headless test does
@@ -1533,7 +2595,9 @@ impl RenderPlace {
     pub(crate) fn wait(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) {
         // A test has no frames to wait for: the run's own end is the wait, and one poll takes the
         // answer and the finished picture together.
-        while self.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+        while self.job.as_ref().is_some_and(|job| !job.thread.is_finished())
+            || self.draft.as_ref().is_some_and(|job| !job.thread.is_finished())
+        {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.poll(ctx, render_state);
@@ -1551,25 +2615,29 @@ fn path_with_format(path: std::path::PathBuf, format: ui::render_page::SaveForma
     if matches { path } else { path.with_extension(wanted) }
 }
 
-/// The longest side of an interactive camera draft, in pixels (Y43).
-///
-/// A 480-pixel picture with the raw sample pass is tens of milliseconds of GPU work; the old 480
-/// pixels with the host filter took a tenth of a second per pointer move.
+/// The largest long side of an interactive camera draft, in pixels (Y43); its adaptive range is
+/// 320–480 px (Y68).
 const DRAFT_LONG_SIDE: u32 = 480;
 
-/// The samples an interactive camera draft takes: enough for clean shapes and lit sides without
-/// the host filter, cheap enough to update while the hand moves (Y43).
-const DRAFT_SAMPLES: u32 = 4;
+/// The smallest long side of an adaptive interactive preview, in pixels (Y68).
+const INTERACTIVE_MIN_LONG_SIDE: u32 = 320;
 
-/// The pixel size of a draft preview with the final image's aspect.
-fn draft_size(width: u32, height: u32) -> (u32, u32) {
+/// The largest long side of an adaptive interactive preview, in pixels (Y68).
+const INTERACTIVE_MAX_LONG_SIDE: u32 = 480;
+
+/// The samples an interactive camera draft takes: one sample at 320–480 px with the cheap raw
+/// pass keeps a moving camera responsive while shapes and lit sides stay readable (Y68).
+const DRAFT_SAMPLES: u32 = 1;
+
+/// The pixel size of a preview at `long_side` with the final image's aspect.
+fn draft_size_for(width: u32, height: u32, long_side: u32) -> (u32, u32) {
     let width = width.max(r#final::MIN_SIDE);
     let height = height.max(r#final::MIN_SIDE);
     let longest = width.max(height);
-    if longest <= DRAFT_LONG_SIDE {
+    if longest <= long_side {
         return (width, height);
     }
-    let scale = DRAFT_LONG_SIDE as f64 / f64::from(longest);
+    let scale = long_side as f64 / f64::from(longest);
     let scaled =
         |side: u32| -> u32 { ((f64::from(side) * scale).round() as u32).clamp(r#final::MIN_SIDE, r#final::MAX_SIDE) };
     (scaled(width), scaled(height))
@@ -1582,8 +2650,93 @@ const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
 
 /// How long the interactive picture holds before a settled camera redraws the full quality picture
-/// (Y43): about a second after the hand stops, like a rendered viewport's settle debounce.
-const FULL_REDRAW_DELAY: Duration = Duration::from_millis(1000);
+/// (Y43, Y54): long enough that the last pointer samples land in one camera, short enough that
+/// letting go settles at once rather than a second later.
+const FULL_REDRAW_DELAY: Duration = Duration::from_millis(300);
+
+/// How long a live pane stays still before Interactive Preview promotes to Progressive Preview
+/// (Y66): 800 ms is inside the 600–1000 ms band, short enough to feel responsive and long enough
+/// that a paused hand does not start extra work mid-gesture.
+const PROGRESSIVE_DELAY: Duration = Duration::from_millis(800);
+
+/// The balanced starting long side of a Progressive Preview, in pixels (Y66, Y68): inside the
+/// adaptive 480–960 px range.
+const PROGRESSIVE_LONG_SIDE: u32 = 640;
+
+/// The smallest long side of an adaptive Progressive Preview, in pixels (Y68).
+const PROGRESSIVE_MIN_LONG_SIDE: u32 = 480;
+
+/// The largest long side of an adaptive Progressive Preview, in pixels (Y68).
+const PROGRESSIVE_MAX_LONG_SIDE: u32 = 960;
+
+/// The samples one Progressive Preview may accumulate while the camera stays still (Y66, Y68):
+/// more than the 1-sample interactive draft so the still frame cleans up, far fewer than an
+/// explicit final render.
+const PROGRESSIVE_SAMPLES: u32 = 16;
+
+/// The bounded wall-clock GPU budget of one Progressive Preview, in seconds (Y68): the run stops
+/// on the last whole sample before this budget is exceeded and keeps the accumulated picture.
+const PROGRESSIVE_TIME_BUDGET_SECONDS: f32 = 2.0;
+
+/// The preview budget of a performance mode, in milliseconds per preview sample (Y68): the old
+/// 15/10/2 FPS targets from the research note, expressed as the wall time one preview may take
+/// before its adaptive resolution shrinks.
+const fn preview_budget(mode: PerformanceMode) -> Duration {
+    match mode {
+        PerformanceMode::Interactive => Duration::from_millis(66),
+        PerformanceMode::Balanced => Duration::from_millis(100),
+        PerformanceMode::Maximum => Duration::from_millis(500),
+    }
+}
+
+/// Adapts one preview kind's long side inside `min..=max` from the measured per-sample time.
+///
+/// A sample within 0.75–1.5× of the mode's budget leaves the resolution unchanged (a dead band
+/// keeps it from oscillating); faster grows and slower shrinks by the square root of the time
+/// ratio, quantised to the 8 px workgroup and clamped to the kind's band (Y68).
+fn adapt_preview_side(current: u32, elapsed: Duration, samples: u32, budget: Duration, min: u32, max: u32) -> u32 {
+    let current = current.clamp(min, max);
+    let samples = samples.max(1);
+    let per_sample_ms = elapsed.as_secs_f64() * 1000.0 / f64::from(samples);
+    let budget_ms = budget.as_secs_f64() * 1000.0;
+    if !per_sample_ms.is_finite() || per_sample_ms <= 0.0 || !budget_ms.is_finite() || budget_ms <= 0.0 {
+        return current;
+    }
+    let ratio = per_sample_ms / budget_ms;
+    if (0.75..=1.5).contains(&ratio) {
+        return current;
+    }
+    let factor = (1.0 / ratio).clamp(0.25, 4.0).sqrt();
+    let wanted = (f64::from(current) * factor).round().clamp(f64::from(min), f64::from(max)) as u32;
+    let quantised = min.saturating_add(wanted.saturating_sub(min).div_ceil(8).saturating_mul(8));
+    quantised.clamp(min, max)
+}
+
+/// The samples a preview of `kind` asks for: one interactive sample, or the Progressive Preview's
+/// bounded accumulation cap (Y68).
+const fn preview_samples(kind: WorkKind) -> u32 {
+    match kind {
+        WorkKind::Interactive => DRAFT_SAMPLES,
+        WorkKind::Progressive => PROGRESSIVE_SAMPLES,
+        WorkKind::Final => 1,
+    }
+}
+
+/// The GPU batch target of one preview kind under the performance mode (Y68, Y70): Y70's mode
+/// targets are preserved — Interactive 8 ms, Progressive/Balanced 16 ms, Final 256 ms — while the
+/// performance mode selects the preview policy: Interactive mode keeps every preview at the 8 ms
+/// interactive band, Balanced keeps the mode-kind targets (8 ms interactive / 16 ms progressive),
+/// and Maximum uses the 256 ms throughput band for previews. Final Render always uses its own
+/// 256 ms final target and full quality regardless of this mode.
+const fn preview_batch_target(kind: WorkKind, mode: PerformanceMode) -> Duration {
+    match (kind, mode) {
+        (WorkKind::Final, _) => r#final::FINAL_BATCH_TARGET,
+        (_, PerformanceMode::Maximum) => r#final::FINAL_BATCH_TARGET,
+        (_, PerformanceMode::Interactive) => r#final::INTERACTIVE_BATCH_TARGET,
+        (WorkKind::Interactive, PerformanceMode::Balanced) => r#final::INTERACTIVE_BATCH_TARGET,
+        (WorkKind::Progressive, PerformanceMode::Balanced) => r#final::PROGRESSIVE_BATCH_TARGET,
+    }
+}
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -1685,6 +2838,175 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// A test stand-in for the persistent worker's completion slot (Y66).
+    fn test_thread(f: impl FnOnce() -> RunOutcome + Send + 'static) -> Arc<JobSlot> {
+        let slot = JobSlot::new();
+        let answer = Arc::clone(&slot);
+        let _ = std::thread::Builder::new().name("z3l-test-job".to_owned()).spawn(move || {
+            let outcome = f();
+            answer.complete(outcome);
+        });
+        slot
+    }
+
+    /// A completion slot already answered (Y66).
+    fn ready_thread(outcome: RunOutcome) -> Arc<JobSlot> {
+        let slot = JobSlot::new();
+        slot.complete(outcome);
+        slot
+    }
+
+    impl RenderPlace {
+        /// Installs a running placeholder job that stays alive until cancelled, so tests of the
+        /// poll/repaint and live-pane paths need no GPU or real trace (Y64).
+        pub(crate) fn hold_test_job(&mut self) {
+            let progress = Arc::new(Progress::new(100));
+            let snapshots = Arc::new(Snapshots::new());
+            let worker = Arc::clone(&progress);
+            let thread = test_thread(move || {
+                while !worker.cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (Err("the test render was cancelled".to_owned()), None)
+            });
+            self.job = Some(Job {
+                progress,
+                snapshots,
+                thread,
+                kind: WorkKind::Final,
+                width: 8,
+                height: 8,
+                total: 100,
+                started: Instant::now(),
+                inner: None,
+                frame: PictureFrame::full(8, 8),
+                metadata: test_metadata(),
+                inputs: test_inputs(),
+            });
+        }
+    }
+
+    impl RenderPlace {
+        /// Installs a running placeholder draft that stays alive until cancelled, for timer tests.
+        pub(crate) fn hold_test_draft(&mut self) {
+            let progress = Arc::new(Progress::new(4));
+            let snapshots = Arc::new(Snapshots::new());
+            let worker = Arc::clone(&progress);
+            let thread = test_thread(move || {
+                while !worker.cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (Err("the test draft was cancelled".to_owned()), None)
+            });
+            self.draft = Some(Job {
+                progress,
+                snapshots,
+                thread,
+                kind: WorkKind::Interactive,
+                width: 8,
+                height: 8,
+                total: 4,
+                started: Instant::now(),
+                inner: None,
+                frame: PictureFrame::full(8, 8),
+                metadata: test_metadata(),
+                inputs: test_inputs(),
+            });
+        }
+    }
+
+    #[test]
+    fn a_running_render_polls_at_the_progress_and_draft_cadence_not_full_rate() {
+        // Y64: progress/final preview at 5–10 Hz (100 ms timer) and live draft at 10–15 Hz
+        // (80 ms timer); new snapshots/finished runs still notify immediately by returning changed.
+        let delays = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let sink = Arc::clone(&delays);
+        let ctx = eframe::egui::Context::default();
+        ctx.set_request_repaint_callback(move |info| {
+            sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+        });
+        let mut place = RenderPlace::live_pane();
+        place.hold_test_job();
+        assert!(!place.poll(&ctx, None), "a running job is not a change");
+        {
+            let seen = delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.contains(&Duration::from_millis(100)), "the full-run poll timer is 100 ms: {seen:?}");
+            assert!(seen.iter().all(|delay| !delay.is_zero()), "no immediate repaint is requested: {seen:?}");
+        }
+        place.cancel();
+        place.wait(&ctx, None);
+        delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        place.hold_test_draft();
+        assert!(!place.poll(&ctx, None), "a running draft is not a change");
+        {
+            let seen = delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.contains(&Duration::from_millis(80)), "the draft poll timer is 80 ms: {seen:?}");
+            assert!(seen.iter().all(|delay| !delay.is_zero()), "draft polling requests no immediate repaint: {seen:?}");
+        }
+        if let Some(draft) = &place.draft {
+            draft.progress.cancel();
+        }
+        while place.draft.as_ref().is_some_and(|draft| !draft.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, None);
+    }
+
+    #[test]
+    fn a_live_pane_keeps_a_light_draft_and_never_schedules_a_settled_full_run() {
+        // Y64: in a live pane a camera move cancels a running heavy full render and asks only for
+        // the cheap draft; the settle never schedules another full run, so repeated moves and
+        // settles cannot recreate the z3l-final-render worker.
+        let mut place = RenderPlace::live_pane();
+        hold(&mut place);
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.has_pending_draft(), "the camera move asks for the light draft");
+        place.settle_camera();
+        place.settle_zoom();
+        assert!(!place.has_pending_re_render(), "the live pane's settle schedules no heavy redraw");
+        assert!(!place.take_due_re_render(Instant::now() + Duration::from_secs(10)));
+
+        // A heavy full run started explicitly is cancelled at a camera move, and the repeated
+        // settle events that follow still schedule no replacement heavy run.
+        place.hold_test_job();
+        assert!(place.is_running());
+        place.orbit(place.camera_for(pinned), 4.0, 2.0);
+        assert!(
+            place.job.as_ref().is_some_and(|job| job.progress.cancelled()),
+            "the camera move cancels the running full run"
+        );
+        for _ in 0..5 {
+            place.settle_camera();
+            place.settle_zoom();
+            assert!(!place.has_pending_re_render(), "no settle restarts the heavy full run");
+        }
+        assert!(place.has_pending_draft(), "only the light draft is waiting for the worker to answer");
+        assert!(!place.take_due_draft(Instant::now()), "the cancelled worker still holds the tracer");
+        let ctx = eframe::egui::Context::default();
+        place.cancel();
+        place.wait(&ctx, None);
+        assert!(!place.is_running(), "the cancelled full job is joined, not restarted");
+        assert!(place.take_due_draft(Instant::now()), "the light draft is due once the tracer returns");
+    }
+
+    #[test]
+    fn a_live_pane_first_preview_uses_the_draft_path_and_marks_the_pane_started() {
+        // Y64: the live pane opens in Camera mode; its automatic first picture is the cheap draft
+        // (the main loop calls start_draft_on), and a start attempt consumes the first flag once
+        // even on a machine with no adapter, so no heavy run is auto-started or retried forever.
+        let mut place = RenderPlace::live_pane();
+        assert!(place.needs_first_render(), "a fresh pane asks for its first preview once");
+        assert_eq!(place.mode(), PictureMode::Camera);
+        let (frame, camera) = fixture();
+        let ctx = eframe::egui::Context::default();
+        let error = place.start_draft(&ctx, None, frame, camera, 1).expect_err("no device refuses a preview");
+        assert!(error.contains("device"), "{error}");
+        assert!(!place.needs_first_render(), "the first preview attempt is consumed once");
+        assert!(!place.is_running(), "the draft path starts no heavy full render");
+    }
+
     #[test]
     fn a_due_draft_and_a_due_full_redraw_wait_for_the_worker_holding_the_tracer() {
         // Y43: one tracer travels between workers; neither the due draft nor the due full redraw
@@ -1697,11 +3019,12 @@ mod tests {
         let pictures_again = pictures.clone();
         let progress = Arc::new(Progress::new(1));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        let thread = ready_thread((Ok(pictures), None));
         place.job = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Final,
             width: 8,
             height: 8,
             total: 1,
@@ -1709,6 +3032,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         let due = Instant::now() + Duration::from_secs(1);
         assert!(place.has_pending_draft());
@@ -1731,11 +3055,12 @@ mod tests {
         place.settle_camera();
         let progress = Arc::new(Progress::new(1));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures_again), None));
+        let thread = ready_thread((Ok(pictures_again), None));
         place.draft = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Interactive,
             width: 8,
             height: 8,
             total: 1,
@@ -1743,6 +3068,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         let due = settled + FULL_REDRAW_DELAY + Duration::from_millis(1);
         assert!(place.has_pending_re_render());
@@ -1759,6 +3085,7 @@ mod tests {
         assert!(!place.has_pending_re_render());
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_warm_tracer_is_stored_and_used_by_the_first_draft() {
         // Y43: the first render starts with the tracer compiled on the background warm thread; the
@@ -1781,20 +3108,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the draft kept the warmed tracer for the next run");
+        assert!(place.has_tracer(), "the persistent worker kept the warmed tracer for the next run");
         assert!(place.picture().is_some(), "and published its interactive picture");
         place.release(&state);
     }
 
     #[test]
-    fn starting_a_full_run_drops_a_stale_draft_preview_so_no_upscaled_draft_is_the_first_frame() {
+    fn starting_a_full_run_only_keeps_a_preview_that_really_exists() {
+        // Y54: a real draft stays visible until the full run's first clean checkpoint replaces it;
+        // a stale preview flag with no picture behind it is dropped instead of claiming a picture.
         let ctx = eframe::egui::Context::default();
         let (frame, camera) = fixture();
         let mut place = RenderPlace::new();
         place.preview_active = true;
         let error = place.start(&ctx, None, frame, camera, 1).expect_err("no device refuses the thread");
         assert!(error.contains("device"), "{error}");
-        assert!(!place.preview_active, "the stale draft preview is no longer the shown picture");
+        assert!(!place.preview_active, "a preview flag without a picture is cleared");
     }
 
     #[test]
@@ -1855,6 +3184,28 @@ mod tests {
         place.settings.global_light = true;
         assert!(place.render_settings(request).expect("a setting").global_light());
         assert!(place.draft_settings(request).expect("a draft setting").global_light());
+    }
+
+    #[test]
+    fn the_volume_starts_off_and_reaches_preview_and_final_settings() {
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.volume_enabled, "the volume is off out of the box");
+        let request = r#final::Request::new(64, 64, 1).expect("a request");
+        assert!(!place.render_settings(request).expect("a setting").volume().enabled());
+        place.settings.volume_enabled = true;
+        place.settings.volume_density = 0.25;
+        place.settings.volume_color = [0.8, 0.9, 1.0];
+        place.settings.volume_brightness = 150.0;
+        place.settings.volume_anisotropy = 30.0;
+        let full = place.render_settings(request).expect("a setting");
+        assert!(full.volume().enabled());
+        assert_eq!(full.volume().density(), 0.25);
+        assert_eq!(full.volume().color(), [0.8, 0.9, 1.0]);
+        assert_eq!(full.volume().brightness(), 1.5);
+        assert_eq!(full.volume().anisotropy(), 0.3);
+        assert!(place.draft_settings(request).expect("a draft setting").volume().enabled());
+        assert!(place.preview_settings(WorkKind::Interactive, request).expect("a preview setting").volume().enabled());
+        assert!(place.preview_settings(WorkKind::Progressive, request).expect("a preview setting").volume().enabled());
     }
 
     #[test]
@@ -1952,6 +3303,11 @@ mod tests {
         RenderMetadata::from_settings(&settings, 1, r#final::Format::Png8, &Grade::new())
     }
 
+    /// The default pre-render inputs for a test job.
+    fn test_inputs() -> RenderInputs {
+        RenderInputs::of(&Settings::draft(), SceneTrace::default(), &model::Environment::None)
+    }
+
     /// Holds a small finished pair in `place`, as a run would, for a test of the place's own state.
     fn hold(place: &mut RenderPlace) {
         let image = Image::new(8, 8).expect("a small image");
@@ -1959,11 +3315,13 @@ mod tests {
             pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
             display_raw: image.clone(),
             display_filtered: image,
+            filtered_available: true,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
         });
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_render_draws_its_image_and_the_place_saves_it_when_asked() {
         // The whole path through the shell's half: a run on its own thread over the frame the
@@ -2060,6 +3418,7 @@ mod tests {
         place.release(&state);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_cancelled_run_keeps_the_picture_it_had_and_leaves_nothing_to_save() {
         // Cancelling is a thing a person does after looking at the picture: the place keeps the last
@@ -2099,6 +3458,68 @@ mod tests {
         assert!(matches!(place.saved.as_ref(), Some(Saved::Refused(_))));
         assert!(!path.exists(), "a cancelled run writes no file");
         place.release(&state);
+    }
+
+    #[test]
+    fn camera_mode_plans_the_camera_field_not_the_window_aspect() {
+        // Y61: Camera 1's 4500 x 3000 frame is 3:2; a 16:9 window or preset must not stretch the
+        // render to 16:9, and the rendered ray frame matches the passepartout field.
+        let size = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let camera = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(scene::Projection::Perspective { fov_y: 0.8 });
+        let mut place = RenderPlace::new();
+        place.set_camera_frame(Some(size));
+        place.settings.auto_size = false;
+        place.settings.width = 1_568;
+        place.settings.height = 863;
+        place.settings.samples = 1;
+        let plan = place.plan(camera, None).expect("the plan builds");
+        assert_eq!(plan.output_size(), (1_293, 862), "the largest exact 3:2 frame inside the window room");
+        assert_eq!(
+            plan.request.frame_width() * size.height(),
+            plan.request.frame_height() * size.width(),
+            "the request keeps the camera's exact film aspect"
+        );
+        let passepartout = crate::scene_gizmo::camera_render_frame(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_568.0, 863.0)),
+            size,
+        )
+        .expect("the camera frame exists");
+        let field_aspect = f64::from(passepartout.width() / passepartout.height());
+        let render_aspect = f64::from(plan.request.frame_width()) / f64::from(plan.request.frame_height().max(1));
+        assert!((field_aspect - render_aspect).abs() < 1.0e-6, "the render frame matches the passepartout");
+        let field_ray = camera.ray_ndc(1.0, 1.0, field_aspect);
+        let render_ray = camera.ray_ndc(1.0, 1.0, render_aspect);
+        assert!(
+            field_ray.direction().distance(render_ray.direction()) < 1.0e-9,
+            "the corner ray is the one the passepartout outlines"
+        );
+
+        // Manual sizes and presets keep the camera field too: 1920 x 1080 becomes 1620 x 1080.
+        place.settings.width = 1_920;
+        place.settings.height = 1_080;
+        assert_eq!(place.plan(camera, None).expect("the manual plan").output_size(), (1_620, 1_080));
+        place.settings.apply_for_camera(ui::render_page::Preset::Print, Some(size));
+        let printed = place.plan(camera, None).expect("the preset plan");
+        assert_eq!(printed.output_size(), (2_478, 1_652));
+        assert_eq!(
+            printed.output_size().0 * size.height(),
+            printed.output_size().1 * size.width(),
+            "the preset keeps the camera's aspect"
+        );
+        // Camera size is the camera's own frame; Draft is the same field at the room's scale.
+        place.use_camera_size(size);
+        assert_eq!(place.plan(camera, None).expect("the camera-size plan").output_size(), (4_500, 3_000));
+        place.set_camera_frame(None);
+        place.settings.auto_size = false;
+        place.settings.width = 1_568;
+        place.settings.height = 863;
+        assert_eq!(
+            place.plan(camera, None).expect("the view plan").output_size(),
+            (1_568, 863),
+            "the viewport view still follows the window aspect"
+        );
     }
 
     #[test]
@@ -2159,6 +3580,7 @@ mod tests {
         assert_eq!(place.settings.exposure, 2.0, "and the look");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_denoise_tick_and_strength_reblend_the_kept_picture_without_another_run() {
         // Y23: one run keeps both linear pictures; after it finishes the tick and the strength
@@ -2256,6 +3678,109 @@ mod tests {
     }
 
     #[test]
+    fn performance_modes_replace_gpu_load_and_never_change_the_final_render() {
+        // Y68: the workspace performance mode is carried as view state and changes only preview
+        // policy; an explicit Final Render keeps the same full resolution, samples, quality and
+        // 256 ms final batch target under every mode.
+        let mut place = RenderPlace::new();
+        assert_eq!(place.performance(), PerformanceMode::Balanced, "a fresh place opens Balanced");
+        let request = r#final::Request::new(1920, 1080, 64).expect("a request");
+        let baseline = place.render_settings(request).expect("final settings");
+        assert_eq!(baseline.batch_target(), r#final::FINAL_BATCH_TARGET, "final uses the 256 ms target");
+        assert_eq!(baseline.batch_target(), Duration::from_millis(256));
+        for mode in PerformanceMode::ALL {
+            place.set_performance(mode);
+            assert_eq!(place.performance(), mode);
+            let apples = place.render_settings(request).expect("final settings");
+            assert_eq!(apples.batch_target(), baseline.batch_target(), "Final target stays 256 ms");
+            assert_eq!(apples.bounces(), baseline.bounces());
+            assert_eq!(apples.request().width(), request.width());
+            assert_eq!(apples.request().height(), request.height());
+            assert_eq!(apples.request().samples(), request.samples());
+            assert_eq!(apples.gpu_load_limit(), 100, "the legacy GPU load value never pauses a run");
+        }
+        // The same final picture and metadata come out of every mode: the mode is not in the
+        // final request at all.
+        let mode_max = {
+            place.set_performance(PerformanceMode::Maximum);
+            place.render_settings(request).expect("final settings")
+        };
+        assert_eq!(mode_max.request(), baseline.request());
+        assert_eq!(mode_max.batch_target(), baseline.batch_target());
+    }
+
+    #[test]
+    fn preview_performance_modes_map_to_y70_targets_and_adaptive_resolution_bands() {
+        // Y68/Y70: Interactive mode uses 8 ms preview batches; Balanced (default) keeps 8 ms
+        // Interactive / 16 ms Progressive; Maximum uses the 256 ms throughput band for previews.
+        // Final always stays 256 ms independent of the mode.
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Interactive), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Interactive), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced), Duration::from_millis(16));
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Maximum), Duration::from_millis(256));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Maximum), Duration::from_millis(256));
+        for mode in PerformanceMode::ALL {
+            assert_eq!(preview_batch_target(WorkKind::Final, mode), r#final::FINAL_BATCH_TARGET);
+            let scale = PreviewScale::for_mode(mode);
+            assert!(
+                (INTERACTIVE_MIN_LONG_SIDE..=INTERACTIVE_MAX_LONG_SIDE)
+                    .contains(&scale.long_side(WorkKind::Interactive))
+            );
+            assert!(
+                (PROGRESSIVE_MIN_LONG_SIDE..=PROGRESSIVE_MAX_LONG_SIDE)
+                    .contains(&scale.long_side(WorkKind::Progressive))
+            );
+        }
+        assert_eq!(preview_samples(WorkKind::Interactive), 1, "Interactive Preview is one sample");
+        assert_eq!(preview_samples(WorkKind::Progressive), 16, "Progressive Preview accumulates bounded samples");
+        let place = RenderPlace::new();
+        let request = r#final::Request::new(640, 360, 16).expect("a progressive request");
+        let progressive = place.preview_settings(WorkKind::Progressive, request).expect("preview settings");
+        assert_eq!(progressive.time_budget(), PROGRESSIVE_TIME_BUDGET_SECONDS);
+        assert!(progressive.time_budget() > 0.0 && progressive.time_budget() <= 5.0, "bounded GPU budget");
+        let interactive = place.preview_settings(WorkKind::Interactive, request).expect("preview settings");
+        assert_eq!(interactive.time_budget(), 0.0, "one-sample interactive preview needs no budget split");
+    }
+
+    #[test]
+    fn adaptive_preview_resolution_stays_inside_its_band_and_shrinks_or_grows_with_measured_time() {
+        // Y68: Interactive stays 320–480 px and Progressive 480–960 px; a slow sample shrinks the
+        // preview, a fast one grows it, and a sample near budget stays put (no oscillation).
+        let budget = Duration::from_millis(100);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(400), 1, budget, 320, 480), 320);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(25), 1, budget, 320, 480), 480);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(100), 1, budget, 320, 480), 400);
+        assert_eq!(adapt_preview_side(640, Duration::from_millis(400), 1, budget, 480, 960), 480);
+        assert_eq!(adapt_preview_side(640, Duration::from_millis(25), 1, budget, 480, 960), 960);
+        assert_eq!(
+            adapt_preview_side(640, Duration::from_millis(800), 1, budget, 480, 960),
+            480,
+            "clamped to its floor"
+        );
+        assert_eq!(
+            adapt_preview_side(640, Duration::from_millis(1), 1, budget, 480, 960),
+            960,
+            "clamped to its ceiling"
+        );
+        let mut scale = PreviewScale::for_mode(PerformanceMode::Balanced);
+        scale.observe(WorkKind::Interactive, Duration::from_millis(800), 1, PerformanceMode::Balanced);
+        assert!(scale.long_side(WorkKind::Interactive) < DRAFT_LONG_SIDE, "a slow interactive sample shrinks");
+        assert!(scale.long_side(WorkKind::Interactive) >= INTERACTIVE_MIN_LONG_SIDE);
+        scale.observe(WorkKind::Progressive, Duration::from_millis(4_000), 16, PerformanceMode::Balanced);
+        assert!(scale.long_side(WorkKind::Progressive) < PROGRESSIVE_LONG_SIDE, "slow per-sample progressive shrinks");
+        assert!(scale.long_side(WorkKind::Progressive) >= PROGRESSIVE_MIN_LONG_SIDE);
+        // Changing mode resets the adaptive scale to the new mode's starting point.
+        let mut place = RenderPlace::new();
+        place.set_performance(PerformanceMode::Interactive);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Interactive), INTERACTIVE_MIN_LONG_SIDE);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Progressive), PROGRESSIVE_MIN_LONG_SIDE);
+        place.set_performance(PerformanceMode::Maximum);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Interactive), INTERACTIVE_MAX_LONG_SIDE);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Progressive), PROGRESSIVE_MAX_LONG_SIDE);
+    }
+
+    #[test]
     fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
         // Y20: the learned pass is an option of the next run, off unless the page ticked it.
         let mut place = RenderPlace::new();
@@ -2306,6 +3831,7 @@ mod tests {
         assert_eq!(draft.time_budget(), 0.0);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_finished_draft_hands_its_tracer_back_for_the_next_camera_move() {
         // U167: a camera move must not rebuild the shader and the frame's BVH on every draft. The
@@ -2325,17 +3851,83 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the finished draft keeps its tracer for the next move");
+        assert!(place.has_tracer(), "the finished draft keeps its tracer in the persistent worker");
+        let builds = place.tracer_builds();
+        assert_eq!(builds, Some(1), "one tracer was built for the first draft");
         place.start_draft(&ctx, Some(&state), frame, camera, 1).expect("the second draft starts");
-        assert!(place.tracer.is_none(), "and the next draft takes that tracer instead of building one");
         while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the second draft hands it back too");
+        assert_eq!(place.tracer_builds(), builds, "the second draft reused the same worker tracer");
         place.release(&state);
     }
 
+    #[test]
+    fn the_grade_applies_the_camera_look_and_the_label_is_read_only() {
+        let mut place = RenderPlace::new();
+        let base = place.grade();
+        assert_eq!(base, Grade::new(), "no camera look is the neutral grade");
+        let look = model::look_preset("warm-print").expect("a profile").look().expect("a look");
+        assert!(place.set_camera_look(Some(look.clone())));
+        assert!(!place.set_camera_look(Some(look.clone())), "an unchanged look does not ask for a repaint");
+        let grade = place.grade();
+        assert_eq!(grade.color_matrix(), look.matrix());
+        assert_eq!(grade.tone_curve(), look.tone());
+        assert_eq!(grade.transmission(), look.transmission());
+        assert_eq!(grade.grain(), (look.grain().luminance(), look.grain().chroma(), look.grain().size()));
+        place.set_camera_look_label(crate::scene_build::camera_look_label(Some(&look), text::Lang::En));
+        assert_eq!(place.settings.camera_look.as_deref(), Some("Warm print"));
+        place.settings.reset_adjustments();
+        assert_eq!(
+            place.settings.camera_look.as_deref(),
+            Some("Warm print"),
+            "reset adjustments keeps the camera look"
+        );
+        assert!(place.set_camera_look(None));
+        assert_eq!(place.grade(), Grade::new(), "clearing the look returns the identity grade");
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_camera_look_renders_a_different_plate_and_records_its_channels() {
+        // U241 GPU A/B: the same scene and camera with and without a look profile differs in the
+        // toned picture, while the linear radiance and the optics stay the same; metadata records
+        // the effective channels and the saved bytes match the graded picture.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter for the camera-look A/B render");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-camera-look");
+        place.settings.width = 64;
+        place.settings.height = 48;
+        place.settings.samples = 1;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        let plain_path = directory.join("plain.png");
+        assert!(place.save(plain_path.clone()));
+        let before = place.shown.as_ref().expect("shown").image.clone();
+        let look = model::look_preset("warm-print").expect("a profile").look().expect("a look");
+        place.set_camera_look(Some(look.clone()));
+        assert!(place.poll(&ctx, Some(&state)), "the camera look re-tones the kept picture");
+        assert_eq!(place.shown.as_ref().expect("shown").image, before, "the linear radiance did not change");
+        let looked_path = directory.join("looked.png");
+        assert!(place.save(looked_path.clone()));
+        let plain = std::fs::read(&plain_path).expect("the plain plate");
+        let looked = std::fs::read(&looked_path).expect("the looked plate");
+        assert_ne!(plain, looked, "the look visibly changes the plate");
+        let record = r#final::read_image_metadata(&looked_path).expect("reads").expect("record");
+        assert_eq!(record.look_matrix, look.matrix());
+        assert_eq!(record.look_tone, look.tone());
+        assert_eq!(record.look_transmission, look.transmission());
+        assert_eq!(record.look_grain_luminance, look.grain().luminance());
+        place.release(&state);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_look_change_retones_the_kept_picture_without_another_run() {
         // Y22: the kept linear snapshot is re-toned by the grade on the next poll; no sample is
@@ -2431,11 +4023,12 @@ mod tests {
         let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
         let progress = Arc::new(Progress::new(512));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        let thread = ready_thread((Ok(pictures), None));
         place.job = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Final,
             width: 8,
             height: 8,
             total: 512,
@@ -2443,6 +4036,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
@@ -2492,6 +4086,12 @@ mod tests {
         let turned = place.camera_for(pinned);
         assert_ne!(turned.eye(), pinned.eye(), "the free camera turned about the same target");
         assert_eq!(turned.aperture(), pinned.aperture(), "and kept the lens");
+        // A later lens edit in the camera card reaches the free camera too: the next render
+        // follows the document's focus instead of keeping the lens the orbit started with (U232).
+        let lensed = pinned.with_lens(30.0, 500.0).expect("a new lens");
+        let updated = place.camera_for(lensed);
+        assert_eq!((updated.aperture(), updated.focus()), (30.0, 500.0), "the free camera follows the lens");
+        assert_eq!(updated.eye(), turned.eye(), "without losing its own orientation");
         place.settle_camera();
         assert!(!place.has_pending_re_render(), "nothing to redraw before the first run");
 
@@ -2503,10 +4103,7 @@ mod tests {
         place.settle_camera();
         assert!(place.has_pending_re_render());
         assert!(!place.take_due_re_render(settled), "the debounce holds the full redraw");
-        assert!(
-            !place.take_due_re_render(settled + Duration::from_millis(500)),
-            "still inside the one-second debounce"
-        );
+        assert!(!place.take_due_re_render(settled + FULL_REDRAW_DELAY / 2), "still inside the settle debounce");
         assert!(
             place.take_due_re_render(settled + FULL_REDRAW_DELAY + Duration::from_millis(1)),
             "a settled drag is due after the debounce"
@@ -2532,6 +4129,134 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_zoom_changes_the_render_camera_and_survives_document_projection_and_lens_sync() {
+        // Y58: a wheel zoom on the free render camera changes fov/ortho height, camera_for keeps it
+        // across repeated calls, document lens and projection edits still arrive, and settle asks
+        // for the debounced redraw of the held picture.
+        use scene::Projection;
+
+        let base_fov = 45_f64.to_radians();
+        let base_doc = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(Projection::Perspective { fov_y: base_fov })
+            .with_lens(20.0, 1_200.0)
+            .expect("a lens");
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+
+        // A positive wheel notch brings the scene closer: the free fov narrows and camera_for
+        // reports that fov instead of restoring the document projection (the Y58 regression).
+        place.zoom(base_doc, 30.0);
+        let zoomed = place.camera_for(base_doc);
+        let zoomed_fov = match zoomed.projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        let expected_factor = (-(30.0 * ZOOM_PER_SCROLL_POINT)).exp();
+        let expected_fov = 2.0 * ((base_fov * 0.5).tan() * expected_factor).atan();
+        assert!((zoomed_fov - expected_fov).abs() < 1.0e-9, "{zoomed_fov} vs {expected_fov}");
+        assert!(zoomed_fov < base_fov, "the wheel narrowed the fov");
+        assert_eq!(place.camera_for(base_doc).projection(), zoomed.projection(), "a second camera_for keeps it");
+
+        // The document lens still reaches the free camera, without touching the manual zoom.
+        let lensed_doc = base_doc.with_lens(35.0, 700.0).expect("a new lens");
+        let lensed = place.camera_for(lensed_doc);
+        assert_eq!((lensed.aperture(), lensed.focus()), (35.0, 700.0), "the document lens follows");
+        assert_eq!(lensed.projection(), zoomed.projection(), "and does not overwrite the wheel zoom");
+
+        // A document projection change is applied while preserving the manual zoom ratio.
+        let new_doc_fov = 60_f64.to_radians();
+        let widened_doc = lensed_doc.with_projection(Projection::Perspective { fov_y: new_doc_fov });
+        let followed = place.camera_for(widened_doc);
+        let followed_fov = match followed.projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        let ratio_before = (zoomed_fov * 0.5).tan() / (base_fov * 0.5).tan();
+        let ratio_after = (followed_fov * 0.5).tan() / (new_doc_fov * 0.5).tan();
+        assert!((ratio_before - ratio_after).abs() < 1.0e-9, "{ratio_before} vs {ratio_after}");
+        assert!(followed_fov > zoomed_fov && followed_fov < new_doc_fov, "it followed the wider document fov");
+
+        // A later wheel notch still works after the document projection change.
+        place.zoom(widened_doc, 10.0);
+        let further_fov = match place.camera_for(widened_doc).projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        assert!(further_fov < followed_fov, "the wheel still zooms after the document sync: {further_fov}");
+
+        // The orthographic height follows the same rules.
+        let ortho_doc = base_doc.with_projection(Projection::Orthographic { height: 1_200.0 });
+        let mut ortho_place = RenderPlace::new();
+        ortho_place.mode = PictureMode::Camera;
+        ortho_place.zoom(ortho_doc, 30.0);
+        let ortho_height = match ortho_place.camera_for(ortho_doc).projection() {
+            Projection::Orthographic { height } => height,
+            other => panic!("expected orthographic, got {other:?}"),
+        };
+        assert!((ortho_height - 1_200.0 * expected_factor).abs() < 1.0e-9);
+        assert!(ortho_height < 1_200.0, "the wheel lowered the ortho height");
+        let taller_doc = ortho_doc.with_projection(Projection::Orthographic { height: 2_400.0 });
+        let followed_height = match ortho_place.camera_for(taller_doc).projection() {
+            Projection::Orthographic { height } => height,
+            other => panic!("expected orthographic, got {other:?}"),
+        };
+        assert!((followed_height - 2_400.0 * expected_factor).abs() < 1.0e-9);
+
+        // Settling the wheel on a held picture asks for one debounced full redraw.
+        hold(&mut ortho_place);
+        ortho_place.zoom(taller_doc, 5.0);
+        let settled = Instant::now();
+        ortho_place.settle_zoom();
+        assert!(ortho_place.has_pending_re_render(), "the wheel asks for a redraw once it pauses");
+        assert!(!ortho_place.take_due_re_render(settled), "the debounce holds it");
+        assert!(
+            ortho_place.take_due_re_render(settled + FULL_REDRAW_DELAY + Duration::from_millis(1)),
+            "the settled wheel redraw is due after the debounce"
+        );
+    }
+
+    #[test]
+    fn a_wheel_zoom_reaches_the_camera_recorded_for_the_render() {
+        // Y58: the camera_for result is the one the shell plans and records for the render, so a
+        // wheel zoom changes the camera the worker traces from, not only the free camera state.
+        use scene::Projection;
+
+        let base_fov = 45_f64.to_radians();
+        let doc = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(Projection::Perspective { fov_y: base_fov });
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.zoom(doc, 35.0);
+        let zoomed = place.camera_for(doc);
+        let expected_fov = match zoomed.projection() {
+            Projection::Perspective { fov_y } => fov_y.to_degrees(),
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        assert!(expected_fov < base_fov.to_degrees() - 0.1, "the wheel changed the camera fov");
+        let plan = place.plan(zoomed, None).expect("the render plan");
+        let request = r#final::Request::new(32, 24, 1).expect("a request");
+        let settings = RenderSettings::new(request, 1.0).expect("settings");
+        let metadata = crate::cli::render::metadata_of(
+            &settings,
+            1,
+            r#final::Format::Png8,
+            &Grade::new(),
+            zoomed,
+            "free",
+            &model::Environment::None,
+            &plan,
+            "full",
+            None,
+            1,
+        );
+        let recorded = metadata.camera.fov_y_deg.expect("a perspective fov was recorded");
+        assert!((recorded - expected_fov).abs() < 1.0e-9, "{recorded} vs {expected_fov}");
+        assert!(recorded < base_fov.to_degrees(), "the render record carries the wheel zoom");
+    }
+
+    #[test]
     fn a_loaded_environment_map_reaches_the_render_settings_and_no_map_keeps_them_bare() {
         let mut place = RenderPlace::new();
         let request = r#final::Request::new(32, 32, 1).expect("a small request");
@@ -2544,6 +4269,223 @@ mod tests {
         place.set_environment_map(None);
         assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
     }
+    #[test]
+    fn a_camera_burst_coalesces_into_one_pending_draft_without_cancelling_the_running_one() {
+        // Y57: a stream of orbit and wheel events must not cancel the draft in flight on every
+        // event (Y54's starvation); it coalesces into one pending flag and the next draft starts
+        // with the latest camera only after the worker returns the tracer.
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        let progress = Arc::new(Progress::new(4));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = ready_thread((Err("stopped".to_owned()), None));
+        place.draft = Some(Job {
+            progress: Arc::clone(&progress),
+            snapshots,
+            thread,
+            kind: WorkKind::Interactive,
+            width: 8,
+            height: 8,
+            total: 4,
+            started: Instant::now(),
+            inner: None,
+            frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
+            inputs: test_inputs(),
+        });
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        for step in 0..200 {
+            if step % 2 == 0 {
+                place.orbit(pinned, 1.0, 0.5);
+            } else {
+                place.zoom(pinned, 0.25);
+                place.settle_zoom();
+            }
+            assert!(!progress.cancelled(), "the running draft keeps its samples through the burst");
+            assert!(place.has_pending_draft(), "the latest camera is owed as one pending draft");
+            assert!(!place.take_due_draft(Instant::now()), "no second draft starts while one holds the tracer");
+        }
+        assert_eq!(place.draft.as_ref().map(|job| Arc::as_ptr(&job.progress)), Some(Arc::as_ptr(&progress)));
+        // Once the worker finishes, exactly one fresh draft is due with the latest camera.
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ctx = eframe::egui::Context::default();
+        place.poll(&ctx, None);
+        assert!(place.draft.is_none());
+        assert!(place.has_pending_draft(), "the coalesced draft is due after the worker returns");
+        assert!(place.take_due_draft(Instant::now()), "and starts once");
+        assert!(!place.has_pending_draft(), "with no queued second job");
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_camera_orbit_keeps_a_picture_through_every_draft_and_the_settled_full_run() {
+        // Y54: while the hand orbits, the previous good preview stays on screen through cancelled
+        // drafts and each new draft replaces it; starting the settled full render keeps the draft
+        // until the first full checkpoint replaces it, so no poll leaves the picture empty.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to keep a live render continuous on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 160;
+        place.settings.height = 120;
+        place.settings.samples = 16;
+        place.settings.auto_size = false;
+        place.settings.denoise = true;
+        let deadline = Duration::from_secs(10);
+        // First draft: wait until the page shows a draft preview.
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        let start = Instant::now();
+        while !place.is_draft_shown() && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.is_draft_shown(), "the first draft shows a preview");
+        assert!(place.picture().is_some(), "the first draft is a picture");
+        // Simulate a continuous orbit: each move cancels the draft in flight, keeps the preview
+        // visible, and starts the next draft from the returned tracer.
+        for step in 0..3 {
+            let camera_now = place.camera_for(camera);
+            place.orbit(camera_now, 6.0 + step as f32, 3.0);
+            assert!(place.picture().is_some(), "the preview stays visible while the old draft cancels");
+            let start = Instant::now();
+            while !place.take_due_draft(Instant::now()) && start.elapsed() < deadline {
+                place.poll(&ctx, Some(&state));
+                assert!(place.picture().is_some(), "no poll blanks the picture while waiting for the tracer");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let turned = place.camera_for(camera);
+            place.start_draft(&ctx, Some(&state), frame.clone(), turned, 1).expect("the next draft starts");
+            assert!(place.picture().is_some(), "the previous preview holds as the next draft starts");
+            let start = Instant::now();
+            while place.is_running() || place.draft.is_some() {
+                if start.elapsed() > deadline {
+                    break;
+                }
+                place.poll(&ctx, Some(&state));
+                assert!(place.picture().is_some(), "the picture stays present throughout a draft");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(place.picture().is_some(), "the draft left a picture");
+        }
+        // Let go: the full redraw starts after the short debounce and keeps a picture throughout.
+        place.settle_camera();
+        assert!(!place.take_due_re_render(Instant::now()), "the full redraw is debounced");
+        let start = Instant::now();
+        while !place.take_due_re_render(Instant::now()) && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let camera_now = place.camera_for(camera);
+        let plan = place.plan(camera_now, None).expect("the settled plan");
+        place.set_plan(Ok(plan));
+        place.start(&ctx, Some(&state), frame, camera_now, 1).expect("the settled full render starts");
+        assert!(place.picture().is_some(), "the draft stays visible when the full render starts");
+        let start = Instant::now();
+        while place.is_running() || place.job.is_some() {
+            if start.elapsed() > deadline {
+                break;
+            }
+            place.poll(&ctx, Some(&state));
+            assert!(place.picture().is_some(), "the full run never blanks the picture");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!place.is_running(), "the full run settled");
+        assert!(place.picture().is_some(), "the settled render is shown");
+        assert!(!place.preview_active, "the full render replaced the draft preview");
+        place.release(&state);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_continuous_orbit_and_wheel_burst_publishes_drafts_during_motion() {
+        // Y57: issue a continuous stream of orbit and wheel moves without waiting for any draft to
+        // finish. The running draft must not be cancelled, its snapshots must reach the preview
+        // during motion, and successive drafts must start with the latest camera with no queue.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to keep a live render moving on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 160;
+        place.settings.height = 120;
+        place.settings.samples = 16;
+        place.settings.auto_size = false;
+        let deadline = Duration::from_secs(10);
+        // Get a first preview so the picture is present before the burst starts.
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        let start = Instant::now();
+        while !place.is_draft_shown() && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.is_draft_shown(), "the first draft shows a preview");
+
+        let mut drafts_started = 0usize;
+        let mut last_preview = place.preview.as_ref().map(|shown| shown.image.clone());
+        let mut preview_changes_during_motion = 0usize;
+        let mut cancelled_during_motion = false;
+        let burst = Instant::now();
+        while burst.elapsed() < Duration::from_secs(5) && (drafts_started < 3 || preview_changes_during_motion < 2) {
+            // Every iteration is a camera move event, never a wait for a draft to finish.
+            let camera_now = place.camera_for(camera);
+            place.orbit(camera_now, 2.0, 0.75);
+            let camera_now = place.camera_for(camera);
+            place.zoom(camera_now, 0.25);
+            place.settle_zoom();
+            if place.take_due_draft(Instant::now()) {
+                let camera_now = place.camera_for(camera);
+                place.start_draft(&ctx, Some(&state), frame.clone(), camera_now, 1).expect("the next draft starts");
+                drafts_started += 1;
+            }
+            if let Some(draft) = &place.draft {
+                cancelled_during_motion |= draft.progress.cancelled();
+            }
+            place.poll(&ctx, Some(&state));
+            assert!(place.picture().is_some(), "the picture stays visible through the continuous burst");
+            if let Some(shown) = &place.preview
+                && last_preview.as_ref() != Some(&shown.image)
+            {
+                preview_changes_during_motion += 1;
+                last_preview = Some(shown.image.clone());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!(
+            "continuous burst: {} drafts started, {} preview updates in {:.1} ms",
+            drafts_started,
+            preview_changes_during_motion,
+            burst.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(!cancelled_during_motion, "no draft in the burst was cancelled or starved");
+        assert!(drafts_started >= 2, "successive drafts ran while the camera kept moving");
+        assert!(preview_changes_during_motion >= 1, "an intermediate draft reached the preview during motion");
+        // Let go: the settled full redraw becomes due and replaces the draft cleanly.
+        place.settle_camera();
+        let start = Instant::now();
+        while !place.take_due_re_render(Instant::now()) && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.picture().is_some(), "the settled redraw starts without blanking the picture");
+        if let Some(job) = place.draft.take() {
+            let _ = job.thread.join();
+        }
+        if let Some(job) = place.job.take() {
+            job.progress.cancel();
+            let _ = job.thread.join();
+        }
+        place.release(&state);
+    }
+
     #[test]
     #[ignore = "performance measurement: needs a GPU adapter; prints and asserts the Y43 budgets"]
     fn interactive_and_first_render_timings_meet_the_budget() {
@@ -2564,7 +4506,7 @@ mod tests {
             // The document opened with a background warm-up; the real window gives it the workshop's
             // usual pause before Render/F12, so wait for it as that pause would.
             let waited = Instant::now();
-            while document.render_place.tracer.is_none() && waited.elapsed() < Duration::from_secs(10) {
+            while !document.render_place.has_tracer() && waited.elapsed() < Duration::from_secs(10) {
                 document.render_place.poll(&ctx, Some(&state));
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -2776,6 +4718,7 @@ mod tests {
         if power <= 0.0 { f64::INFINITY } else { (squared / power).sqrt() }
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_light_mix_recombines_a_switched_light_without_a_new_run_and_keeps_the_scene_alone() {
         // Y27: the Shell keeps the per-light channels of one mixed run; a Scene lights row then
@@ -2797,7 +4740,7 @@ mod tests {
         place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
         place.wait(&ctx, Some(&state));
         assert!(matches!(place.stage(), Stage::Done(_)), "the mixed run finished");
-        let builds = place.tracer.as_ref().map(r#final::Tracer::build_count);
+        let builds = place.tracer_builds();
         let kept = place.kept.as_ref().expect("the place keeps the picture");
         assert!(kept.pictures.has_mix(), "the run kept per-light channels");
         assert_eq!(kept.pictures.mix_ids(), &[101, 102, 103], "the key and both lamps");
@@ -2815,7 +4758,7 @@ mod tests {
         assert!(!place.is_running(), "a mix switch starts no run");
         assert!(place.job.is_none(), "and no worker thread");
         assert!(!place.take_due_re_render(Instant::now()), "and asks for no redraw");
-        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds, "no second trace tree");
+        assert_eq!(place.tracer_builds(), builds, "no second trace tree");
         assert!(matches!(place.stage(), Stage::Done(_)), "the finished stage stays finished");
         assert!(!place.mix_option(lamp).expect("row").on, "the row follows the mix");
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_before, "the shown picture moved");
@@ -2846,7 +4789,7 @@ mod tests {
         assert!(place.edit_mix(Some(&state), MixEdit::Colour { id: first, colour: [1.0, 0.5, 0.2] }));
         assert_eq!(place.mix_option(first).expect("row").colour, [1.0, 0.5, 0.2]);
         assert!(!place.is_running(), "strength and colour trace nothing");
-        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds);
+        assert_eq!(place.tracer_builds(), builds);
 
         // Switching the lamp back on returns the all-on picture byte for byte: the kept all-on pair
         // is what the identity mix hands back.
@@ -2976,6 +4919,7 @@ mod tests {
         assert_eq!(place.region_frame(camera, Some(&project)), None, "and no frame is drawn for it");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_crop_render_outputs_the_rectangle_and_matches_the_full_render_pixels() {
         // Y28: the Render place renders the same request the CLI builds for a crop; the output is
@@ -3060,5 +5004,569 @@ mod tests {
         );
         full.release(&state);
         cropped.release(&state);
+    }
+    #[test]
+    fn the_latest_wins_queue_never_accumulates_and_never_starves_final_or_draft() {
+        // Y66: one pending slot, newest generation wins; a new request cancels the running one,
+        // an old pending request is returned cancelled, a progressive preview is refused while a
+        // final render is current or pending, and movement after a final still runs.
+        fn tagged(generation: u64, kind: WorkKind, progress: &Arc<Progress>) -> Tagged<u32> {
+            Tagged { generation, revision: 1, kind, progress: Arc::clone(progress), payload: generation as u32 }
+        }
+        let mut queue: LatestWins<u32> = LatestWins::default();
+        let p1 = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(1, WorkKind::Interactive, &p1)), Enqueued::Accepted { replaced: None }));
+        let first = queue.take_next().expect("the first request runs");
+        assert_eq!(first.generation, 1);
+        assert!(queue.take_next().is_none(), "only one request runs at a time");
+
+        let p2 = Arc::new(Progress::new(1));
+        let p3 = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(2, WorkKind::Interactive, &p2)), Enqueued::Accepted { replaced: None }));
+        assert!(p1.cancelled(), "a newer generation cancels the running one at its next batch boundary");
+        match queue.enqueue(tagged(3, WorkKind::Interactive, &p3)) {
+            Enqueued::Accepted { replaced: Some(old) } => {
+                assert_eq!(old.generation, 2, "only the newest pending request survives");
+                assert!(p2.cancelled(), "the replaced pending request is cancelled");
+            }
+            other => panic!("expected a replaced pending request, got {}", matches!(other, Enqueued::Accepted { .. })),
+        }
+        queue.finish(1);
+        let third = queue.take_next().expect("the newest pending request runs next");
+        assert_eq!(third.generation, 3, "no stale accumulation: generation 3 runs, not 2");
+
+        // Explicit Final is current: an automatic Progressive request is refused, not queued over it.
+        queue.finish(3);
+        let final_p = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(4, WorkKind::Final, &final_p)), Enqueued::Accepted { .. }));
+        let final_req = queue.take_next().expect("the final request runs");
+        assert_eq!(final_req.generation, 4);
+        let prog_p = Arc::new(Progress::new(1));
+        match queue.enqueue(tagged(5, WorkKind::Progressive, &prog_p)) {
+            Enqueued::Refused(request) => assert_eq!(request.generation, 5),
+            _ => panic!("Progressive must not supersede an explicit Final render"),
+        }
+        assert!(!final_p.cancelled(), "the final render keeps running while the camera stays still");
+
+        // New movement after the explicit Final is a newer Interactive request: it supersedes it.
+        let move_p = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(6, WorkKind::Interactive, &move_p)), Enqueued::Accepted { .. }));
+        assert!(final_p.cancelled(), "movement supersedes the Final render instead of being starved by it");
+        queue.finish(4);
+        let moved = queue.take_next().expect("the interactive request runs");
+        assert_eq!(moved.generation, 6);
+
+        // Stop clears the pending slot and cancels the running request.
+        queue.finish(6);
+        let pending_p = Arc::new(Progress::new(1));
+        queue.enqueue(tagged(7, WorkKind::Interactive, &pending_p));
+        let stopped = queue.stop().expect("the pending request is handed back on stop");
+        assert_eq!(stopped.generation, 7);
+        assert!(pending_p.cancelled());
+        assert!(queue.stopped());
+    }
+
+    #[test]
+    fn a_preview_request_uses_the_adaptive_band_and_progressive_accumulates_samples() {
+        // Y68: one Sample for Interactive Preview inside 320–480 px, the Progressive Preview
+        // inside 480–960 px with its bounded time budget, and the final request never uses the
+        // preview scale.
+        assert_eq!(draft_size_for(1920, 1080, INTERACTIVE_MIN_LONG_SIDE), (320, 180));
+        assert_eq!(draft_size_for(1920, 1080, INTERACTIVE_MAX_LONG_SIDE), (480, 270));
+        assert_eq!(draft_size_for(1920, 1080, PROGRESSIVE_MIN_LONG_SIDE), (480, 270));
+        assert_eq!(draft_size_for(1920, 1080, PROGRESSIVE_MAX_LONG_SIDE), (960, 540));
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to check preview requests on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 1920;
+        place.settings.height = 1080;
+        place.settings.auto_size = false;
+        place.set_performance(PerformanceMode::Interactive);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!((job.width, job.height, job.total), (320, 180, 1), "Interactive is 320 px and one sample");
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Balanced);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!(
+                (job.width, job.height, job.total),
+                (480, 270, 1),
+                "Balanced interactive is 480 px and one sample"
+            );
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Maximum);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!((job.width, job.height, job.total), (480, 270, 1));
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Maximum);
+        place.start_progressive(&ctx, Some(&state), frame.clone(), camera, 1).expect("progressive starts");
+        {
+            let job = place.draft.as_ref().expect("a progressive job");
+            assert_eq!(
+                (job.width, job.height, job.total),
+                (960, 540, 16),
+                "Progressive is up to 960 px and accumulates bounded samples"
+            );
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+    }
+
+    #[test]
+    fn a_still_progressive_preview_accumulates_samples_while_the_camera_stays_still() {
+        // Y68: a Progressive Preview publishes intermediate checkpoints as samples accumulate
+        // and finishes within its bounded sample/time budget without replacing the final image.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure progressive accumulation on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 320;
+        place.settings.height = 180;
+        place.settings.auto_size = false;
+        place.set_performance(PerformanceMode::Balanced);
+        place.start_progressive(&ctx, Some(&state), frame, camera, 1).expect("progressive starts");
+        assert_eq!(place.draft.as_ref().map(|job| job.total), Some(16));
+        let mut saw_running = false;
+        let mut progressed = false;
+        let mut max_done = 0u32;
+        let started = Instant::now();
+        while place.draft.is_some() && started.elapsed() < Duration::from_secs(10) {
+            place.poll(&ctx, Some(&state));
+            if let Some(job) = &place.draft {
+                saw_running = true;
+                max_done = max_done.max(job.progress.done());
+                if job.progress.done() >= 1 {
+                    progressed = true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        place.poll(&ctx, Some(&state));
+        println!(
+            "progressive preview finished in {:.1} ms, max observed done {max_done}",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(place.draft.is_none(), "the progressive preview finishes within its bounded budget");
+        assert!(saw_running || progressed || place.is_draft_shown(), "the progressive job ran and published");
+        assert!(place.picture().is_some(), "the accumulated preview picture is shown");
+        match place.stage() {
+            Stage::Done(run) => {
+                println!(
+                    "progressive preview picture {} x {}, done {}, total {}",
+                    run.width, run.height, run.done, run.total
+                );
+                assert!(run.done >= 1 && run.done <= 16, "the bounded budget kept 1..=16 samples: {}", run.done);
+                assert!(run.width <= 640 && run.height <= 360, "the preview stays within the progressive band");
+            }
+            other => panic!("a progressive preview finished as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_explicit_final_render_is_identical_under_every_performance_mode() {
+        // Y68: the performance mode changes preview policy only; Final Render keeps the exact
+        // requested resolution, samples and full-quality picture under Interactive/Balanced/Maximum.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to compare final renders across modes on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 4;
+        place.settings.auto_size = false;
+        place.settings.denoise = false;
+        let mut pictures = Vec::new();
+        for mode in PerformanceMode::ALL {
+            place.set_performance(mode);
+            place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("final starts");
+            place.wait(&ctx, Some(&state));
+            let kept = place.kept.as_ref().expect("the final picture is kept");
+            assert_eq!((kept.pictures.raw().width(), kept.pictures.raw().height()), (48, 32));
+            assert_eq!(kept.pictures.samples_taken(), 4, "the full sample count is kept");
+            pictures.push((kept.pictures.raw().clone(), kept.pictures.filtered().clone()));
+        }
+        assert_eq!(pictures[0], pictures[1], "Balanced and Interactive draw the same final picture");
+        assert_eq!(pictures[0], pictures[2], "Maximum does not degrade the final picture");
+        place.release(&state);
+    }
+
+    #[test]
+    fn preview_modes_use_the_interactive_and_progressive_batch_targets() {
+        // Y70/Y68: under the default Balanced performance mode camera drafts stay in the 8 ms
+        // interactive band and Progressive Preview uses the 16 ms Balanced band; both p95
+        // budgets stay inside 16 ms.
+        assert_eq!(
+            preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced),
+            r#final::INTERACTIVE_BATCH_TARGET
+        );
+        assert_eq!(
+            preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced),
+            r#final::PROGRESSIVE_BATCH_TARGET
+        );
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced), Duration::from_millis(16));
+        assert!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced) <= Duration::from_millis(16));
+        assert_eq!(r#final::DEFAULT_BATCH_TARGET, r#final::PROGRESSIVE_BATCH_TARGET);
+    }
+
+    #[test]
+    fn a_still_live_pane_promotes_to_progressive_and_new_movement_returns_interactive() {
+        // Y66: opening a pane is Interactive Preview; after 800 ms of stillness (inside the
+        // 600–1000 ms band) it promotes to Progressive Preview; a new movement returns Interactive.
+        let mut place = RenderPlace::live_pane();
+        place.started = true;
+        assert_eq!(place.preview_mode(), PreviewMode::Interactive, "a pane opens in Interactive Preview");
+        let start = Instant::now();
+        place.still_since = Some(start);
+        assert!(!place.take_due_progressive(start + Duration::from_millis(600)), "still interactive at 600 ms");
+        assert!(!place.take_due_progressive(start + Duration::from_millis(799)), "not yet at 799 ms");
+        assert!(place.take_due_progressive(start + PROGRESSIVE_DELAY), "promotes at the 800 ms delay");
+        assert_eq!(place.preview_mode(), PreviewMode::Progressive, "Progressive Preview after stillness");
+
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 4.0, 2.0);
+        assert_eq!(place.preview_mode(), PreviewMode::Interactive, "movement returns to Interactive Preview");
+        assert!(!place.take_due_progressive(start + Duration::from_secs(5)), "a pending draft blocks promotion");
+        place.draft_due = None;
+        let moved_at = Instant::now();
+        assert!(place.take_due_progressive(moved_at + PROGRESSIVE_DELAY), "stillness promotes again");
+        assert_eq!(place.preview_mode(), PreviewMode::Progressive);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn the_persistent_worker_outlives_draft_progressive_and_final_without_a_restart_storm() {
+        // Y66: one persistent worker thread serves Interactive, Progressive and Final requests in
+        // the same place; the thread id and the tracer build count do not change between them.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the persistent render worker on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 1;
+        place.settings.auto_size = false;
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        while place.draft.is_some() {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let thread_id = place.worker_thread_id().expect("the persistent worker exists");
+        let builds = place.tracer_builds().expect("the worker tracks its tracer");
+        place.start_progressive(&ctx, Some(&state), frame.clone(), camera, 1).expect("progressive starts");
+        while place.draft.is_some() {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(place.worker_thread_id(), Some(thread_id), "Progressive reuses the same worker thread");
+        assert_eq!(place.tracer_builds(), Some(builds), "Progressive reuses the same tracer");
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("final starts");
+        place.wait(&ctx, Some(&state));
+        assert_eq!(place.worker_thread_id(), Some(thread_id), "Final reuses the same worker thread");
+        assert_eq!(place.tracer_builds(), Some(builds), "Final reuses the same tracer");
+        assert!(!place.stage().is_running(), "the final run finished on that worker");
+        place.release(&state);
+    }
+    #[test]
+    fn reset_adjustments_returns_neutral_values_and_kept_mix_without_tracing() {
+        let mut place = RenderPlace::new();
+        hold(&mut place);
+        place.settings.exposure = 2.0;
+        place.settings.look_curve = LookCurve::Agx;
+        place.settings.temperature = 9000.0;
+        place.settings.tint = 20.0;
+        place.settings.contrast = 130.0;
+        place.settings.denoise = false;
+        place.settings.denoise_strength = 25.0;
+        place.mix = Some(MixState {
+            lights: vec![MixLightState {
+                id: 7,
+                on: false,
+                strength: 2.5,
+                colour: [0.2, 0.3, 0.4],
+                base: [1.0, 0.9, 0.8],
+            }],
+        });
+        assert!(place.denoise_available(), "hold keeps a filtered pair");
+        assert!(!place.reset_adjustments(None), "no device means no immediate texture rewrite");
+        assert_eq!(place.settings.exposure, 1.0);
+        assert!(place.settings.look_is_neutral());
+        assert!(place.settings.denoise);
+        assert_eq!(place.settings.denoise_strength, 100.0);
+        let light = &place.mix.as_ref().expect("the kept mix stays until another run").lights[0];
+        assert!(light.on && (light.strength - 1.0).abs() < f32::EPSILON);
+        assert_eq!(light.colour, light.base);
+        assert!(place.kept.as_ref().expect("kept").filtered_available);
+    }
+
+    #[test]
+    fn overlay_preview_respects_frame_cap_chosen_samples_and_budget() {
+        // Y69: the overlay follows the chosen quality samples and time budget through the preview
+        // pipeline, caps its side to the on-screen frame, and keeps interactive at one sample.
+        let mut place = RenderPlace::overlay();
+        let mut settings = Settings::draft();
+        settings.width = 1920;
+        settings.height = 1080;
+        settings.samples = 8;
+        settings.budget_seconds = 0;
+        settings.performance = PerformanceMode::Balanced;
+        place.prepare_overlay(settings.clone(), OverlayLimits { long_side: 320, samples: 8, budget_seconds: None });
+        assert_eq!(place.overlay_preview_plan(WorkKind::Interactive), (320, 1, PROGRESSIVE_TIME_BUDGET_SECONDS));
+        assert_eq!(place.overlay_preview_plan(WorkKind::Progressive), (320, 8, PROGRESSIVE_TIME_BUDGET_SECONDS));
+        // A large frame lets the adaptive band win over the frame cap.
+        place.prepare_overlay(
+            settings.clone(),
+            OverlayLimits { long_side: 1280, samples: 32, budget_seconds: Some(5.0) },
+        );
+        assert_eq!(place.overlay_preview_plan(WorkKind::Progressive), (PROGRESSIVE_LONG_SIDE, 32, 5.0));
+        // A tiny frame still respects the tracer's floor.
+        place.prepare_overlay(settings, OverlayLimits { long_side: 1, samples: 4096, budget_seconds: Some(0.5) });
+        let (side, samples, budget) = place.overlay_preview_plan(WorkKind::Progressive);
+        assert_eq!(side, r#final::MIN_SIDE, "the cap clamps to the tracer's minimum side");
+        assert_eq!(samples, 4096, "a chosen sample count reaches the progressive request");
+        assert_eq!(budget, 0.5, "a chosen time budget reaches the preview settings");
+    }
+
+    #[test]
+    fn clearing_an_overlay_cancels_and_drops_its_run_and_picture_state() {
+        // Y69: Cancel/Clear/auto-clear drop the overlay's run and picture but keep the persistent
+        // worker, so the next overlay does not rebuild the tracer.
+        let mut place = RenderPlace::overlay();
+        place.prepare_overlay(Settings::draft(), OverlayLimits { long_side: 480, samples: 8, budget_seconds: None });
+        place.hold_test_draft();
+        assert!(place.overlay_is_running());
+        place.clear_overlay(None);
+        assert!(!place.overlay_is_running());
+        assert!(place.overlay_run().is_none(), "no stale progress is left behind");
+        assert!(place.picture().is_none());
+        assert_eq!(place.stage(), Stage::Idle);
+    }
+
+    #[test]
+    fn an_overlay_only_promotes_progressive_when_it_has_samples_to_accumulate() {
+        let mut place = RenderPlace::overlay();
+        place.prepare_overlay(Settings::draft(), OverlayLimits { long_side: 480, samples: 8, budget_seconds: None });
+        place.mode = PictureMode::Camera;
+        place.live_pane = true;
+        place.started = true;
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
+        let due = Instant::now() + Duration::from_millis(900);
+        assert!(place.take_due_overlay_progressive(due), "a chosen 8 samples promotes to progressive");
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
+        place.overlay_limits = Some(OverlayLimits { long_side: 480, samples: 1, budget_seconds: None });
+        assert!(!place.take_due_overlay_progressive(due), "one chosen sample needs no progressive run");
+        assert!(place.still_since.is_none(), "and stops the still-preview timer");
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn an_overlay_preview_caps_its_resolution_and_accumulates_to_the_chosen_samples() {
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to run an overlay preview");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::overlay();
+        let mut settings = Settings::draft();
+        settings.width = 1920;
+        settings.height = 1080;
+        settings.samples = 4;
+        settings.bounces = 8;
+        settings.auto_size = false;
+        settings.denoise = false;
+        settings.global_light = false;
+        place.prepare_overlay(settings, OverlayLimits { long_side: 320, samples: 4, budget_seconds: Some(5.0) });
+        place.start_overlay_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the overlay draft starts");
+        place.wait(&ctx, Some(&state));
+        let draft = place.overlay_run().expect("the overlay draft finished");
+        assert_eq!(draft.done, 1, "the draft is one sample");
+        let picture = place.picture().expect("the draft published a picture");
+        assert_eq!(picture.width.max(picture.height), 320, "the frame cap limits the preview long side");
+        assert_eq!(
+            u64::from(picture.width) * 1080,
+            u64::from(picture.height) * 1920,
+            "the overlay preview keeps the camera film aspect"
+        );
+        let due = Instant::now() + Duration::from_millis(900);
+        assert!(place.take_due_overlay_progressive(due), "the still overlay promotes to progressive");
+        place.start_overlay_progressive(&ctx, Some(&state), frame, camera, 1).expect("the overlay progressive starts");
+        place.wait(&ctx, Some(&state));
+        let run = place.overlay_run().expect("the progressive preview finished");
+        assert_eq!(run.total, 4, "it accumulates toward the chosen sample count");
+        assert!((1..=4).contains(&run.done), "and reports the samples it took: {}", run.done);
+        assert_eq!(
+            place.picture().expect("progressive picture").width.max(place.picture().expect("picture").height),
+            320
+        );
+        place.clear_overlay(Some(&state));
+        assert!(place.picture().is_none(), "clearing hands the overlay picture texture back");
+        assert_eq!(place.stage(), Stage::Idle);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn fast_overlay_timing_probe_reports_first_picture_done_cancel_and_ui_frame() {
+        use std::time::Instant;
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the fast overlay on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let workspace = testkit::scratch_dir("overlay-timing").join("settings.json");
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: model::Placement::new(geom::DVec3::new(450.0, 900.0, 1000.0), geom::DQuat::IDENTITY)
+                .expect("a placement"),
+            projection: model::CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera params");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("camera created")
+            .created_id()
+            .expect("a camera id");
+        session
+            .dispatch(
+                engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                    .expect("active camera params"),
+            )
+            .expect("camera active");
+        let mut app =
+            crate::App::test_app(&ctx, Some(state.clone()), workspace, ui::settings::Settings::default(), session)
+                .expect("the app builds");
+        {
+            let document = app.tabs.active_mut();
+            let active = document.layout.active();
+            document
+                .layout
+                .leaf_mut(active)
+                .expect("the active leaf exists")
+                .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.samples = 8;
+            render.bounces = 8;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            let waited = Instant::now();
+            while !document.render_overlay.place().has_tracer() && waited.elapsed() < Duration::from_secs(10) {
+                document.render_overlay.place_mut().poll(&ctx, Some(&state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let frame_once = |app: &mut crate::App, ctx: &egui::Context| -> Duration {
+            let started = Instant::now();
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events: Vec::new(), ..Default::default() },
+                |ui| {
+                    let _ = app.frame(ui);
+                },
+            );
+            output.textures_delta.clear();
+            started.elapsed()
+        };
+        let _ = frame_once(&mut app, &ctx);
+        let started = Instant::now();
+        app.tabs.active_mut().start_render_overlay(&ctx, Some(&state), ui::TransformMode::Select, None);
+        let mut first = None;
+        let mut worst_ui = Duration::ZERO;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut done_at = None;
+        while Instant::now() < deadline {
+            worst_ui = worst_ui.max(frame_once(&mut app, &ctx));
+            let document = app.tabs.active();
+            if first.is_none() && document.render_overlay.place().picture().is_some() {
+                first = Some(started.elapsed());
+            }
+            if let Some(run) = document.render_overlay.place().overlay_run()
+                && !document.render_overlay.place().overlay_is_running()
+                && run.done >= 8
+            {
+                done_at = Some(started.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let first = first.expect("the overlay publishes a first picture");
+        let done = done_at.expect("the overlay reaches 8 samples");
+        // Clear/Cancel control cost: the UI action cancels and drops the overlay state immediately;
+        // the worker stops at its existing batch boundary (Y65/Y70 cancel budget).
+        app.tabs.active_mut().start_render_overlay(&ctx, Some(&state), ui::TransformMode::Select, None);
+        let cancel_started = Instant::now();
+        app.tabs.active_mut().clear_render_overlay_with(Some(&state));
+        let cancel = cancel_started.elapsed();
+        println!(
+            "fast overlay: first picture {:.1} ms, done {:.1} ms, cancel/clear {:.2} ms, worst UI frame {:.2} ms",
+            first.as_secs_f64() * 1000.0,
+            done.as_secs_f64() * 1000.0,
+            cancel.as_secs_f64() * 1000.0,
+            worst_ui.as_secs_f64() * 1000.0
+        );
+        assert!(first <= Duration::from_millis(150), "the first overlay picture is within 150 ms: {first:?}");
+        assert!(worst_ui <= Duration::from_millis(33), "the overlay UI frame stays under 33 ms: {worst_ui:?}");
+        app.tabs.active_mut().release_target();
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_raw_render_reports_denoise_unavailable_and_a_denoised_rerun_restores_it() {
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to check the denoise kept pair on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 4;
+        place.settings.auto_size = false;
+        place.settings.denoise = false;
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("raw run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        assert!(!place.denoise_available(), "a raw render keeps no filtered copy to blend");
+        place.settings.denoise = true;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("denoised run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(place.denoise_available(), "rendering again with Denoise on keeps the filtered pair");
+        place.release(&state);
     }
 }

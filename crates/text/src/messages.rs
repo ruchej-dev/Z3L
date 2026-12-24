@@ -871,6 +871,18 @@ messages! {
         "{} and {} share volume.",
         "{} и {} занимают один объём."
     ],
+    FindingHardwareInsidePanel = [
+        "{} passes through {} outside any cutout, groove, milling or bore the panel declares.",
+        "{} проходит сквозь {} вне выреза, паза, фрезеровки или отверстия, объявленных панелью."
+    ],
+    FindingHardwareOverlap = [
+        "{} and {} share volume.",
+        "{} и {} занимают один объём."
+    ],
+    FindingApproximateOverlap = [
+        "{} and {} overlap within a coarse box reading (geometry was not resolved exactly).",
+        "{} и {} пересекаются по грубой оценке коробками (геометрия не разрешена точно)."
+    ],
     FindingShelfWide = [
         "{} is {} mm wider than its {} mm opening.",
         "{} шире своего проёма на {} мм (проём {} мм)."
@@ -1241,6 +1253,23 @@ messages! {
     NumberInvalid = ["enter a number", "введите число"],
     NumberDivideByZero = ["cannot divide by zero", "деление на ноль невозможно"],
     NumberOverflow = ["the result is too large", "результат слишком велик"],
+    NumberNonFinite = ["the result is not a finite number", "результат не является конечным числом"],
+    ExpressionUnknownFunction = ["unknown function", "неизвестная функция"],
+    ExpressionUnknownVariable = ["unknown variable", "неизвестная переменная"],
+    ExpressionUnknownUnit = ["unknown unit", "неизвестная единица"],
+    ExpressionUnitMismatch = ["the units do not match", "единицы несовместимы"],
+    ExpressionArguments = ["wrong number of arguments", "неверное число аргументов"],
+    ExpressionTooLong = ["the expression is too long", "слишком длинное выражение"],
+    ExpressionTooDeep = ["the expression is too deeply nested", "слишком глубокая вложенность выражения"],
+    ExpressionTooMany = ["too many expressions or variables", "слишком много выражений или переменных"],
+    ExpressionDomain = [
+        "the calculation is outside the function's domain",
+        "вычисление вне области определения функции"
+    ],
+    ExpressionAngleUnit = [
+        "sin, cos and tan need an angle in deg or rad",
+        "sin, cos и tan требуют угол в deg или rad"
+    ],
     Pivot = ["Pivot", "Точка вращения"],
     PivotNotEditable = ["The stored pivot is not editable.", "Сохранённую точку вращения нельзя редактировать."],
     Center = ["Center", "Центр"],
@@ -1309,6 +1338,50 @@ messages! {
         "Проведите прямоугольник, чтобы задать область рендера; колесо приближает, правая кнопка двигает картинку"
     ],
     RenderDraftBadge = ["Draft preview", "Черновик"],
+    RenderOverlayQuick = ["Quick render", "Быстрый рендер"],
+    RenderOverlayQuickHint = [
+        "Draw a quick preview of this camera frame inside the view; the scene and the document are not changed",
+        "Быстро построить превью этого кадра камеры прямо в виде; сцена и документ не изменяются"
+    ],
+    RenderOverlayQuickPinnedHint = [
+        "Draw a quick preview of this pinned camera frame inside the view; the scene and the document are not changed",
+        "Быстро построить превью этого закреплённого кадра камеры прямо в виде; сцена и документ не изменяются"
+    ],
+    RenderOverlayQuickBusyHint = [
+        "A preview is already open for this camera; use the strip to cancel, hide, render again or clear it",
+        "Превью этого кадра уже открыто; отмените, скройте, перерисуйте или очистите его на полосе"
+    ],
+    RenderOverlayCancelHint = [
+        "Stop the in-flight preview and drop its partial plate",
+        "Остановить идущий расчёт превью и убрать частичное изображение"
+    ],
+    RenderOverlayAgain = ["Render again", "Перерисовать"],
+    RenderOverlayAgainHint = [
+        "Draw the current scene and render settings again inside this camera frame",
+        "Заново построить текущую сцену и настройки рендера в этом кадре камеры"
+    ],
+    RenderOverlayHide = ["Hide", "Скрыть"],
+    RenderOverlayHideHint = [
+        "Hide the preview plate and badge; the picture and a running render are kept",
+        "Скрыть изображение и метку превью; картинка и идущий расчёт сохраняются"
+    ],
+    RenderOverlayShow = ["Show", "Показать"],
+    RenderOverlayShowHint = [
+        "Show the kept preview plate again without rendering it",
+        "Показать сохранённое превью снова без повторного расчёта"
+    ],
+    RenderOverlayClear = ["Clear render", "Очистить рендер"],
+    RenderOverlayClearHint = [
+        "Cancel the preview and remove its plate, returning to the plain camera view",
+        "Отменить превью и убрать изображение, вернувшись к обычному виду камеры"
+    ],
+    RenderOverlayReady = ["Ready", "Готово"],
+    RenderOverlayProgress = ["Rendering… {}", "Рендер… {}"],
+    RenderOverlayOutOfDate = [
+        "The scene or render settings changed — Render again redraws this preview.",
+        "Сцена или настройки рендера изменились — «Перерисовать» обновит это превью."
+    ],
+    RenderOverlayFailed = ["The preview stopped: {}", "Превью остановлено: {}"],
     RenderDraftNote = [
         "Draft preview while the camera moves; release to redraw the full picture",
         "Черновик для наведения камеры; после отпускания изображение перерисуется полностью"
@@ -1395,6 +1468,7 @@ messages! {
     RenderAreaFull = ["Whole scene", "Вся сцена"],
     RenderAreaCrop = ["Frame region", "Область кадра"],
     RenderAreaRegion = ["Around node", "Вокруг узла"],
+    RenderAreaNeedsPicture = ["Render first", "Сначала выполните рендер"],
     RenderCropX = ["X", "X"],
     RenderCropY = ["Y", "Y"],
     RenderCropWidth = ["Width", "Ширина"],
@@ -1455,8 +1529,8 @@ messages! {
         "Уточняет отфильтрованное изображение обученной сетью при следующем рендере; заметнее всего на 8–32 сэмплах"
     ],
     RenderNeuralOff = [
-        "Turn Denoise on to use the learned filter",
-        "Включите шумоподавление, чтобы использовать обученный фильтр"
+        "Turn Denoise on in Adjust to use the learned filter",
+        "Включите шумоподавление во вкладке «Коррекция», чтобы использовать нейрофильтр"
     ],
     RenderPreviewFit = ["Fit", "Вписать"],
     RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
@@ -1483,7 +1557,59 @@ messages! {
     ],
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
+    RenderTabSetup = ["Setup", "Настройка"],
+    RenderTabAdjust = ["Adjust", "Коррекция"],
+    RenderCardShot = ["Shot", "Кадр"],
+    RenderCardBrightnessColour = ["Brightness and colour", "Яркость и цвет"],
+    RenderCardNoise = ["Noise", "Шум"],
+    RenderCardEffects = ["Effects", "Эффекты"],
+    RenderSize = ["Size", "Размер"],
+    RenderQuality = ["Quality", "Качество"],
+    RenderQualityDraft = ["Draft", "Черновик"],
+    RenderQualityGood = ["Good", "Хорошее"],
+    RenderQualityFinal = ["Final", "Финал"],
+    RenderQualityCustom = ["Custom", "Своё"],
+    RenderQualityDraftHint = ["8 samples, 8 bounces", "8 сэмплов, 8 отражений"],
+    RenderQualityGoodHint = ["32 samples, 24 bounces", "32 сэмпла, 24 отражения"],
+    RenderQualityFinalHint = ["512 samples, 24 bounces", "512 сэмплов, 24 отражения"],
+    RenderQualityCustomHint = ["Advanced values differ from the quality presets", "Параметры «Дополнительно» отличаются от пресетов качества"],
+    RenderAdjustDisabled = ["Render first", "Сначала выполните рендер"],
+    RenderAdjustDisabledHint = [
+        "Render a picture before adjusting its colour and noise",
+        "Сначала выполните рендер, чтобы корректировать цвет и шум"
+    ],
+    RenderResetAdjustments = ["Reset adjustments", "Сбросить коррекцию"],
+    RenderResetAdjustmentsHint = [
+        "Reset exposure, look, noise and kept light mix to their defaults without tracing",
+        "Сбросить экспозицию, тон, шум и смесь света к значениям по умолчанию без расчёта"
+    ],
+    RenderDenoiseNeedsRender = [
+        "The kept picture has no denoised copy. Render again to apply Denoise.",
+        "У готового изображения нет отфильтрованной копии. Выполните рендер снова, чтобы применить шумоподавление."
+    ],
+    RenderOutOfDate = ["Out of date", "Устарело"],
+    RenderEnvironmentPickerHint = [
+        "Choose a standard map by its preview, or a custom .hdr file",
+        "Выберите стандартную карту по превью или свой файл .hdr"
+    ],
+    RenderCardSaveOptions = ["Save options", "Параметры сохранения"],
     RenderSamples = ["Samples", "Сэмплы"],
+    RenderPerformanceMode = ["Performance", "Производительность"],
+    RenderPerformanceInteractive = ["Interactive", "Интерактивный"],
+    RenderPerformanceBalanced = ["Balanced", "Сбалансированный"],
+    RenderPerformanceMaximum = ["Maximum", "Максимум"],
+    RenderPerformanceInteractiveHint = [
+        "Preview: 8 ms GPU batches, smallest adaptive preview (320–480 px, up to 15 FPS). Final Render is never reduced.",
+        "Превью: батчи GPU 8 мс, наименьшее адаптивное превью (320–480 px, до 15 кадр/с). Финальный рендер не ухудшается."
+    ],
+    RenderPerformanceBalancedHint = [
+        "Preview: 8 ms interactive and 16 ms progressive GPU batches, adaptive 320–960 px (up to 10 FPS). Default; Final Render is never reduced.",
+        "Превью: батчи GPU 8 мс для интерактива и 16 мс для прогрессива, адаптивно 320–960 px (до 10 кадр/с). По умолчанию; финальный рендер не ухудшается."
+    ],
+    RenderPerformanceMaximumHint = [
+        "Preview: 256 ms GPU batches for throughput, adaptive up to 960 px (up to 2 FPS). Final Render keeps full quality and its own explicit target.",
+        "Превью: батчи GPU 256 мс для пропускной способности, адаптивно до 960 px (до 2 кадр/с). Финальный рендер сохраняет полное качество и собственную явную цель."
+    ],
     RenderTimeBudget = ["Time budget", "Бюджет времени"],
     RenderBounces = ["Bounces", "Отражения"],
     RenderBouncesHint = [
@@ -1511,6 +1637,29 @@ messages! {
     ],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
+    RenderVolume = ["Volume", "Объём"],
+    RenderVolumeEnable = ["Fog and light shafts", "Туман и световые лучи"],
+    RenderVolumeHint = [
+        "Global haze lit by the sun and point lamps; off leaves the picture unchanged",
+        "Глобальная дымка, освещённая солнцем и точечными лампами; выкл. оставляет изображение без изменений"
+    ],
+    RenderVolumeDensity = ["Density", "Плотность"],
+    RenderVolumeDensityHint = [
+        "Extinction per metre, 0 to 2 1/m; higher makes the haze thicker",
+        "Ослабление на метр, от 0 до 2 1/м; выше — дымка гуще"
+    ],
+    RenderVolumeColor = ["Colour", "Цвет"],
+    RenderVolumeColorHint = ["Linear RGB scattering tint of the haze", "Линейный RGB оттенок рассеяния дымки"],
+    RenderVolumeBrightness = ["Brightness", "Яркость"],
+    RenderVolumeBrightnessHint = [
+        "Multiplier on the scattered light, 0 to 400 %",
+        "Множитель рассеянного света, от 0 до 400 %"
+    ],
+    RenderVolumeAnisotropy = ["Anisotropy", "Анизотропия"],
+    RenderVolumeAnisotropyHint = [
+        "Henyey-Greenstein g: positive makes forward light shafts, negative scatters back",
+        "Хеньи-Гринштейн g: положительная усиливает лучи вперёд, отрицательная рассеивает назад"
+    ],
     RenderCardLook = ["Look", "Тон"],
     RenderLookCurve = ["Curve", "Кривая"],
     RenderLookCurveFilmic = ["Filmic", "Плёночная"],
@@ -1526,6 +1675,7 @@ messages! {
     RenderLookAberration = ["Aberration", "Аберрация"],
     RenderSave = ["Save", "Сохранение"],
     RenderSaveAs = ["Save as…", "Сохранить как…"],
+    RenderSaveButton = ["Save…", "Сохранить…"],
     RenderSaveNothing = ["Nothing to save until Render draws a picture.", "Сохранять нечего, пока «Рендерить» не построит изображение."],
     RenderSavedTo = ["Saved to {}", "Записано в {}"],
     RenderSaveFailed = ["The picture could not be saved: {}", "Изображение не удалось сохранить: {}"],
@@ -1542,8 +1692,8 @@ messages! {
     RenderEstimate = ["about {} left", "осталось около {}"],
     RenderNoPicture = ["Press Render to draw the scene.", "Нажмите «Рендерить», чтобы построить изображение."],
     RenderPictureOlder = [
-        "The picture is {} × {} at {} samples; Render draws the numbers above.",
-        "Изображение {} × {} при {} сэмплах; «Рендерить» построит указанное выше."
+        "The picture is out of date; Render draws the current settings.",
+        "Изображение устарело; «Рендерить» перерисует его с текущими настройками."
     ],
     RenderCardOutput = ["Output", "Вывод"],
     RenderCardQuality = ["Quality", "Качество"],
@@ -2197,6 +2347,22 @@ messages! {
         "Make a record under that number",
         "Создать запись с этим номером"
     ],
+    MaterialShowNoSelector = [
+        "Name a material by id or exact name.",
+        "Укажите материал по номеру или точному имени."
+    ],
+    MaterialShowMissingId = [
+        "No material with id {} is in the library.",
+        "В библиотеке нет материала с номером {}."
+    ],
+    MaterialShowMissingName = [
+        "No material is named \"{}\" in the library.",
+        "В библиотеке нет материала с именем «{}»."
+    ],
+    MaterialShowAmbiguousName = [
+        "More than one material is named \"{}\" (ids {}); name the material by id.",
+        "Несколько материалов называются «{}» (номера {}); укажите материал по номеру."
+    ],
     ChoosePictureTitle = ["Choose a decor picture", "Выбрать картинку декора"],
 
     // ── Home ────────────────────────────────────────────────────────────────
@@ -2554,22 +2720,145 @@ messages! {
     CatalogueAnyKind = ["All kinds", "Все виды"],
     CatalogueUnfiled = ["Unfiled", "Без папки"],
     CatalogueMatched = ["{} matched", "{} найдено"],
+    CatalogueMatchedOf = ["{} of {} matched", "{} из {} найдено"],
     CatalogueNothingMatched = ["No record matches", "Ни одна запись не подходит"],
+    CatalogueDirty = ["Unsaved changes", "Не сохранено"],
+    CatalogueRevision = ["Revision {}", "Ревизия {}"],
+    CatalogueRegistrySearch = ["Search registries", "Поиск по реестрам"],
+    CatalogueRegistryMatched = ["{} of {} rows", "{} из {} строк"],
+    CatalogueRegistryMain = ["Main", "Основное"],
+    CatalogueRegistryTechnical = ["Technical", "Техническое"],
+    CatalogueRegistryStandards = ["Workshop standards", "Стандарты мастерской"],
+    CatalogueSearchNameHint = [
+        "Latin letters, digits and dashes; unique among its kind",
+        "Латиница, цифры и дефисы; уникально среди своего вида"
+    ],
+    CatalogueSearchNameInvalid = ["Use Latin letters, digits and dashes", "Используйте латиницу, цифры и дефисы"],
+    CatalogueSearchNameTaken = ["Search name `{}` is already used by another row", "Имя для поиска `{}` уже занято другой строкой"],
+    CatalogueAddFieldOption = ["Add field…", "Добавить поле…"],
+    CatalogueAddGroupOption = ["Add group…", "Добавить группу…"],
+    CatalogueAddValue = ["Add value", "Добавить значение"],
+    CatalogueNoFields = ["No fields yet", "Полей пока нет"],
+    CatalogueFromGroups = ["From groups: {}", "Из групп: {}"],
+    CatalogueFieldGroupHint = [
+        "Its fields are added to the kind when the catalogue loads",
+        "Поля группы добавляются виду при загрузке справочника"
+    ],
+    CatalogueNoDefaultForType = ["No default value for this type", "Значения по умолчанию для этого типа нет"],
+    CatalogueDefaultValue = ["Default value", "Значение по умолчанию"],
+    CatalogueListOfValues = ["List of values", "Список значений"],
+    CatalogueFieldNoParameters = ["No settings for this type", "Для этого типа настроек нет"],
+    CatalogueTypeNameLength = ["Length", "Длина"],
+    CatalogueTypeNameNumber = ["Number", "Число"],
+    CatalogueTypeNameCount = ["Count", "Счёт"],
+    CatalogueTypeNameText = ["Text", "Текст"],
+    CatalogueTypeNameEnum = ["One of a list", "Одно из списка"],
+    CatalogueTypeNameBool = ["Yes or no", "Да или нет"],
+    CatalogueTypeNameMoney = ["Price", "Цена"],
+    CatalogueTypeNameRef = ["Another record", "Другая запись"],
+    CatalogueTypeNameRule = ["Rule", "Правило"],
+    CatalogueTypeNameDate = ["Date", "Дата"],
+    CatalogueTypeNameColor = ["Colour", "Цвет"],
+    CatalogueTypeNameAsset = ["File in the package", "Файл в пакете"],
+    CatalogueQuantityLength = ["Length", "Длина"],
+    CatalogueQuantityArea = ["Area", "Площадь"],
+    CatalogueQuantityVolume = ["Volume", "Объём"],
+    CatalogueQuantityMass = ["Mass", "Масса"],
+    CatalogueQuantityDensity = ["Density", "Плотность"],
+    CatalogueQuantityAngle = ["Angle", "Угол"],
+    CatalogueQuantityCount = ["Count", "Счёт"],
+    CatalogueQuantityTime = ["Time", "Время"],
+    CatalogueTraitSheet = ["Bought as a sheet", "Покупается листом"],
+    CatalogueTraitLinear = ["Bought by length", "Покупается по длине"],
+    CatalogueTraitPiece = ["Bought by the piece or set", "Покупается поштучно или наборами"],
+    CatalogueTraitBanded = ["Can be edge-banded", "Можно кромить"],
+    CatalogueTraitNestable = ["Nested from a sheet", "Раскраивается из листа"],
+    CatalogueTraitConsumable = ["Consumable", "Расходник"],
+    CatalogueTraitBought = ["Bought finished", "Покупается готовым"],
+    CatalogueTraitShop = ["Made in the shop", "Изготавливается в цеху"],
+    CatalogueTraitPriceSheet = ["Priced per sheet", "Цена за лист"],
+    CatalogueTraitPriceMetre = ["Priced per metre", "Цена за метр"],
+    CatalogueTraitPricePiece = ["Priced per piece", "Цена за штуку"],
+    CatalogueTraitPriceSet = ["Priced per set", "Цена за набор"],
+    CatalogueTraitExpandable = ["Can carry a part model", "Может нести модель детали"],
+    CatalogueTraitSaw = ["Saw blade", "Пильный диск"],
+    CatalogueTraitRouter = ["Router bit", "Фреза"],
+    CatalogueTraitDrill = ["Drill", "Сверло"],
+    CatalogueMinimumMm = ["Minimum, mm", "Минимум, мм"],
+    CatalogueMaximumMm = ["Maximum, mm", "Максимум, мм"],
+    CatalogueMinimum = ["Minimum", "Минимум"],
+    CatalogueMaximum = ["Maximum", "Максимум"],
+    CatalogueMaximumCount = ["Maximum count", "Максимум, шт."],
+    CatalogueMaximumChars = ["Maximum characters", "Максимум символов"],
+    CatalogueValues = ["Values", "Значения"],
+    CatalogueUnit = ["Unit", "Единица"],
+    CatalogueTopLevel = ["Top level", "Верхний уровень"],
+    CatalogueUnknownField = ["Unknown field {}", "Неизвестное поле {}"],
+    CatalogueAllFieldsAdded = ["All fields are already added", "Все поля уже добавлены"],
+    CatalogueAllGroupsAdded = ["All groups are already added", "Все группы уже добавлены"],
+    CatalogueNoWritablePackage = ["No writable package; connect a package of your own", "Нет пакета для записи; подключите собственный пакет"],
+    CatalogueErrorNumber = ["Enter a whole number", "Введите целое число"],
+    CatalogueErrorRange = ["Minimum must not exceed maximum", "Минимум не может быть больше максимума"],
+    CatalogueErrorScale = ["Scale must be a whole number above zero", "Масштаб — целое число больше нуля"],
+    CatalogueErrorDecimals = ["Decimals must be a whole number from 0 to 6", "Знаков после запятой — целое число от 0 до 6"],
+    CatalogueErrorValues = ["Add at least one value", "Добавьте хотя бы одно значение"],
+    CatalogueErrorDuplicateValue = ["Value `{}` is listed twice", "Значение `{}` указано дважды"],
+    CatalogueErrorUnit = ["Choose a unit for the number", "Выберите единицу для числа"],
+    CatalogueErrorUnitMissing = ["Unit `{}` is not in the registry", "Единицы `{}` нет в реестре"],
+    CatalogueErrorParent = ["A folder cannot sit inside itself or its subfolder", "Папка не может быть внутри себя или своей подпапки"],
+    CatalogueErrorEntriesEmpty = ["Add at least one field to the group", "Добавьте в группу хотя бы одно поле"],
+    CatalogueErrorDuplicateField = ["Field `{}` is listed twice", "Поле `{}` уже есть в группе"],
+    CatalogueErrorUnknownField = ["Field with number {} is not in the registry", "Поля с номером {} нет в реестре"],
+    CatalogueErrorDefault = ["Default value does not fit this field's type", "Значение по умолчанию не подходит к типу поля"],
+    CatalogueErrorUnknownGroup = ["Group `{}` is not in the registry", "Группы `{}` нет в реестре"],
+    CatalogueErrorPriceTraits = ["A kind buys at one price unit; keep one price trait", "Вид покупается в одной единице; оставьте один признак цены"],
+    CatalogueChooseUnit = ["Choose a unit", "Выберите единицу"],
+    CatalogueMoveUp = ["Move up", "Выше"],
+    CatalogueMoveDown = ["Move down", "Ниже"],
+    CatalogueYes = ["Yes", "Да"],
+    CatalogueNo = ["No", "Нет"],
+    CatalogueFieldOne = ["{} field", "{} поле"],
+    CatalogueFieldFew = ["{} fields", "{} поля"],
+    CatalogueFieldMany = ["{} fields", "{} полей"],
+    CatalogueGroupOne = ["{} group", "{} группа"],
+    CatalogueGroupFew = ["{} groups", "{} группы"],
+    CatalogueGroupMany = ["{} groups", "{} групп"],
+    CatalogueRegistryNothingMatched = ["No registry row matches", "Ни одна строка реестра не подходит"],
     CatalogueDecor = ["Decor", "Декор"],
     CatalogueThickness = ["Thickness", "Толщина"],
     CataloguePrice = ["Price", "Цена"],
     CatalogueFilter = ["Filter", "Фильтр"],
     CatalogueName = ["Name", "Название"],
-    CatalogueSlug = ["Slug", "Код"],
+    CatalogueSlug = ["Search name", "Имя для поиска"],
     CatalogueKind = ["Kind", "Вид"],
-    CatalogueIdentifier = ["Id", "Идентификатор"],
+    CatalogueIdentifier = ["Identifier", "Идентификатор"],
     CatalogueArchived = ["Archived", "Снят с производства"],
     CataloguePackage = ["Package", "Пакет"],
-    CatalogueProperties = ["Properties", "Свойства"],
+    CataloguePackageConnectedSection = ["Connected packages", "Подключённые пакеты"],
+    CataloguePackageAvailable = ["Available packages", "Доступные пакеты"],
+    CataloguePackageNoAvailable = ["No other package folder is available", "Других папок пакетов нет"],
+    CataloguePackageVersion = ["version {}", "версия {}"],
+    CataloguePackageRecords = ["{} records", "{} записей"],
+    CataloguePackageRulesCount = ["{} rules", "{} правил"],
+    CataloguePackageUpdated = ["updated —", "дата обновления —"],
+    CataloguePackageConnect = ["Connect", "Подключить"],
+    CataloguePackageDisconnect = ["Disconnect", "Отключить"],
+    CataloguePackageOpenFolder = ["Open folder", "Открыть папку"],
+    CataloguePackageConnected = ["Package `{}` connected", "Пакет `{}` подключён"],
+    CataloguePackageDisconnected = ["Package `{}` disconnected; its folder stays", "Пакет `{}` отключён; папка осталась"],
+    CatalogueConfirmDisconnect = [
+        "Disconnect package `{}`? Its folder stays on disk.",
+        "Отключить пакет `{}`? Папка останется на диске."
+    ],
+    CatalogueImportSetConfirm = [
+        "Importing a hardware set installs a new package into the catalogue.",
+        "Импорт набора фурнитуры установит новый пакет в справочник."
+    ],
+    CatalogueProperties = ["Fields", "Поля"],
     CataloguePickItem = ["Pick an item, or create one", "Выберите предмет или создайте новый"],
     CatalogueSaved = ["Saved, and the revision moved", "Сохранено, ревизия сменилась"],
     CatalogueNothingSaved = ["Nothing is saved yet", "Пока ничего не сохранено"],
-    CatalogueRequired = ["required", "обязательное"],
+    CatalogueRequired = ["Required", "Обязательное"],
     CatalogueReadOnly = ["read-only", "только чтение"],
     CatalogueEmpty = ["The catalogue carries no package", "В справочнике нет ни одного пакета"],
     CatalogueImportPrices = ["Import prices", "Импорт цен"],
@@ -2577,7 +2866,7 @@ messages! {
     CatalogueSetTitle = ["Choose a hardware set folder", "Выберите папку набора фурнитуры"],
     CatalogueNoRegistry = ["The catalogue declares no kind", "В справочнике не объявлено ни одного вида"],
     CatalogueKinds = ["Kinds", "Виды"],
-    CatalogueSets = ["Sets", "Наборы"],
+    CatalogueSets = ["Field groups", "Группы полей"],
     CatalogueUnits = ["Units", "Единицы"],
     CatalogueFolders = ["Folders", "Папки"],
     CatalogueRules = ["Rules", "Правила"],
@@ -2645,19 +2934,68 @@ messages! {
     CatalogueNewFolder = ["New folder", "Новая папка"],
     CatalogueSaveRegistry = ["Save row", "Сохранить строку"],
     CataloguePickRow = ["Pick a row below, or create one", "Выберите строку ниже или создайте новую"],
-    CatalogueCode = ["Code", "Код"],
-    CatalogueLabel = ["Label", "Название"],
-    CatalogueTraits = ["Traits", "Признаки"],
-    CatalogueEntries = ["Entries", "Свойства набора"],
-    CatalogueParent = ["Parent", "Родитель"],
+    CatalogueCode = ["Registry number", "Номер в реестре"],
+    CatalogueLabel = ["Name", "Название"],
+    CatalogueTraits = ["Behaviour", "Поведение"],
+    CatalogueEntries = ["Fields in the group", "Поля группы"],
+    CatalogueParent = ["Inside folder", "В папке"],
     CatalogueType = ["Type", "Тип"],
     CatalogueParams = ["Parameters", "Параметры"],
     CatalogueQuantity = ["Quantity", "Величина"],
-    CatalogueScale = ["Scale", "Масштаб"],
-    CatalogueDecimals = ["Decimals", "Знаков"],
+    CatalogueScale = ["Base units per unit", "Базовых единиц в единице"],
+    CatalogueDecimals = ["Decimal places", "Знаков после запятой"],
     CatalogueRegistrySaved = ["Registry saved, and the revision moved", "Реестр сохранён, ревизия сменилась"],
     CatalogueWhereToBuy = ["Where to buy", "Где купить"],
     CatalogueStockOnHand = ["On hand", "На складе"],
+    CatalogueSupplierQuotes = ["Supplier quotes", "Цены поставщиков"],
+    CatalogueAddQuote = ["Add quote", "Добавить котировку"],
+    CatalogueAddStock = ["Add stock", "Добавить склад"],
+    CatalogueOverlayEdit = ["Edit", "Изменить"],
+    CatalogueOverlaySource = ["Source", "Источник"],
+    CatalogueOverlayAmount = ["Amount", "Сумма"],
+    CatalogueOverlayCurrency = ["Currency", "Валюта"],
+    CatalogueOverlayDate = ["Date", "Дата"],
+    CatalogueOverlayDateHint = ["YYYY-MM-DD", "ГГГГ-ММ-ДД"],
+    CatalogueOverlayCount = ["Count", "Количество"],
+    CatalogueOverlayListNote = [
+        "Date and currency apply to every row of this source's list",
+        "Дата и валюта относятся ко всему списку этого источника"
+    ],
+    CatalogueOverlayCsvNote = [
+        "A new CSV import replaces this source's list",
+        "Новый CSV-импорт заменит список этого источника"
+    ],
+    CataloguePreferredSource = ["Preferred source", "Предпочтительный источник"],
+    CataloguePreferredNone = ["No preference", "Без предпочтения"],
+    CataloguePreferredHint = [
+        "Workshop preference; sorts suppliers on every record",
+        "Настройка мастерской; задаёт порядок поставщиков во всех записях"
+    ],
+    CataloguePreferredBadge = ["Preferred", "Предпочтительный"],
+    CataloguePreferredMissing = ["{} (not in this catalogue)", "{} (нет в этом справочнике)"],
+    CatalogueNoQuotes = ["No supplier quotes; add one below", "Котировок поставщиков нет; добавьте ниже"],
+    CatalogueNoStock = ["No stock counts; add one below", "Склада нет; добавьте ниже"],
+    CatalogueNoSupplierSystems = ["This package declares no supplier systems", "В пакете не объявлено ни одной системы поставщиков"],
+    CatalogueSaveRecordFirst = [
+        "Save the record before changing its quotes or stock",
+        "Сохраните запись, прежде чем менять котировки или склад"
+    ],
+    CatalogueQuoteSaved = ["Quote saved, and the revision moved", "Котировка сохранена, ревизия сменилась"],
+    CatalogueStockSaved = ["Stock saved, and the revision moved", "Склад сохранён, ревизия сменилась"],
+    CatalogueQuoteRemoved = ["Quote removed, and the revision moved", "Котировка удалена, ревизия сменилась"],
+    CatalogueStockRemoved = ["Stock removed, and the revision moved", "Склад удалён, ревизия сменилась"],
+    CatalogueConfirmRemoveQuote = ["Remove the quote from {} for `{}`?", "Удалить котировку {} для `{}`?"],
+    CatalogueConfirmRemoveStock = ["Remove the stock count from {} for `{}`?", "Удалить остаток {} для `{}`?"],
+    CatalogueOverlaySourceRequired = ["Choose a supplier system", "Выберите систему поставщика"],
+    CatalogueOverlayDuplicate = [
+        "{} already quotes this record in overlay `{}`",
+        "{} уже цитирует эту запись в оверлее `{}`"
+    ],
+    CatalogueOverlayCurrencyInvalid = ["`{}` is not a usable ISO 4217 currency code", "`{}` не является кодом валюты ISO 4217"],
+    CatalogueOverlayAmountInvalid = ["Enter an amount this currency can hold", "Укажите сумму, которую эта валюта может хранить"],
+    CatalogueOverlayAmountPrecision = ["Too many decimal places for {}", "Слишком много знаков после запятой для {}"],
+    CatalogueOverlayDateInvalid = ["`{}` is not a date; use YYYY-MM-DD", "`{}` не дата; используйте ГГГГ-ММ-ДД"],
+    CatalogueOverlayCountInvalid = ["Enter a whole count from 0 up", "Укажите целое неотрицательное количество"],
     CatalogueModel = ["Model", "Модель"],
     CatalogueChooseModelFile = ["Choose a model file…", "Выбрать файл модели…"],
     CatalogueNoModel = ["No model attached", "Модель не прикреплена"],
@@ -2679,12 +3017,52 @@ messages! {
         "Archive {} records? They leave the live list.",
         "Снять с производства {} записей? Они уйдут из активного списка."
     ],
+    CatalogueConfirmValues = [
+        "Write the changed fields into {} records?",
+        "Записать изменённые поля в {} записей?"
+    ],
+    CatalogueConfirmDeleteFolder = ["Delete folder `{}`?", "Удалить папку `{}`?"],
+    CatalogueUnsaved = ["Unsaved changes", "Несохранённые изменения"],
+    CatalogueUnsavedGuard = [
+        "Save or discard the changes to this record before you continue.",
+        "Сохраните или отмените изменения этой записи, чтобы продолжить."
+    ],
+    CatalogueSaveAndContinue = ["Save and continue", "Сохранить и продолжить"],
+    CatalogueDiscard = ["Discard changes", "Отменить изменения"],
     CatalogueConfirm = ["Confirm", "Подтвердить"],
     CatalogueAppearance = ["Render appearance", "Материал рендера"],
     CatalogueBase = ["Base", "Основа"],
     CatalogueFinish = ["Finish", "Отделка"],
     CatalogueNoFinish = ["No finish", "Без отделки"],
     CatalogueFinishNeedsBase = ["Choose a base material first", "Сначала выберите основу"],
+    CatalogueSectionMain = ["Main", "Основное"],
+    CatalogueSectionDimensions = ["Dimensions", "Размеры"],
+    CatalogueSectionPrice = ["Price and purchase", "Цена и закупка"],
+    CatalogueSectionRender = ["Render look", "Вид в рендере"],
+    CatalogueSectionModel = ["Model", "Модель"],
+    CatalogueSectionAdvanced = ["More", "Дополнительно"],
+    CatalogueDecorForCut = ["Decor (for cutting)", "Декор (для раскроя)"],
+    CatalogueArticle = ["Article", "Артикул"],
+    CatalogueSheetSize = ["Sheet size", "Размер листа"],
+    CatalogueDimensions = ["Dimensions", "Габариты"],
+    CatalogueSize = ["Size", "Размер"],
+    CatalogueSupplierStock = ["Supplier / stock", "Поставщик / склад"],
+    CataloguePriceColumn = ["Price / unit", "Цена / ед."],
+    CataloguePriceUnitSheet = ["sheet", "лист"],
+    CataloguePriceUnitMetre = ["m", "м"],
+    CataloguePriceUnitPiece = ["piece", "шт"],
+    CataloguePriceUnitSet = ["set", "комплект"],
+    CatalogueFieldRequired = ["{} ({}) is required", "Поле «{}» ({}) обязательно"],
+    CatalogueFieldInvalid = ["{} ({}): {}", "Поле «{}» ({}): {}"],
+    CatalogueNameRequired = ["Name is required", "Укажите название"],
+    CatalogueRenderBaseMissing = [
+        "Render base material {} is not in the library; choose another one.",
+        "Основного материала {} нет в библиотеке; выберите другой."
+    ],
+    CatalogueRenderFinishMissing = [
+        "Render finish material {} is not in the library; choose another one.",
+        "Материала отделки {} нет в библиотеке; выберите другой."
+    ],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
@@ -2739,6 +3117,7 @@ messages! {
     PriceNoCurrency = ["no currency in this package", "в пакете нет валюты"],
     PriceFresh = ["{} days old", "возраст {} дней"],
     PriceStale = ["{} days old, past the {} day limit", "{} дней, больше предела в {} дней"],
+    PriceExpired = ["Expired · {} days old (limit {})", "Истёк срок · {} дней (предел {})"],
     PriceUndated = ["no date", "даты нет"],
     PriceListTitle = ["Import a price list", "Импорт прайс-листа"],
     PriceListFiles = ["Price list (CSV)", "Прайс-лист (CSV)"],
@@ -2805,6 +3184,12 @@ messages! {
     ResetFiles = ["Reset file import", "Сбросить импорт файлов"],
     SectionShortcuts = ["Shortcuts", "Горячие клавиши"],
     SectionAssistant = ["Assistant", "Ассистент"],
+    SectionAbout = ["About", "О программе"],
+    AboutBuild = ["Build", "Сборка"],
+    AboutBuildHint = [
+        "Version, commit and scene file format of the running program.",
+        "Версия, коммит и формат файла сцены запущенной программы."
+    ],
     AttachChannel = ["Let a local agent reach this window", "Разрешить локальному агенту доступ к окну"],
     AgentCommand = ["Agent process", "Процесс агента"],
     AgentCommandHint = [
@@ -3030,6 +3415,7 @@ messages! {
     AssistantAgent = ["Agent", "Агент"],
     AssistantTool = ["Tool", "Инструмент"],
     AssistantNote = ["Note", "Заметка"],
+    AssistantError = ["Error", "Ошибка"],
     AssistantCopy = ["Copy", "Копировать"],
     AssistantWorking = ["The agent is working… {} s · request {}", "Агент работает… {} с · запрос {}"],
     AssistantWorkingStep = ["now: {}", "сейчас: {}"],
@@ -3069,9 +3455,159 @@ messages! {
     AssistantReasoning = ["Thinking", "Размышления"],
     AssistantReasoningHint = ["Show or hide the model's reasoning", "Показать или скрыть рассуждения модели"],
     AssistantReasoningNone = ["Reasoning: not reported by this backend", "Рассуждения: этот backend их не сообщает"],
+    AssistantStatusReady = ["Ready", "Готово"],
+    AssistantStatusThinking = ["Thinking…", "Думает…"],
+    AssistantStatusWaiting = ["Waiting for model…", "Ждёт ответа модели…"],
+    AssistantStatusExecuting = ["Executing {}…", "Выполняет {}…"],
+    AssistantStatusStopped = ["Stopped", "Остановлено"],
+    AssistantStatusError = ["Stopped: backend error", "Остановлено: ошибка backend"],
+    AssistantStatusIdleTimeout = ["Stopped: idle timeout", "Остановлено: тайм-аут ожидания"],
+    AssistantSendBusy = ["Stop the turn before sending", "Остановите ход перед отправкой"],
+    AssistantStatusLimit = ["Paused: reply limit {}", "Пауза: достигнут лимит ответов {}"],
+    AssistantStatusReplies = ["{} replies", "Ответов: {}"],
+    AssistantStatusTokens = ["turn {} · session {}", "ход {} · сеанс {}"],
+    AssistantStatusCost = ["cost {}", "стоимость {}"],
+    AssistantStatusWarning = ["Warning: turn {} reached {}", "Предупреждение: {} хода достиг {}"],
+    AssistantStatusNoStep = ["No step yet", "Шага пока нет"],
+    AssistantStatusChecklist = ["checklist {}", "план работы {}"],
+    AssistantMetricTokens = ["tokens", "токены"],
+    AssistantMetricCost = ["cost", "стоимость"],
+    AssistantDetails = ["Turn details", "Подробности хода"],
+    AssistantDetailsExpand = ["Details", "Подробнее"],
+    AssistantDetailsCollapse = ["Hide details", "Скрыть подробности"],
+    AssistantDetailsCostNone = ["Cost: not reported by this backend", "Стоимость: этот backend её не сообщает"],
+    AssistantDetailsTurnUsage = [
+        "Turn tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены хода: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantDetailsSessionUsage = [
+        "Session tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены сеанса: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantDetailsTurnCost = ["Turn cost: {}", "Стоимость хода: {}"],
+    AssistantDetailsSessionCost = ["Session cost: {}", "Стоимость сеанса: {}"],
+    AssistantLimitNotice = [
+        "Turn paused at the {}-reply limit. History is kept.",
+        "Ход приостановлен на лимите ответов {}. История сохранена."
+    ],
+    AssistantContinue = ["Continue", "Продолжить"],
+    AssistantContinueHint = [
+        "Continue the turn with a fresh reply allowance",
+        "Продолжить ход с новым запасом ответов"
+    ],
+    AssistantChats = ["Chats", "Чаты"],
+    AssistantChatsCount = ["Chats ({})", "Чаты ({})"],
+    AssistantChatsHint = [
+        "Saved chats — search, open, rename, pin or delete",
+        "Сохранённые чаты — поиск, открыть, переименовать, закрепить или удалить"
+    ],
+    AssistantChatSearch = ["Search chats…", "Поиск чатов…"],
+    AssistantChatSearchHint = [
+        "Search titles, projects, models and transcript text",
+        "Поиск по названию, проекту, модели и тексту переписки"
+    ],
+    AssistantChatNoMatch = ["No chats match", "Нет подходящих чатов"],
+    AssistantChatEmpty = [
+        "No saved chats yet. Chats are saved automatically.",
+        "Сохранённых чатов пока нет. Чаты сохраняются автоматически."
+    ],
+    AssistantChatCurrent = ["Current", "Текущий"],
+    AssistantChatOpen = ["Open", "Открыть"],
+    AssistantChatRename = ["Rename", "Переименовать"],
+    AssistantChatRenameHint = [
+        "Enter saves, Escape cancels; leave blank to follow the project or chat title",
+        "Enter сохраняет, Escape отменяет; пустое имя следует за проектом или названием чата"
+    ],
+    AssistantChatRenameField = ["Chat name", "Название чата"],
+    AssistantChatDelete = ["Delete", "Удалить"],
+    AssistantChatDeleteTitle = ["Delete “{}”?", "Удалить «{}»?"],
+    AssistantChatDeleteBody = [
+        "This saved chat and its transcript are removed permanently. The document is not changed.",
+        "Сохранённый чат и его переписка удаляются безвозвратно. Документ не меняется."
+    ],
+    AssistantChatDeleteConfirm = ["Delete chat", "Удалить чат"],
+    AssistantChatDeleteBusy = ["Stop the turn before deleting the current chat", "Остановите ответ перед удалением текущего чата"],
+    AssistantChatDeleteDone = ["Chat deleted", "Чат удалён"],
+    AssistantChatPin = ["Pin", "Закрепить"],
+    AssistantChatUnpin = ["Unpin", "Открепить"],
+    AssistantChatPinHint = ["Pinned chats are never pruned", "Закреплённые чаты никогда не удаляются автоматически"],
+    AssistantChatLocked = [
+        "This chat is open in another window; it is read-only here",
+        "Этот чат открыт в другом окне; здесь он только для чтения"
+    ],
+    AssistantChatBusyOpen = ["Stop the turn before switching chats", "Остановите ответ перед сменой чата"],
+    AssistantChatRestored = ["Restored the last chat", "Восстановлен последний чат"],
+    AssistantChatRecovered = [
+        "The transcript was recovered up to its last complete record",
+        "Переписка восстановлена до последней целой записи"
+    ],
+    AssistantChatProjectMismatch = [
+        "Saved with “{}”; the open project is “{}”",
+        "Сохранён с «{}»; открытый проект — «{}»"
+    ],
+    AssistantChatSaveError = ["Could not save the chat: {}", "Не удалось сохранить чат: {}"],
+    AssistantSavedChatsHeading = ["Saved chats", "Сохранённые чаты"],
+    AssistantSessionsRetention = ["Keep chats for", "Хранить чаты"],
+    AssistantSessionsRetentionOff = ["Keep forever", "Хранить всегда"],
+    AssistantSessionsRetentionHint = [
+        "Older chats are removed automatically; pinned chats are never pruned.",
+        "Старые чаты удаляются автоматически; закреплённые не удаляются."
+    ],
+    AssistantSessionsMaxCount = ["Limit saved chats to", "Ограничить число чатов"],
+    AssistantSessionsMaxSize = ["Limit stored size to", "Ограничить размер хранилища"],
+    AssistantSessionsDaysUnit = ["days", "дн."],
+    AssistantSessionsChatsUnit = ["chats", "чатов"],
+    AssistantSessionsMaUnit = ["MB", "МБ"],
+    AssistantSessionsPrune = ["Prune now", "Очистить сейчас"],
+    AssistantSessionsPruneConfirm = ["Prune eligible chats?", "Удалить подходящие чаты?"],
+    AssistantSessionsPruneBody = [
+        "Chats over the retention policy will be deleted. Pinned chats are never removed.",
+        "Чаты старше срока или сверх лимита будут удалены. Закреплённые чаты не удаляются."
+    ],
+    AssistantSessionsPruneAccept = ["Prune", "Очистить"],
+    AssistantSessionsPruneDone = [
+        "Removed {} chats ({} remaining, {} pinned)",
+        "Удалено чатов: {} (осталось {}, закреплено {})"
+    ],
+    AssistantSessionsPruneCancel = ["Cancel", "Отмена"],
+    AssistantSessionsStorePath = ["Stored in {}", "Хранилище: {}"],
+    AssistantSessionsPinnedExceeds = [
+        "Pinned chats exceed the configured limit; unpin some or raise the limit.",
+        "Закреплённые чаты превышают лимит; открепите часть или увеличьте лимит."
+    ],
+    AssistantLimitsHeading = ["Limits and control", "Лимиты и управление"],
+    AssistantLimitReplies = ["Limit replies per turn", "Ограничивать число ответов за ход"],
+    AssistantLimitRepliesHint = [
+        "Off: a turn runs until Stop. On: the turn pauses at the set number of model replies.",
+        "Выкл.: ход идёт до «Остановить». Вкл.: ход приостанавливается после заданного числа ответов модели."
+    ],
+    AssistantLimitRepliesField = ["Replies per turn", "Ответов за ход"],
+    AssistantLimitRepliesOff = ["Unlimited until Stop", "Без лимита до «Остановить»"],
+    AssistantLimitTokens = ["Warn at turn token threshold", "Предупреждать при пороге токенов за ход"],
+    AssistantLimitTokenField = ["Turn token threshold", "Порог токенов за ход"],
+    AssistantLimitCost = ["Warn at turn cost threshold", "Предупреждать при пороге стоимости за ход"],
+    AssistantLimitCostField = ["Turn cost threshold", "Порог стоимости за ход"],
+    AssistantLimitSoftHint = ["Warning only: the turn continues.", "Только предупреждение: ход продолжается."],
+    AssistantLimitCostHint = [
+        "Shown only when the backend reports cost.",
+        "Показывается, только если backend сообщает стоимость."
+    ],
+    AssistantIdleTimeout = ["Idle timeout", "Тайм-аут ожидания"],
+    AssistantIdleTimeoutHint = [
+        "Stop reading after this many seconds without bytes; this does not limit the whole answer.",
+        "Прекратить чтение после стольких секунд без байтов; это не ограничивает весь ответ."
+    ],
+    AssistantLimitsSafety = [
+        "Limits are off by default. Consent and dangerous-action confirmations are still asked, and Stop always works.",
+        "По умолчанию ограничений нет. Согласие на отправку и подтверждение опасных действий спрашиваются всегда, «Остановить» работает всегда."
+    ],
     AssistantInputHint = [
         "Enter sends · Shift+Enter adds a line",
         "Enter отправляет · Shift+Enter переносит строку"
+    ],
+    AssistantInputResize = [
+        "Resize message field — drag the top edge",
+        "Изменить высоту поля сообщения — потяните верхний край"
     ],
     AssistantRetry = ["Retry", "Повторить"],
     AssistantRetryHint = ["Send the last message again", "Отправить последнее сообщение ещё раз"],
@@ -3196,9 +3732,52 @@ messages! {
     AssistantFindings = ["Findings", "Замечания"],
     AssistantFindingsNone = ["No rule has a finding.", "Правила замечаний не нашли."],
     AssistantFindingsMore = ["and {} more", "и ещё {}"],
+    AssistantFindingsBadge = ["Findings {} · {}", "Замечания {} · {}"],
+    AssistantFindingsBadgeEmpty = ["Findings 0", "Замечания 0"],
+    AssistantFindingsErrorShort = ["{}E", "{}О"],
+    AssistantFindingsWarningShort = ["{}W", "{}П"],
+    AssistantFindingsInfoShort = ["{}I", "{}С"],
+    AssistantFindingsHint = [
+        "Findings: {} errors, {} warnings, {} info. Click to show or hide the list.",
+        "Замечания: ошибок {}, предупреждений {}, сведений {}. Нажмите, чтобы показать или скрыть список."
+    ],
+    AssistantFindingsTitle = ["Findings ({})", "Замечания ({})"],
+    AssistantFindingsRuleAll = ["All rules", "Все правила"],
+    AssistantFindingsNodes = ["nodes {}", "узлы {}"],
+    AssistantFindingsConnections = ["{} connections", "Соединений: {}"],
+    AssistantFindingsRepeated = ["{} findings", "Замечаний: {}"],
+    AssistantFindingsNoMatch = ["No finding matches the filter.", "Нет замечаний под этот фильтр."],
+    AssistantFindingsCommands = ["Commands: {}", "Команды: {}"],
+    AssistantFindingsSuggestFix = ["Suggest fix", "Предложить исправление"],
+    AssistantFindingsFixPlan = [
+        "Plan: {} command(s); nothing will be written.",
+        "План: команд — {}, ничего не будет записано."
+    ],
+    AssistantFindingsFixBuild = [
+        "Build: {} command(s) will apply as one undo entry.",
+        "Сборка: команд — {} будет применено одной записью истории."
+    ],
+    AssistantFindingsFixConfirmPlan = ["Run plan", "Показать план"],
+    AssistantFindingsFixConfirmBuild = ["Apply fix", "Применить исправление"],
     FindingSeverityError = ["Error", "Ошибка"],
     FindingSeverityWarning = ["Warning", "Предупреждение"],
     FindingSeverityInfo = ["Info", "Сведения"],
+    FindingsCheckScene = ["Check scene", "Проверить сцену"],
+    FindingsCheckHint = [
+        "Run the scene rules and show their findings.",
+        "Запустить правила сцены и показать замечания."
+    ],
+    FindingsSceneOk = ["Scene check: no findings.", "Проверка сцены: замечаний нет."],
+    FindingsSceneCount = ["Scene check: {}", "Проверка сцены: {}"],
+    StatusWarnings = ["{} warning(s)", "Предупреждений: {}"],
+    StatusFindings = ["{} finding(s): {}", "Замечаний: {} — {}"],
+    StatusWarningFirst = ["{} warning: {}", "Предупреждение: {}"],
+    FindingsLocation = [
+        "at ({}, {}, {}) mm, depth {} mm",
+        "в ({}, {}, {}) мм, глубина {} мм"
+    ],
+    FindingApproximateSuffix = [" (approximate)", " (приблизительно)"],
+    CommandWarningLine = ["{}: {} — {}", "{}: {} — {}"],
     AssistantPlanLine = [
         "Plan: {} would be created, {} changed, {} removed. Nothing is written.",
         "План: создать {}, изменить {}, удалить {}. Ничего не записано."
@@ -3215,10 +3794,6 @@ messages! {
     AssistantStoppedLine = [
         "The turn was stopped. The document is what the last answer left.",
         "Ход остановлен. Документ в том виде, каким его оставил последний ответ."
-    ],
-    AssistantBudgetLine = [
-        "The turn reached its call limit and stopped; the conversation is what it left.",
-        "Ход достиг предела вызовов и остановился; в разговоре то, что он успел."
     ],
     AssistantRepeatedLine = [
         "The same steps already ran in this turn; nothing was dispatched a second time.",
@@ -3303,8 +3878,27 @@ messages! {
     CmdSetActiveCamera = ["Set active camera", "Сделать камеру активной"],
     CmdSetCameraProjection = ["Set camera projection", "Задать проекцию камеры"],
     CmdSetCameraLens = ["Set camera lens", "Задать объектив камеры"],
+    CmdSetCameraLook = ["Set camera look", "Задать образ камеры"],
+    CmdClearCameraLook = ["Clear camera look", "Сбросить образ камеры"],
     CmdSetCameraSize = ["Set camera frame size", "Задать размер кадра камеры"],
     SectionLens = ["Lens", "Объектив"],
+    SectionLook = ["Look", "Образ"],
+    LookOff = ["Off (optical only)", "Выкл. (только оптика)"],
+    LookCurrent = ["Current: {}", "Текущий: {}"],
+    LookHint = [
+        "Visible in the final render and Adjust; the viewport stays optical.",
+        "Виден в финальном рендере и Adjust; вьюпорт остаётся оптическим."
+    ],
+    LookInvalid = ["This camera look is outside the accepted range.", "Этот образ камеры вне допустимого диапазона."],
+    LookTransmission = ["T-stop f/{} · transmission {}%", "Т-ступень f/{} · пропускание {}%"],
+    LookProfileNatural = ["Natural", "Естественный"],
+    LookProfileWarmPrint = ["Warm print", "Тёплая печать"],
+    LookProfileCoolClear = ["Cool clear", "Холодный ясный"],
+    LookProfileHighContrast = ["High contrast", "Высокий контраст"],
+    LookProfileMutedMatte = ["Muted matte", "Мягкий матовый"],
+    LookProfileMonochrome = ["Monochrome", "Монохром"],
+    RenderCameraLook = ["Camera look: {}", "Образ камеры: {}"],
+    RenderCameraLookOff = ["Camera look: off (optical only)", "Образ камеры: выкл. (только оптика)"],
     SectionCameraSize = ["Frame size", "Размер кадра"],
     CameraWidth = ["Width", "Ширина"],
     CameraHeight = ["Height", "Высота"],
@@ -3317,6 +3911,19 @@ messages! {
     LensFStop = ["F-stop", "Диафрагма"],
     LensSensor = ["Sensor height", "Высота сенсора"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
+    DepthOfFieldPreview = ["Depth-of-field preview", "Предпросмотр глубины резкости"],
+    DepthOfFieldLookThrough = [
+        "Look through this camera to preview depth of field.",
+        "Смотрите через эту камеру, чтобы увидеть глубину резкости."
+    ],
+    DepthOfFieldPerspective = [
+        "Depth-of-field preview needs a perspective camera.",
+        "Для предпросмотра глубины резкости нужна перспективная камера."
+    ],
+    DepthOfFieldPinhole = [
+        "A closed aperture (f-stop 0) blurs nothing.",
+        "Закрытая диафрагма (f/0) ничего не размывает."
+    ],
     FocusAuto = ["Auto-focus", "Автофокус"],
     SectionPresets = ["Camera presets", "Пресеты камер"],
     PresetSearch = ["Search presets", "Поиск пресетов"],
@@ -3327,6 +3934,11 @@ messages! {
     PresetInvalid = ["This camera preset is outside the camera's range.", "Этот пресет камеры вне допустимого диапазона."],
     FocusPick = ["Pick focus", "Указать фокус"],
     FocusPickHint = ["Click a surface in the viewport to set the focus.", "Щёлкните по поверхности во вьюпорте, чтобы задать фокус."],
+    FocusCursor = ["Focus under cursor", "Фокус под курсором"],
+    FocusCursorHint = [
+        "Focus the surface under the pointer in the camera view; the F key does the same.",
+        "Навести фокус на поверхность под курсором в виде из камеры; клавиша F делает то же."
+    ],
     FocusNoSurface = ["No solid surface lies along the camera's path.", "На пути камеры нет твёрдой поверхности."],
     FocusDistance = ["Focus {}", "Фокус {}"],
     LensRange = [
@@ -3831,6 +4443,51 @@ messages! {
         "Only a straight run shares a contact patch.",
         "Пятно контакта есть только у прямого участка."
     ],
+    UiActionOpenTarget = ["open {}", "открыть {}"],
+    UiActionPressTarget = ["press {}", "нажать {}"],
+    UiActionFocusTarget = ["focus {}", "фокус {}"],
+    UiActionTypeTarget = ["type into {}: {}", "ввод в {}: {}"],
+    UiActionSelectTarget = ["select {}", "выбрать {}"],
+    UiActionRevealTarget = ["reveal {}", "показать {}"],
+    UiActionHighlightTarget = ["highlight {}", "подсветить {}"],
+    UiTargetMissing = [
+        "No UI target with id `{}` is in the current snapshot; call `ui_inspect` and use an id it lists.",
+        "Цели интерфейса с id `{}` нет в текущем снимке; вызовите `ui_inspect` и используйте id из него."
+    ],
+    UiTargetDisabled = [
+        "UI target `{}` is disabled: {}",
+        "Цель интерфейса `{}` недоступна: {}"
+    ],
+    UiTargetHidden = [
+        "UI target `{}` is not visible now",
+        "Цель интерфейса `{}` сейчас не видна"
+    ],
+    UiTargetCommandBound = [
+        "`{}` changes the document through `{}`; dispatch that command explicitly through command_run or the interface",
+        "`{}` меняет документ через `{}`; выполните эту команду явно через command_run или в интерфейсе"
+    ],
+    UiTargetNotPressable = [
+        "UI target `{}` is registered but has no view-state action in this build",
+        "Цель интерфейса `{}` зарегистрирована, но не имеет действия состояния вида в этой сборке"
+    ],
+    UiTargetUnsupported = [
+        "UI target `{}` cannot be used by this action",
+        "Цель интерфейса `{}` не поддерживает это действие"
+    ],
+    UiTargetTextTooLong = [
+        "The text is too long: at most {} characters",
+        "Слишком длинный текст: не более {} символов"
+    ],
+    UiSurfaceHeader = ["Window header", "Заголовок окна"],
+    UiSurfaceViewport = ["Viewport", "Окно вида"],
+    UiSurfaceRibbon = ["Ribbon", "Лента"],
+    UiSurfaceHome = ["Home", "Главная"],
+    UiSurfacePalette = ["Command palette", "Палитра команд"],
+    UiSurfaceOperationCard = ["Operation card", "Карточка операции"],
+    UiSurfaceMaterialPicker = ["Material picker", "Выбор материала"],
+    UiSurfaceProductCard = ["Product frame card", "Карточка корпуса изделия"],
+    UiSurfaceStatusBar = ["Status bar", "Строка состояния"],
+    UiSurfaceDialog = ["Confirmation", "Подтверждение"],
 }
 
 impl Message {
@@ -3852,5 +4509,35 @@ mod tests {
         }
         assert_eq!(Message::Pivot.text(Lang::Ru), "Точка вращения");
         assert_eq!(Message::Pivot.text(Lang::En), "Pivot");
+    }
+
+    #[test]
+    fn the_show_material_refusals_read_in_english_and_russian() {
+        assert_eq!(Message::MaterialShowNoSelector.text(Lang::En), "Name a material by id or exact name.");
+        assert_eq!(Message::MaterialShowNoSelector.text(Lang::Ru), "Укажите материал по номеру или точному имени.");
+        assert_eq!(
+            Message::MaterialShowMissingId.with(Lang::En, ["999".to_owned()]),
+            "No material with id 999 is in the library."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingId.with(Lang::Ru, ["999".to_owned()]),
+            "В библиотеке нет материала с номером 999."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingName.with(Lang::En, ["Oak".to_owned()]),
+            "No material is named \"Oak\" in the library."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingName.with(Lang::Ru, ["Oak".to_owned()]),
+            "В библиотеке нет материала с именем «Oak»."
+        );
+        assert_eq!(
+            Message::MaterialShowAmbiguousName.with(Lang::En, ["Oak".to_owned(), "3, 8".to_owned()]),
+            "More than one material is named \"Oak\" (ids 3, 8); name the material by id."
+        );
+        assert_eq!(
+            Message::MaterialShowAmbiguousName.with(Lang::Ru, ["Oak".to_owned(), "3, 8".to_owned()]),
+            "Несколько материалов называются «Oak» (номера 3, 8); укажите материал по номеру."
+        );
     }
 }

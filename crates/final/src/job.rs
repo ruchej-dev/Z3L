@@ -87,6 +87,9 @@ pub struct Settings {
     time_budget: f32,
     bounces: u32,
     sample_clamp: f32,
+    /// The recorded GPU load value in percent (Y63); kept for metadata/workspace compatibility.
+    /// The tracer never pauses and runs at full speed regardless of this value (Y64).
+    gpu_load_limit: u32,
     photon_map: bool,
     photon_count: u32,
     photon_resolution: u32,
@@ -106,6 +109,11 @@ pub struct Settings {
     denoise_levels: u32,
     /// The diagnostic channels written beside the finished picture (Y40); empty by default.
     aovs: Vec<Aov>,
+    /// The target wall time of one bounded GPU batch (Y70); an explicit final render defaults to
+    /// [`crate::FINAL_BATCH_TARGET`], and a preview sets its own interactive/progressive target.
+    batch_target: Duration,
+    /// The global fog/haze volume (Y72); off by default so every existing picture is unchanged.
+    volume: crate::Volume,
 }
 
 impl Settings {
@@ -130,6 +138,7 @@ impl Settings {
             time_budget: 0.0,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: 0.0,
+            gpu_load_limit: crate::DEFAULT_GPU_LOAD_PERCENT,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -141,6 +150,8 @@ impl Settings {
             retire: true,
             denoise_levels: crate::denoise::LEVELS,
             aovs: Vec::new(),
+            batch_target: crate::FINAL_BATCH_TARGET,
+            volume: crate::Volume::default(),
         })
     }
 
@@ -233,6 +244,56 @@ impl Settings {
     /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
     pub fn effective_sample_clamp(&self) -> f32 {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
+    }
+
+    /// The same render with a legacy GPU load value recorded, in percent (Y63/Y64).
+    ///
+    /// The value is kept for metadata/workspace compatibility (a lower value recorded by an older
+    /// build still loads), but it adds no pause: the run is continuous and full speed always. A
+    /// value outside [`crate::MIN_GPU_LOAD_PERCENT`] to [`crate::MAX_GPU_LOAD_PERCENT`] is refused
+    /// by name.
+    pub fn with_gpu_load_limit(mut self, percent: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_GPU_LOAD_PERCENT..=crate::MAX_GPU_LOAD_PERCENT).contains(&percent) {
+            return Err(FinalError::GpuLoadLimit {
+                percent,
+                min: crate::MIN_GPU_LOAD_PERCENT,
+                max: crate::MAX_GPU_LOAD_PERCENT,
+            });
+        }
+        self.gpu_load_limit = percent;
+        Ok(self)
+    }
+
+    /// The recorded GPU load value in percent; the default is 100 (Y64), and no value pauses.
+    pub fn gpu_load_limit(&self) -> u32 {
+        self.gpu_load_limit
+    }
+
+    /// The same render with a target wall time for one bounded GPU batch (Y70).
+    pub fn with_batch_target(mut self, target: Duration) -> Self {
+        self.batch_target = target;
+        self
+    }
+
+    /// The same render with the global fog/haze volume (Y72).
+    ///
+    /// The volume is validated by name and kept as a render setting only; off is the default and
+    /// leaves the path tracer of before byte for byte. A spectral render refuses it because the
+    /// RGB single-scattering volume has no wavelength channel.
+    pub fn with_volume(mut self, volume: crate::Volume) -> Result<Self, FinalError> {
+        volume.validate()?;
+        self.volume = volume;
+        Ok(self)
+    }
+
+    /// The global volume this render uses.
+    pub fn volume(&self) -> &crate::Volume {
+        &self.volume
+    }
+
+    /// The target wall time of one GPU batch.
+    pub fn batch_target(&self) -> Duration {
+        self.batch_target
     }
 
     /// The same render with the photon map switched on or off (Y26).
@@ -500,17 +561,42 @@ impl Settings {
     }
 }
 
-/// What a render traces: the frame, the view it is seen from and the revision the frame is keyed by.
+/// The independent revisions the tracer's caches are keyed by (Y67).
 ///
-/// One value rather than three parameters, so the call site reads as the same sentence a person says
-/// — "this frame, from this camera, at this revision" — and a fourth input later has a home.
+/// One value keeps geometry, materials, lights and the camera apart, so an edit that moves one
+/// invalidates only its cache: a camera turn touches no GPU buffer, a material edit keeps the BVH,
+/// and a light edit replaces only the light tables. A caller that has only one document counter
+/// uses [`Revisions::at`], which moves all four together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revisions {
+    /// Geometry revision: BVH, nodes and the frame's extents.
+    pub geometry: u64,
+    /// Material revision: face records, emitters, tables and decor texels.
+    pub material: u64,
+    /// Light revision: environment map, photometry and portal tables.
+    pub light: u64,
+    /// Camera revision: never invalidates a GPU scene resource, only carries its own clock.
+    pub camera: u64,
+}
+
+impl Revisions {
+    /// All four revisions at one document counter.
+    pub const fn at(revision: u64) -> Self {
+        Self { geometry: revision, material: revision, light: revision, camera: revision }
+    }
+}
+
+/// What a render traces: the frame, the view it is seen from and the revisions its cache is keyed by.
+///
+/// One value rather than several parameters, so the call site reads as the same sentence a person
+/// says — "this frame, from this camera, at these revisions" — and a later input has a home.
 pub struct Input<'a> {
     /// The frame the viewport shows, whose triangles, lights and colours are the render's input.
     pub frame: &'a SceneFrame,
     /// The session's camera: a final render is the view a person was looking at.
     pub camera: Camera,
-    /// The document counter the frame was built at, which keys the tracer's BVH cache.
-    pub revision: u64,
+    /// The independent cache revisions for geometry, material, light and camera (Y67).
+    pub revisions: Revisions,
     /// The caller's identity for each light of the frame, for a mixed render (Y27).
     pub light_ids: &'a LightIds,
 }
@@ -529,7 +615,9 @@ fn check_combinations(settings: &Settings) -> Result<(), FinalError> {
         return Err(FinalError::ReservoirIncompatible { feature: "a light mix" });
     }
     if settings.spectral {
-        let refused = if settings.photon_map {
+        let refused = if settings.volume.enabled() {
+            Some("a volume")
+        } else if settings.photon_map {
             Some("the photon map")
         } else if settings.light_mix {
             Some("a light mix")
@@ -574,9 +662,9 @@ pub fn run(
     if progress.total() != request.samples() {
         return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
     }
-    let Input { frame, camera, revision, light_ids } = input;
+    let Input { frame, camera, revisions, light_ids } = input;
     check_combinations(settings)?;
-    tracer.prepare(device, frame, revision)?;
+    tracer.prepare_revisions(device, frame, revisions)?;
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
     let mut lighting = frame.lighting.clone();
@@ -605,6 +693,9 @@ pub fn run(
             min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
+            gpu_load_limit: settings.gpu_load_limit,
+            batch_target: settings.batch_target,
+            batch_tile: None,
             photon_map: settings.photon_map,
             photon_count: settings.photon_count,
             photon_resolution: settings.photon_resolution,
@@ -619,9 +710,10 @@ pub fn run(
             denoise_levels: if settings.denoise { settings.denoise_levels } else { 0 },
             aovs: settings.aovs(),
             light_ids,
+            volume: settings.volume,
         },
     )?;
-    if progress.cancelled() {
+    if progress.outdated() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
     }
     // Both linear pictures of the one accumulation travel back: the shell keeps them so ticking
@@ -1076,6 +1168,59 @@ mod tests {
         assert!(refusal(4).to_string().contains('4'), "the sentence names the counter");
         assert!(refusal(4).to_string().contains('8'), "and the request");
         assert!(!refusal(4).is_cancelled());
+    }
+
+    #[test]
+    fn a_gpu_load_limit_is_bounded_and_defaults_to_100_percent() {
+        // Y64: the legacy field still validates 10..=100 for workspace/metadata compatibility and
+        // defaults to 100% (full speed); no value slows the run.
+        let request = Request::new(64, 48, 4).expect("a request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.gpu_load_limit(), crate::DEFAULT_GPU_LOAD_PERCENT);
+        assert_eq!(defaults.gpu_load_limit(), 100);
+        let full = defaults.clone().with_gpu_load_limit(100).expect("100% is full speed");
+        assert_eq!(full.gpu_load_limit(), 100);
+        let low = defaults.clone().with_gpu_load_limit(crate::MIN_GPU_LOAD_PERCENT).expect("the floor");
+        assert_eq!(low.gpu_load_limit(), 10);
+        for hostile in [0, 9, 101, u32::MAX] {
+            let error = defaults.clone().with_gpu_load_limit(hostile).expect_err("a hostile limit is refused");
+            assert!(matches!(error, FinalError::GpuLoadLimit { percent, min: 10, max: 100 } if percent == hostile));
+        }
+    }
+
+    #[test]
+    fn a_final_render_defaults_to_the_final_batch_target_and_accepts_a_mode_override() {
+        // Y70: an explicit final render uses the larger final target to restore full throughput,
+        // while the preview paths override it with the interactive or progressive target.
+        let request = Request::new(64, 48, 4).expect("a request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.batch_target(), crate::FINAL_BATCH_TARGET);
+        assert_eq!(defaults.batch_target(), Duration::from_millis(256));
+        let interactive = defaults.clone().with_batch_target(crate::INTERACTIVE_BATCH_TARGET);
+        assert_eq!(interactive.batch_target(), Duration::from_millis(8));
+        let progressive = defaults.clone().with_batch_target(crate::PROGRESSIVE_BATCH_TARGET);
+        assert_eq!(progressive.batch_target(), Duration::from_millis(16));
+        assert!(progressive.batch_target() <= Duration::from_millis(16), "Balanced p95 budget is 16 ms");
+    }
+
+    #[test]
+    fn a_volume_is_off_by_default_validated_by_name_and_refused_with_spectral() {
+        let request = Request::new(32, 32, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("defaults");
+        assert!(!defaults.volume().enabled(), "the volume starts off");
+        assert_eq!(defaults.volume(), &crate::Volume::default());
+        let volume = crate::Volume::new(true, 0.2, [0.8, 0.9, 1.0], 1.5, 0.3).expect("a legal volume");
+        let on = defaults.clone().with_volume(volume).expect("the volume is accepted");
+        assert!(on.volume().enabled());
+        let bad = crate::Volume::new(false, -1.0, [1.0; 3], 1.0, 0.0).expect_err("negative density is refused");
+        assert!(matches!(bad, FinalError::Volume { field: "density", .. }), "{bad}");
+        assert!(bad.to_string().contains("density"), "the sentence names the field: {bad}");
+        let spectral = defaults.clone().with_spectral(true);
+        let both = spectral.clone().with_volume(volume).expect("the pair is built for the refusal");
+        let error = check_combinations(&both).expect_err("a spectral path has no RGB volume");
+        assert!(matches!(error, FinalError::SpectralIncompatible { .. }), "{error}");
+        assert!(error.to_string().contains("volume"), "{error}");
+        assert!(check_combinations(&on).is_ok(), "volume alone is legal");
     }
 
     #[test]

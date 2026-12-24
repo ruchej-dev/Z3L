@@ -12,6 +12,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:camera.aim.set` | command | Aim camera / Навести камеру — camera.aim.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.create` | command | Create camera / Создать камеру — camera.create | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.lens.set` | command | Set camera lens / Задать объектив камеры — camera.lens.set | `crates/engine/src/scene_cmds.rs` |
+| `command:camera.look.clear` | command | Clear camera look / Сбросить образ камеры — camera.look.clear | `crates/engine/src/scene_cmds.rs` |
+| `command:camera.look.set` | command | Set camera look / Задать образ камеры — camera.look.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.projection.set` | command | Set camera projection / Задать проекцию камеры — camera.projection.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.size.set` | command | Set camera frame size / Задать размер кадра камеры — camera.size.set | `crates/engine/src/scene_cmds.rs` |
 | `command:catalogue.detach` | command | Detach from the catalogue / Отделить от каталога — catalogue.detach | `crates/engine/src/catalogue_cmds.rs` |
@@ -243,7 +245,9 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:camera-figure-and-default-aim` | map | Camera figure and default aim | `plan/map.md` |
 | `map:camera-frame-size` | map | Camera frame size | `plan/map.md` |
 | `map:camera-lens-depth-of-field` | map | Camera lens (depth of field) | `plan/map.md` |
+| `map:camera-look-profiles` | map | Camera look profiles | `plan/map.md` |
 | `map:capability-inventory` | map | Capability inventory | `plan/map.md` |
+| `map:chat-sessions-local-sidecar` | map | Chat sessions (local sidecar) | `plan/map.md` |
 | `map:command-palette` | map | Command palette | `plan/map.md` |
 | `map:contact-plane-and-host-binding` | map | Contact plane and host binding | `plan/map.md` |
 | `map:contact-port` | map | Contact port | `plan/map.md` |
@@ -282,17 +286,21 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:evaluation-cache` | map | Evaluation cache | `plan/map.md` |
 | `map:exact-distance-fields` | map | Exact-distance fields | `plan/map.md` |
 | `map:face-triangulation` | map | Face triangulation | `plan/map.md` |
+| `map:fast-render-overlay-authored-camera-view` | map | Fast render overlay (authored camera view) | `plan/map.md` |
 | `map:fastener-joint` | map | Fastener joint | `plan/map.md` |
 | `map:figure-object-card` | map | Figure object card | `plan/map.md` |
 | `map:fill-plan` | map | Fill plan | `plan/map.md` |
 | `map:final-render-tracer-image-png` | map | Final render (tracer, image, PNG) | `plan/map.md` |
+| `map:findings-panel` | map | Findings panel | `plan/map.md` |
 | `map:finish-channels-subsurface-anisotropy-dispersion` | map | Finish channels (subsurface, anisotropy, dispersion) | `plan/map.md` |
 | `map:flat-path-value` | map | Flat path value | `plan/map.md` |
 | `map:floating-side-panels` | map | Floating side panels | `plan/map.md` |
 | `map:frame-tool` | map | Frame tool | `plan/map.md` |
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
+| `map:furniture-blueprint-validation` | map | Furniture Blueprint validation | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
+| `map:gpu-test-lock-and-task-scoped-gate` | map | GPU test lock and task-scoped gate | `plan/map.md` |
 | `map:ground-shadow` | map | Ground shadow | `plan/map.md` |
 | `map:guide-ink-and-widths` | map | Guide ink and widths | `plan/map.md` |
 | `map:hardware-set-import` | map | Hardware set import | `plan/map.md` |
@@ -307,6 +315,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:interface-language` | map | Interface language | `plan/map.md` |
 | `map:interface-rules` | map | Interface rules | `plan/map.md` |
 | `map:interface-shots` | map | Interface shots | `plan/map.md` |
+| `map:interference-and-edit-warnings` | map | Interference and edit warnings | `plan/map.md` |
 | `map:interior-asset-library` | map | Interior asset library | `plan/map.md` |
 | `map:k3-project-import` | map | K3 project import | `plan/map.md` |
 | `map:keyboard` | map | Keyboard | `plan/map.md` |
@@ -387,7 +396,6 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:render-material-libraries` | map | Render material libraries | `plan/map.md` |
 | `map:render-material-library-list` | map | Render material library list | `plan/map.md` |
 | `map:render-material-of-a-node` | map | Render material of a node | `plan/map.md` |
-| `map:render-metadata-embedded-in-saved-pictures` | map | Render metadata embedded in saved pictures | `plan/map.md` |
 | `map:render-place-a-mode-of-the-scene-tab` | map | Render place (a mode of the scene tab) | `plan/map.md` |
 | `map:render-quality-reference-bench` | map | Render quality reference bench | `plan/map.md` |
 | `map:render-time-budget-and-split-light` | map | Render time budget and split light | `plan/map.md` |
@@ -428,6 +436,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:triangulated-portal-aperture` | map | Triangulated portal aperture | `plan/map.md` |
 | `map:ui-icon-resources` | map | UI icon resources | `plan/map.md` |
 | `map:ui-scale` | map | UI scale | `plan/map.md` |
+| `map:ui-target-registry` | map | UI target registry | `plan/map.md` |
 | `map:upload-cache` | map | Upload cache | `plan/map.md` |
 | `map:view-camera-and-projection` | map | View camera and projection | `plan/map.md` |
 | `map:view-camera-mode` | map | View camera mode | `plan/map.md` |
@@ -830,6 +839,24 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0391` | adr | 0391. Panel factory defaults live in the scene, and fallback tones follow the node id | `docs/decisions/0391-panel-factory-defaults-live-in-the-scene-and-fallback-tones-follow-the-node-id.md` |
 | `adr:0392` | adr | 0392. Linked array members are geometry instances of the source | `docs/decisions/0392-linked-array-members-are-geometry-instances-of-the-source.md` |
 | `adr:0393` | adr | 0393. Bundled standard HDRI maps use a `builtin:` path | `docs/decisions/0393-bundled-standard-hdri-maps-use-a-builtin-path.md` |
+| `adr:0394` | adr | 0394. Live render checkpoints read the accumulator pitch and the draft holds until a clean frame | `docs/decisions/0394-live-render-checkpoints-read-the-accumulator-and-hold-the-draft.md` |
+| `adr:0395` | adr | 0395. Camera moves coalesce into one pending draft instead of cancelling the running draft | `docs/decisions/0395-camera-moves-coalesce-into-one-pending-draft.md` |
+| `adr:0396` | adr | 0396. Render batch targets follow the render mode and tiles partition each band evenly | `docs/decisions/0396-render-batch-targets-follow-the-mode-and-tiles-partition-each-band-evenly.md` |
+| `adr:0397` | adr | 0397. GPU use and `cargo xtask ci` are serialized across processes by lock files | `docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md` |
+| `adr:0398` | adr | 0398. Assistant request timeouts bound phases and idle reads, not the stream | `docs/decisions/0398-assistant-request-timeouts-bound-phases-and-idle-reads-not-the-stream.md` |
+| `adr:0399` | adr | 0399. A task-scoped changed gate, and GPU tests are opt-in | `docs/decisions/0399-task-scoped-changed-gate-and-opt-in-gpu-tests.md` |
+| `adr:0400` | adr | 0400. Assistant turns are unlimited by default, with optional limits and a live status strip | `docs/decisions/0400-assistant-turns-are-unlimited-by-default-with-optional-limits-and-a-live-status-strip.md` |
+| `adr:0401` | adr | 0401. The Render screen separates pre-render Setup from post-render Adjust with one preset system | `docs/decisions/0401-the-render-screen-separates-setup-from-adjust-with-one-preset-system.md` |
+| `adr:0402` | adr | 0402. Assistant chat sessions are local sidecars outside the document | `docs/decisions/0402-assistant-chat-sessions-are-local-sidecars-outside-the-document.md` |
+| `adr:0403` | adr | 0403. The viewport depth-of-field preview is per-view state and never touches the final render | `docs/decisions/0403-the-viewport-depth-of-field-preview-is-per-view-state.md` |
+| `adr:0404` | adr | 0404. A fast render overlays the authored camera view without leaving it | `docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md` |
+| `adr:0405` | adr | 0405. One shared expression calculator serves numeric fields and the assistant | `docs/decisions/0405-shared-expression-calculator-for-fields-and-assistant.md` |
+| `adr:0406` | adr | 0406. Camera look profiles are inline, generic and final-render-only | `docs/decisions/0406-camera-look-profiles-are-inline-generic-and-final-render-only.md` |
+| `adr:0407` | adr | 0407. The UI target registry is a bounded per-frame view-state snapshot | `docs/decisions/0407-ui-target-registry-is-a-bounded-per-frame-view-state-snapshot.md` |
+| `adr:0408` | adr | 0408. Volumetric light is a render setting: single-scattering global fog | `docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md` |
+| `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
+| `adr:0410` | adr | 0410. Interference findings use the contact/shape port and command results carry warnings | `docs/decisions/0410-interference-findings-use-the-contact-port-and-command-results-carry-warnings.md` |
+| `adr:0411` | adr | 0411. Furniture Blueprint validation and verification are programmatic and read-only | `docs/decisions/0411-furniture-blueprint-validation-is-programmatic-and-read-only.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
@@ -889,6 +916,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:document#5-4-an-instance-whose-item-or-part-document-is-absent` | domain | 5.4. An instance whose item or part document is absent | `docs/domain/document.md` |
 | `domain:document#5-missing-material` | domain | 5. Missing material | `docs/domain/document.md` |
 | `domain:document#6-material-changes` | domain | 6. Material changes | `docs/domain/document.md` |
+| `domain:document#7-1-interference-findings-and-non-blocking-command-warnings` | domain | 7.1. Interference findings and non-blocking command warnings | `docs/domain/document.md` |
 | `domain:document#7-diagnostics` | domain | 7. Diagnostics | `docs/domain/document.md` |
 | `domain:document#8-schema-and-migrations` | domain | 8. Schema and migrations | `docs/domain/document.md` |
 | `domain:document#9-commands-and-undo` | domain | 9. Commands and undo | `docs/domain/document.md` |
@@ -1039,6 +1067,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:panels#6-2-bent-panels` | domain | 6.2 Bent panels | `docs/domain/panels.md` |
 | `domain:panels#6-end-bevels` | domain | 6. End bevels | `docs/domain/panels.md` |
 | `domain:panels#7-1-derived-holes` | domain | 7.1. Derived holes | `docs/domain/panels.md` |
+| `domain:panels#7-2-panel-shape-for-interference` | domain | 7.2. Panel shape for interference | `docs/domain/panels.md` |
 | `domain:panels#7-machining-and-cutouts` | domain | 7. Machining and cutouts | `docs/domain/panels.md` |
 | `domain:panels#8-1-colours` | domain | 8.1. Colours | `docs/domain/panels.md` |
 | `domain:panels#8-2-panel-diagnostics` | domain | 8.2. Panel diagnostics | `docs/domain/panels.md` |
@@ -1119,15 +1148,21 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:technology#8-open-questions` | domain | 8. Open questions | `docs/domain/technology.md` |
 | `domain:technology#9-tests` | domain | 9. Tests | `docs/domain/technology.md` |
 | `skill:body-family/SKILL.md` | skill | A body family is one entity through every layer | `.pi/skills/body-family/SKILL.md` |
+| `skill:cad-execution/SKILL.md` | skill | Execute the furniture pipeline safely | `.pi/skills/cad-execution/SKILL.md` |
 | `skill:create-command/SKILL.md` | skill | Add a command to Z3L | `.pi/skills/create-command/SKILL.md` |
+| `skill:debugging-runbook/SKILL.md` | skill | Reproduce, isolate, fix one cause, prove the result | `.pi/skills/debugging-runbook/SKILL.md` |
 | `skill:design-operation/SKILL.md` | skill | Design one operation | `.pi/skills/design-operation/SKILL.md` |
 | `skill:drafting/SKILL.md` | skill | Read and draw a drawing | `.pi/skills/drafting/SKILL.md` |
 | `skill:drafting/references/dimensions.md` | skill | Dimensions | `.pi/skills/drafting/references/dimensions.md` |
 | `skill:drafting/references/lines-and-views.md` | skill | Lines and views | `.pi/skills/drafting/references/lines-and-views.md` |
 | `skill:draw-icon/SKILL.md` | skill | Draw a Z3L icon | `.pi/skills/draw-icon/SKILL.md` |
 | `skill:enforce-architecture/SKILL.md` | skill | Enforce Z3L's architecture | `.pi/skills/enforce-architecture/SKILL.md` |
+| `skill:furniture-blueprint/SKILL.md` | skill | Build the Furniture Blueprint first | `.pi/skills/furniture-blueprint/SKILL.md` |
+| `skill:furniture-components/SKILL.md` | skill | Compose components from real parts | `.pi/skills/furniture-components/SKILL.md` |
+| `skill:furniture-validation/SKILL.md` | skill | Validate completeness and the real result | `.pi/skills/furniture-validation/SKILL.md` |
 | `skill:headless-recipe-workflow/SKILL.md` | skill | A recipe is a checked edit, not a script | `.pi/skills/headless-recipe-workflow/SKILL.md` |
 | `skill:headless-recipe-workflow/references/command-units.md` | skill | Command units and recipe shape | `.pi/skills/headless-recipe-workflow/references/command-units.md` |
+| `skill:image-brief/SKILL.md` | skill | Read an image into an Observation Sheet | `.pi/skills/image-brief/SKILL.md` |
 | `skill:interior-assets/SKILL.md` | skill | An interior asset is one origin-zero model and a link | `.pi/skills/interior-assets/SKILL.md` |
 | `skill:interior-placement/SKILL.md` | skill | An asset sticks to its contact plane | `.pi/skills/interior-placement/SKILL.md` |
 | `skill:material-authoring/SKILL.md` | skill | Author a realistic material | `.pi/skills/material-authoring/SKILL.md` |
@@ -1145,9 +1180,20 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:render-photo-staging/references/lighting-rigs.md` | skill | Lighting rigs | `.pi/skills/render-photo-staging/references/lighting-rigs.md` |
 | `skill:render-photo-staging/references/material-finish.md` | skill | Material and finish look | `.pi/skills/render-photo-staging/references/material-finish.md` |
 | `skill:scene-clean-materialize/SKILL.md` | skill | Clean an imported scene and give it materials and a room | `.pi/skills/scene-clean-materialize/SKILL.md` |
+| `skill:test-strategy/SKILL.md` | skill | Test one claim before propagating it | `.pi/skills/test-strategy/SKILL.md` |
 | `skill:ui-design/SKILL.md` | skill | Design the Z3L interface | `.pi/skills/ui-design/SKILL.md` |
 | `skill:ui-design/references/audit.md` | skill | Audit the interface, before and after | `.pi/skills/ui-design/references/audit.md` |
 | `skill:ui-design/references/checklist.md` | skill | Review form | `.pi/skills/ui-design/references/checklist.md` |
-| `skill:ui-design/references/human-factors.md` | skill | Human factors | `.pi/skills/ui-design/references/human-factors.md` |
-| `skill:ui-design/references/surfaces.md` | skill | Surfaces | `.pi/skills/ui-design/references/surfaces.md` |
+| `skill:ui-design/references/controls.md` | skill | Which control to use | `.pi/skills/ui-design/references/controls.md` |
+| `skill:ui-design/references/furniture-workflows.md` | skill | How a furniture maker thinks and what they expect | `.pi/skills/ui-design/references/furniture-workflows.md` |
+| `skill:ui-design/references/human-factors.md` | skill | Eyes, hands, attention, memory | `.pi/skills/ui-design/references/human-factors.md` |
+| `skill:ui-design/references/layout.md` | skill | Desktop layout, states and keyboard | `.pi/skills/ui-design/references/layout.md` |
+| `skill:ui-design/references/patterns.md` | skill | Ready shapes and worked examples | `.pi/skills/ui-design/references/patterns.md` |
+| `skill:ui-design/references/render-screen.md` | skill | The render screen: target design | `.pi/skills/ui-design/references/render-screen.md` |
+| `skill:ui-design/references/surfaces-cards.md` | skill | Surfaces — tree, cards and catalogue | `.pi/skills/ui-design/references/surfaces-cards.md` |
+| `skill:ui-design/references/surfaces-materials.md` | skill | Surfaces — material window | `.pi/skills/ui-design/references/surfaces-materials.md` |
+| `skill:ui-design/references/surfaces-render.md` | skill | Surfaces — current render place and live pane | `.pi/skills/ui-design/references/surfaces-render.md` |
+| `skill:ui-design/references/surfaces-tools.md` | skill | Surfaces — gestures, viewport and assistant | `.pi/skills/ui-design/references/surfaces-tools.md` |
+| `skill:ui-design/references/surfaces.md` | skill | Surfaces — shell and view controls | `.pi/skills/ui-design/references/surfaces.md` |
 | `skill:visual-render-check/SKILL.md` | skill | Look at the picture before calling it done | `.pi/skills/visual-render-check/SKILL.md` |
+| `skill:workshop-output/SKILL.md` | skill | Deliver verified workshop data, not invented production instructions | `.pi/skills/workshop-output/SKILL.md` |

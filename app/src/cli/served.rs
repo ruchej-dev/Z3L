@@ -62,8 +62,12 @@ pub(super) fn perform(args: &McpArgs) -> Result<(), CliError> {
             None => "a document that is not written".to_owned(),
         }
     );
-    mcp::serve_stdio(mcp::serve_session(session, sink, previewer()).with_workshop(workshop()))
-        .map_err(|error| CliError::Mcp(error.to_string()))
+    mcp::serve_stdio(
+        mcp::serve_session(session, sink, previewer())
+            .with_workshop(workshop())
+            .with_sessions(super::assistant::store()),
+    )
+    .map_err(|error| CliError::Mcp(error.to_string()))
 }
 
 /// The workshop material library beside the settings file, or an empty workshop when this build
@@ -134,16 +138,25 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
             let answer = match pending.call() {
                 mcp::Call::List(request) => mcp::listing(&session, request.command.as_deref()),
                 mcp::Call::Ask(query) => mcp::asking(&session, query.clone()),
-                mcp::Call::Findings => mcp::Answer::ok(mcp::findings(&session)),
+                mcp::Call::Findings => {
+                    session.resolve_instances();
+                    mcp::Answer::ok(mcp::findings(&session))
+                }
                 mcp::Call::Dispatch(request) => {
                     mcp::dispatch(&mut session, request, mcp::Door::Headless { sink: sink.as_deref() })
                 }
                 mcp::Call::Preview(request) => mcp::preview(&session, request, previewer.as_deref()),
                 mcp::Call::Undo => mcp::undo(&mut session),
-                mcp::Call::Inspect => mcp::Answer::refused(NO_WINDOW),
+                mcp::Call::Inspect(_) => mcp::Answer::refused(NO_WINDOW),
                 mcp::Call::Materials(request) => mcp::material_request(request, &workshop, previewer.as_deref()),
                 mcp::Call::Open(_) => mcp::Answer::refused(mcp::NO_WINDOW_OPEN),
                 mcp::Call::Ui(_) => mcp::Answer::refused(mcp::NO_WINDOW_ACTION),
+                mcp::Call::Sessions(request) => mcp::session_request(&super::assistant::store(), request),
+                mcp::Call::Calculate(request) => mcp::calculate_answer(request),
+                mcp::Call::BlueprintCheck(request) => mcp::Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+                mcp::Call::BlueprintVerify(request) => {
+                    mcp::Answer::ok(mcp::blueprint::verify_answer(&session, request))
+                }
             };
             pending.answer(answer);
         }

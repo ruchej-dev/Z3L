@@ -62,6 +62,8 @@ pub(crate) struct Shortcuts {
     pub(crate) orientation: bool,
     /// Reveal the selected node in the scene tree (U187).
     pub(crate) find_in_tree: bool,
+    /// Run the scene check and open the Findings list (U249).
+    pub(crate) check_scene: bool,
 }
 
 #[cfg(test)]
@@ -69,8 +71,8 @@ impl Shortcuts {
     /// Whether the frame pressed the binding with `id`, for the test that walks the key table.
     fn pressed(&self, id: &str) -> bool {
         use ui::inventory::{
-            ASSISTANT_OPEN, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, FIND_IN_TREE, PALETTE_OPEN,
-            RENDER_IMAGE,
+            ASSISTANT_OPEN, CHECK_SCENE, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, FIND_IN_TREE,
+            PALETTE_OPEN, RENDER_IMAGE,
         };
         use ui::inventory::{PANELS_COLLAPSE, PANELS_HIDE};
         match id {
@@ -93,6 +95,7 @@ impl Shortcuts {
             "sketch.measure.length" => self.measure,
             "probe.void" => self.niche,
             FIND_IN_TREE => self.find_in_tree,
+            CHECK_SCENE => self.check_scene,
             _ if id == Orientation::Global.id() => self.orientation,
             _ => ui::TransformMode::ALL.into_iter().any(|mode| mode.id() == id && self.mode == Some(mode)),
         }
@@ -122,6 +125,7 @@ impl Shortcuts {
             self.mode.is_some(),
             self.orientation,
             self.find_in_tree,
+            self.check_scene,
         ]
         .iter()
         .filter(|pressed| **pressed)
@@ -183,6 +187,7 @@ pub(crate) fn take_shortcuts(ctx: &egui::Context) -> Shortcuts {
             mode: take_mode(input),
             orientation,
             find_in_tree: consume(input, ui::inventory::FIND_IN_TREE),
+            check_scene: consume(input, ui::inventory::CHECK_SCENE),
         }
     })
 }

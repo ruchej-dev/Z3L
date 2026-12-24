@@ -21,6 +21,7 @@
 //! a failed write like any other, and the only exit is the caller's `std::process::exit`.
 
 mod assets;
+mod assistant;
 mod catalogue;
 mod commands;
 mod guide;
@@ -108,6 +109,9 @@ usage: z3l                 open the editor
                     [--near x,y,z,r] [--missing-material] [--name <text>] [--limit <n>]
                     [--full] [--jsonl] [--fields a,b,...] [--compact]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
+       z3l assistant sessions list [--search <text>] [--pinned] [--json]
+       z3l assistant sessions show <id> [--json]
+       z3l assistant sessions export <id> [--format jsonl|markdown] [--out <path>]
        z3l scene info <scene.z3l> [--compact]
        z3l scene diff <a.z3l> <b.z3l> [--compact]
        z3l assets list [--folder <slug>]
@@ -552,6 +556,8 @@ pub enum Command {
     McpBridge,
     /// Read the scene and print one JSON report.
     Query(QueryArgs),
+    /// Inspect or export saved local assistant chat sessions (J47).
+    Assistant(AssistantArgs),
     /// Print a summary of one saved scene (U191).
     SceneInfo(SceneInfoArgs),
     /// Compare two saved scenes and print what changed (U191).
@@ -716,6 +722,43 @@ pub struct ValidateArgs {
     pub scene: PathBuf,
     /// Whether the answer is one JSON object instead of human lines.
     pub json: bool,
+}
+
+/// One `z3l assistant sessions` request (J47).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantArgs {
+    /// The session verb and its options.
+    pub action: AssistantAction,
+}
+
+/// What one `z3l assistant sessions` line does (J47).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssistantAction {
+    /// List or search saved sessions.
+    List {
+        /// Optional text matched against names, projects, models and transcript words.
+        search: Option<String>,
+        /// Keep only pinned sessions.
+        pinned: bool,
+        /// Print JSON instead of tab-separated rows.
+        json: bool,
+    },
+    /// Show one session's metadata, signals and transcript.
+    Show {
+        /// The session id.
+        id: String,
+        /// Print the complete record list as JSON.
+        json: bool,
+    },
+    /// Export one session as JSONL or Markdown.
+    Export {
+        /// The session id.
+        id: String,
+        /// The requested format; absent means `jsonl`.
+        format: Option<String>,
+        /// A file to write; absent prints to standard output.
+        out: Option<PathBuf>,
+    },
 }
 
 /// One `mcp serve` request, already checked.
@@ -1065,6 +1108,8 @@ pub enum CliError {
     Material(String),
     /// The interior asset library refused a request (N45).
     Asset(String),
+    /// Saved assistant sessions could not be read or exported (J47).
+    Assistant(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -1084,6 +1129,7 @@ impl std::fmt::Display for CliError {
             Self::Report(message) => formatter.write_str(message),
             Self::Material(message) => formatter.write_str(message),
             Self::Asset(message) => formatter.write_str(message),
+            Self::Assistant(message) => formatter.write_str(message),
         }
     }
 }
@@ -1105,6 +1151,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("command") => command_args(&args[1..]),
         Some("run") => run_args(&args[1..]),
         Some("mcp") => mcp_args(&args[1..]),
+        Some("assistant") => assistant_args(&args[1..]),
         Some("query") => query_args(&args[1..]),
         Some("scene") => scene_query_args(&args[1..]),
         Some("materials") => materials_args(&args[1..]),
@@ -2940,6 +2987,78 @@ fn run_args(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Run(RunArgs { scene, commands, out, product, dry_run, check_geometry }))
 }
 
+/// Reads the words after `assistant`: one `sessions` verb — list, show or export (J47).
+#[allow(clippy::while_let_on_iterator)]
+fn assistant_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = args.iter();
+    match words.next().map(String::as_str) {
+        Some("-h" | "--help") => return Ok(Command::Help(USAGE)),
+        Some("sessions") => {}
+        Some(other) => {
+            return Err(CliError::Usage(format!(
+                "`assistant {other}` is not a subcommand; run `z3l assistant sessions list|show|export`"
+            )));
+        }
+        None => return Err(CliError::Usage("`assistant` needs `sessions list|show|export`".to_owned())),
+    }
+    let verb = words
+        .next()
+        .ok_or_else(|| CliError::Usage("`assistant sessions` needs `list`, `show` or `export`".to_owned()))?;
+    match verb.as_str() {
+        "-h" | "--help" => Ok(Command::Help(USAGE)),
+        "list" => {
+            let mut search = None;
+            let mut pinned = false;
+            let mut json = false;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--search" => search = Some(value(&mut words, "--search")?.to_owned()),
+                    "--pinned" => pinned = true,
+                    "--json" => json = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an `assistant sessions list` option")));
+                    }
+                }
+            }
+            Ok(Command::Assistant(AssistantArgs { action: AssistantAction::List { search, pinned, json } }))
+        }
+        "show" => {
+            let id = value(&mut words, "<id>")?.to_owned();
+            let mut json = false;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--json" => json = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an `assistant sessions show` option")));
+                    }
+                }
+            }
+            Ok(Command::Assistant(AssistantArgs { action: AssistantAction::Show { id, json } }))
+        }
+        "export" => {
+            let id = value(&mut words, "<id>")?.to_owned();
+            let mut format = None;
+            let mut out = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--format" => format = Some(value(&mut words, "--format")?.to_owned()),
+                    "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an `assistant sessions export` option")));
+                    }
+                }
+            }
+            Ok(Command::Assistant(AssistantArgs { action: AssistantAction::Export { id, format, out } }))
+        }
+        other => {
+            Err(CliError::Usage(format!("`assistant sessions {other}` is not a verb; name `list`, `show` or `export`")))
+        }
+    }
+}
+
 /// Reads the words after `mcp`: the two subcommands `serve` and `bridge`, and `serve`'s own scene,
 /// product and channel switch.
 ///
@@ -3395,6 +3514,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Inspect(args) => Some(match inspect::report(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::Assistant(args) => Some(match assistant::perform(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
@@ -4627,6 +4750,34 @@ mod tests {
         assert!(error.to_string().contains("b.z3l"), "the extra word is named: {error}");
         let error = parse(&words(&["cabinet.obj"])).expect_err("another format is not a command");
         assert!(error.to_string().contains("--help"), "{error}");
+    }
+
+    #[test]
+    fn assistant_sessions_parse_list_show_and_export() {
+        assert_eq!(
+            parse(&words(&["assistant", "sessions", "list", "--search", "shelf", "--pinned", "--json"])).expect("list"),
+            Command::Assistant(AssistantArgs {
+                action: AssistantAction::List { search: Some("shelf".into()), pinned: true, json: true }
+            })
+        );
+        assert_eq!(
+            parse(&words(&["assistant", "sessions", "show", "chat-1", "--json"])).expect("show"),
+            Command::Assistant(AssistantArgs { action: AssistantAction::Show { id: "chat-1".into(), json: true } })
+        );
+        assert_eq!(
+            parse(&words(&["assistant", "sessions", "export", "chat-1", "--format", "markdown", "--out", "out.md"]))
+                .expect("export"),
+            Command::Assistant(AssistantArgs {
+                action: AssistantAction::Export {
+                    id: "chat-1".into(),
+                    format: Some("markdown".into()),
+                    out: Some(PathBuf::from("out.md"))
+                }
+            })
+        );
+        assert!(parse(&words(&["assistant", "bogus"])).is_err());
+        assert!(parse(&words(&["assistant", "sessions", "delete", "x"])).is_err());
+        assert!(USAGE.contains("assistant sessions export"));
     }
 
     fn read_text(path: &Path) -> String {

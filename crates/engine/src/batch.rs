@@ -30,6 +30,7 @@ use model::{Id, Node, NodeQuery, Project};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
+use crate::inspect::Finding;
 use crate::session::Session;
 
 /// The key that makes an object in a step's parameters a reference to an earlier step's node.
@@ -227,6 +228,7 @@ pub struct BatchReport {
     removed: Vec<Id>,
     content_changed: bool,
     entries: usize,
+    warnings: Vec<Finding>,
 }
 
 impl BatchReport {
@@ -275,6 +277,11 @@ impl BatchReport {
         self.entries
     }
 
+    /// The non-blocking warnings the batch's steps produced, deduplicated in step order.
+    pub fn warnings(&self) -> &[Finding] {
+        &self.warnings
+    }
+
     /// Records the entries the history gained, so the answer says what the batch left behind.
     pub(crate) const fn with_entries(mut self, entries: usize) -> Self {
         self.entries = entries;
@@ -293,6 +300,16 @@ impl BatchReport {
     /// Builds the report of a batch that ran against `before` and left `after`.
     pub(crate) fn new(effect: BatchEffect, steps: Vec<StepReport>, before: &Project, after: &Project) -> Self {
         let changes = changes(before, after);
+        let mut warnings: Vec<Finding> = Vec::new();
+        for step in &steps {
+            if let StepOutcome::Ran(outcome) = step.outcome() {
+                for warning in outcome.warnings() {
+                    if !warnings.contains(warning) {
+                        warnings.push(warning.clone());
+                    }
+                }
+            }
+        }
         Self {
             effect,
             steps,
@@ -301,6 +318,7 @@ impl BatchReport {
             removed: changes.removed,
             content_changed: !before.same_content(after),
             entries: 0,
+            warnings,
         }
     }
 }

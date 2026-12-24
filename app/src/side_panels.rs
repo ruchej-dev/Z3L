@@ -309,6 +309,10 @@ pub(crate) struct Chrome {
     pub(crate) picker: Option<egui::Rect>,
     /// The rectangle of the product-frame card when it is open.
     pub(crate) product: Option<egui::Rect>,
+    /// The rectangle of the fast render overlay strip inside an authored camera view (Y69).
+    pub(crate) overlay: Option<egui::Rect>,
+    /// The rectangles of the quick-render camera badges in authored camera views (Y73).
+    pub(crate) quick_render: [Option<egui::Rect>; 8],
 }
 
 impl Chrome {
@@ -326,6 +330,8 @@ impl Chrome {
             operation: None,
             picker: None,
             product: None,
+            overlay: None,
+            quick_render: [None; 8],
         }
     }
 
@@ -338,6 +344,8 @@ impl Chrome {
             || self.operation.is_some_and(|card| card.contains(point))
             || self.picker.is_some_and(|picker| picker.contains(point))
             || self.product.is_some_and(|card| card.contains(point))
+            || self.overlay.is_some_and(|strip| strip.contains(point))
+            || self.quick_render.iter().flatten().any(|badge| badge.contains(point))
             || self.panels.panels().any(|rect| rect.contains(point))
     }
 
@@ -674,6 +682,8 @@ mod tests {
             operation: None,
             picker: None,
             product: None,
+            overlay: None,
+            quick_render: [None; 8],
         }
     }
 

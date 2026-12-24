@@ -393,6 +393,15 @@ impl Tab {
     /// All tabs, in the order the header draws them.
     pub const ALL: [Self; 3] = [Self::Materials, Self::Textures, Self::Procedural];
 
+    /// The tab's stable wire word for `ui_inspect`.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Materials => "materials",
+            Self::Textures => "textures",
+            Self::Procedural => "procedural",
+        }
+    }
+
     /// The tab's caption.
     pub fn label(self, lang: Lang) -> String {
         match self {
@@ -582,6 +591,53 @@ impl Use {
     }
 }
 
+/// One material row currently listed in the Materials tree, for `ui_inspect` (U244).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialRow {
+    /// The record's stable id.
+    pub id: MaterialId,
+    /// The record's exact name.
+    pub name: String,
+    /// The folder path the tree groups it under, if any.
+    pub folder: Option<String>,
+}
+
+/// Why `MaterialWindow::reveal_material` could not select a material (U244).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevealError {
+    /// Neither an id nor a name was given.
+    NoSelector,
+    /// No record has this stable id.
+    MissingId(MaterialId),
+    /// No record has this exact name.
+    MissingName(String),
+    /// More than one record has this exact name; the caller should use the id.
+    AmbiguousName {
+        /// The name that matched several records.
+        name: String,
+        /// The matching ids, sorted.
+        ids: Vec<MaterialId>,
+    },
+    /// The open draft holds unsaved edits, which a selection change must not discard.
+    Unsaved,
+}
+
+impl RevealError {
+    /// The readable sentence a person reads, in the current interface language.
+    pub fn sentence(&self, lang: Lang) -> String {
+        match self {
+            Self::NoSelector => Message::MaterialShowNoSelector.text(lang).to_owned(),
+            Self::MissingId(id) => Message::MaterialShowMissingId.with(lang, [id.get().to_string()]),
+            Self::MissingName(name) => Message::MaterialShowMissingName.with(lang, [name.clone()]),
+            Self::AmbiguousName { name, ids } => {
+                let ids = ids.iter().map(|id| id.get().to_string()).collect::<Vec<_>>().join(", ");
+                Message::MaterialShowAmbiguousName.with(lang, [name.clone(), ids])
+            }
+            Self::Unsaved => Message::MaterialUnsaved.text(lang).to_owned(),
+        }
+    }
+}
+
 /// The generator form's draft on the Textures tab: the family, physical numbers, palette wells and
 /// the optional decor attachment (Y30).
 #[derive(Clone, Debug)]
@@ -753,6 +809,12 @@ pub struct MaterialWindow {
     scene_only: bool,
     /// The rectangle the window drew last frame, so the shell can highlight it (J37).
     last_rect: Option<egui::Rect>,
+    /// The selected material's tree row rectangle this frame, when drawn.
+    last_row_rect: Option<egui::Rect>,
+    /// The selected material's centre card rectangle this frame, when drawn.
+    last_card_rect: Option<egui::Rect>,
+    /// The preview pane rectangle this frame, when drawn.
+    last_preview_rect: Option<egui::Rect>,
 }
 
 impl MaterialWindow {
@@ -781,6 +843,130 @@ impl MaterialWindow {
     /// The tab in front.
     pub const fn tab(&self) -> Tab {
         self.tab
+    }
+
+    /// Opens the window on `tab`, clearing transient inline rows and the tree search (U244).
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.open();
+        self.switch_tab(tab);
+    }
+
+    /// Switches the visible tab without reopening the window (the header's own tab click).
+    fn switch_tab(&mut self, tab: Tab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.create_open = false;
+        if tab == Tab::Textures {
+            self.selection = Node::None;
+            self.texture_selected = None;
+            self.texture_rename_open = false;
+            self.texture_rename_text.clear();
+        }
+        self.notice = None;
+    }
+
+    /// The material selected in the tree, if a material row is selected (U244).
+    pub fn selected_material(&self) -> Option<MaterialId> {
+        match self.selection {
+            Node::Material(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The material rows the tree lists now, in drawing order after its search, scene filter and
+    /// folded nodes (U244). Other tabs list no material rows.
+    pub fn visible_rows(&self, library: &Catalog, used: &Use) -> Vec<MaterialRow> {
+        if !self.open || self.tab != Tab::Materials {
+            return Vec::new();
+        }
+        let needle = self.filter.trim().to_lowercase();
+        flatten_material_tree(self, library, &needle, used)
+            .into_iter()
+            .filter_map(|node| match node {
+                Node::Material(id) => library.get(id).map(|record| MaterialRow {
+                    id,
+                    name: record.name().to_owned(),
+                    folder: record.group().map(str::to_owned),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The best rectangle for highlighting the selected material: its visible tree row, else its
+    /// centre card, else the preview pane (U244).
+    pub fn material_rect(&self) -> Option<egui::Rect> {
+        if !self.open {
+            return None;
+        }
+        self.last_row_rect.or(self.last_card_rect).or(self.last_preview_rect)
+    }
+
+    /// Opens the Materials tab on `id` or the exact `name`, unfolds the library and the folder that
+    /// hold it, selects the record (standard, workspace or read-only), and queues its row to scroll
+    /// into view. A missing or ambiguous selector returns a readable refusal and changes nothing
+    /// (U244).
+    pub fn reveal_material(
+        &mut self,
+        library: &Catalog,
+        id: Option<MaterialId>,
+        name: Option<&str>,
+    ) -> Result<MaterialId, RevealError> {
+        let record = match (id, name) {
+            (Some(id), _) => library.get(id).ok_or(RevealError::MissingId(id))?.clone(),
+            (None, Some(name)) => {
+                let mut matching: Vec<&Material> = library.records().filter(|record| record.name() == name).collect();
+                if matching.is_empty() {
+                    return Err(RevealError::MissingName(name.to_owned()));
+                }
+                if matching.len() > 1 {
+                    let mut ids: Vec<MaterialId> = matching.iter().map(|record| record.id()).collect();
+                    ids.sort();
+                    return Err(RevealError::AmbiguousName { name: name.to_owned(), ids });
+                }
+                matching.remove(0).clone()
+            }
+            (None, None) => return Err(RevealError::NoSelector),
+        };
+        let target = record.id();
+        if self.dirty && self.selection != Node::Material(target) {
+            return Err(RevealError::Unsaved);
+        }
+        self.show_tab(Tab::Materials);
+        let source = library.source_of(target).map(materials::LibraryInfo::index);
+        if let Some(index) = source {
+            self.folded.remove(&format!("lib:{index}"));
+            if let Some(group) = record.group() {
+                let mut prefix = String::new();
+                for part in group.split('/') {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(part);
+                    self.folded.remove(&format!("folder:{index}:{prefix}"));
+                }
+            }
+        }
+        let same_draft = self.selection == Node::Material(target) && self.dirty;
+        if !same_draft {
+            self.editing = Some(Editing::of(&record, library.is_editable(target)));
+            self.dirty = false;
+        }
+        self.selection = Node::Material(target);
+        self.assign_pick = None;
+        self.notice = None;
+        self.status = None;
+        self.rename_open = false;
+        self.rename_target = None;
+        self.rename_text.clear();
+        self.folder_naming = false;
+        self.tree_scroll_to = Some(Node::Material(target));
+        Ok(target)
     }
 
     /// Opens the window, keeping the record it was last left on.
@@ -1356,6 +1542,9 @@ pub fn show(
     if !window.open {
         return None;
     }
+    window.last_row_rect = None;
+    window.last_card_rect = None;
+    window.last_preview_rect = None;
     let lang = crate::language(ctx);
     if let Some(editing) = window.editing.as_ref()
         && !editing.fresh
@@ -1429,16 +1618,19 @@ pub fn show(
             ui.horizontal(|ui| {
                 for tab in Tab::ALL {
                     let selected = window.tab == tab;
-                    if ui.selectable_label(selected, tab.label(lang)).clicked() && !selected {
-                        window.tab = tab;
-                        window.create_open = false;
-                        if tab == Tab::Textures {
-                            window.selection = Node::None;
-                            window.texture_selected = None;
-                            window.texture_rename_open = false;
-                            window.texture_rename_text.clear();
-                        }
-                        window.notice = None;
+                    let response = ui.selectable_label(selected, tab.label(lang));
+                    crate::targets::register(
+                        ui.ctx(),
+                        crate::targets::Target::new(
+                            format!("ui.materials.tab.{}", tab.word()),
+                            tab.label(lang),
+                            crate::targets::TargetKind::Tab,
+                        )
+                        .value(if selected { "active" } else { "inactive" })
+                        .rect(response.rect.is_positive().then_some(response.rect)),
+                    );
+                    if response.clicked() && !selected {
+                        window.switch_tab(tab);
                     }
                 }
             });
@@ -1482,6 +1674,18 @@ pub fn show(
             });
         });
     window.last_rect = shown.as_ref().map(|shown| shown.response.rect);
+    if let Some(rect) = window.last_rect {
+        crate::targets::register(
+            ctx,
+            crate::targets::Target::new(
+                crate::targets::ids::SURFACE_MATERIALS,
+                Message::MaterialsTitle.text(lang),
+                crate::targets::TargetKind::Surface,
+            )
+            .value(format!("tab={}", window.tab.word()))
+            .rect(rect.is_positive().then_some(rect)),
+        );
+    }
     window.open = open;
     if !window.open {
         window.textures.clear();
@@ -2569,6 +2773,29 @@ fn record_row(
     if !ui.is_rect_visible(rect) {
         return;
     }
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            format!("ui.materials.row.{}", record.id().get()),
+            record.name(),
+            crate::targets::TargetKind::Row,
+        )
+        .value(if selected { "selected" } else { "listed" })
+        .rect(rect.is_positive().then_some(rect)),
+    );
+    if selected {
+        window.last_row_rect = Some(rect);
+        crate::targets::register(
+            ui.ctx(),
+            crate::targets::Target::new(
+                crate::targets::ids::MATERIAL_ROW,
+                record.name(),
+                crate::targets::TargetKind::Row,
+            )
+            .value(record.id().get().to_string())
+            .rect(rect.is_positive().then_some(rect)),
+        );
+    }
     let painter = ui.painter_at(rect);
     if selected {
         painter.rect_filled(rect, theme::RADIUS, theme::accent_fill(ui));
@@ -2635,6 +2862,9 @@ fn centre_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used
     if window.tab == Tab::Procedural {
         procedural_centre(ui, window, library, lang);
         return;
+    }
+    if matches!(window.selection, Node::Material(_)) {
+        window.last_card_rect = Some(ui.max_rect());
     }
     if window.selection == Node::None {
         if let Some(editing) = window.editing.as_ref() {
@@ -5266,6 +5496,9 @@ fn preview_pane(
     act: &mut Option<Act>,
 ) {
     let lang = crate::language(ui.ctx());
+    if window.tab == Tab::Materials {
+        window.last_preview_rect = Some(ui.max_rect());
+    }
     let textures_tab = window.tab == Tab::Textures;
     let procedural_tab = window.tab == Tab::Procedural;
     ui.horizontal(|ui| {
@@ -9417,5 +9650,169 @@ mod tests {
             texts.iter().map(|(_, text)| text).collect::<Vec<_>>()
         );
         let _ = (oak_id, gold_id);
+    }
+
+    #[test]
+    fn the_view_state_api_reveals_a_standard_record_by_id_and_name_read_only() {
+        // U244: the agent's view-state API opens on a chosen tab and selects a standard (read-only)
+        // record by stable id or exact name, unfolding folders, clearing the search and scrolling
+        // the row into view without touching the library.
+        let context = test_context(Lang::En);
+        let library = Catalog::standard().expect("the standard library");
+        let mut ordered: Vec<&Material> = library.records().collect();
+        ordered.sort_by(|a, b| (a.group(), a.id()).cmp(&(b.group(), b.id())));
+        let last = *ordered.last().expect("a last record");
+        let gold = library.records().find(|record| record.name() == "Gold").expect("the standard set holds gold");
+        let mut window = MaterialWindow::new();
+        window.show_tab(Tab::Textures);
+        assert!(window.is_open());
+        assert_eq!(window.tab(), Tab::Textures);
+        assert!(window.visible_rows(&library, &Use::default()).is_empty(), "textures list no material rows");
+        assert_eq!(window.selected_material(), None);
+
+        // By exact name, with a search filter and folded tree that would hide the row.
+        window.show_tab(Tab::Materials);
+        window.filter = "nomatch".to_owned();
+        window.folded.insert("lib:0".to_owned());
+        window.folded.insert("folder:0:Metal".to_owned());
+        let by_name = window.reveal_material(&library, None, Some("Gold"));
+        assert_eq!(by_name, Ok(gold.id()));
+        assert_eq!(window.selected_material(), Some(gold.id()));
+        assert_eq!(window.tab(), Tab::Materials);
+        assert!(!window.has_filter(), "the reveal clears the search that would hide the row");
+        assert!(!window.folded.contains("lib:0") && !window.folded.contains("folder:0:Metal"));
+        let fields = window.editing.as_ref().expect("the record is in the fields");
+        assert!(!fields.editable, "a standard record without a workspace is read-only");
+        assert_eq!(fields.name, "Gold");
+        assert_eq!(window.draft().map(|record| record.id()), Some(gold.id()));
+        let rows = window.visible_rows(&library, &Use::default());
+        assert!(
+            rows.iter().any(|row| row.id == gold.id() && row.name == "Gold" && row.folder.as_deref() == Some("Metal"))
+        );
+
+        // The last record is below the fold; reveal scrolls it into view and draws its row.
+        let by_id = window.reveal_material(&library, Some(last.id()), None);
+        assert_eq!(by_id, Ok(last.id()));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..4 {
+            let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+            if shot.drew(last.name()) {
+                break;
+            }
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(shot.drew(last.name()), "reveal scrolls the selected row into view: {:?}", shot.texts);
+        assert!(window.material_rect().is_some_and(|rect| rect.is_positive()), "the selected row has a highlight rect");
+        assert!(shot.act.is_none(), "revealing writes nothing");
+    }
+
+    #[test]
+    fn the_view_state_api_reveals_a_workspace_record_and_refuses_missing_or_ambiguous() {
+        // U244: workspace records in nested folders unfold, select and report visible rows; missing
+        // ids/names and duplicate names return readable EN/RU refusals without changing state.
+        let context = test_context(Lang::En);
+        let oak = Material::of_base(id(43), "Procedural Oak Demo", Base::matte([0.62, 0.42, 0.22]).expect("a board"))
+            .expect("a record")
+            .with_group("Wood/Veneer")
+            .expect("a folder");
+        let other = Material::of_base(id(44), "Gold", Base::matte([0.9, 0.7, 0.2]).expect("a board"))
+            .expect("a record")
+            .with_group("Wood")
+            .expect("a folder");
+        let store = materials::Store::at(testkit::scratch_dir("material-window-reveal-ambiguous"));
+        store
+            .write(
+                &Library::new([oak.clone(), other.clone()])
+                    .expect("two records")
+                    .with_folder("Wood/Veneer/Unused")
+                    .expect("an empty nested folder"),
+            )
+            .expect("the workspace library writes");
+        let library = Catalog::open(Some(&store)).expect("standard and workspace catalogs merge");
+        let standard_gold = Catalog::standard()
+            .expect("the standard library")
+            .records()
+            .find(|record| record.name() == "Gold")
+            .expect("the standard set holds gold")
+            .id();
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.filter = "nothing".to_owned();
+        window.scene_only = true;
+        let workspace = library
+            .sources()
+            .find(|info| *info.kind() == LibraryKind::Workspace)
+            .map(materials::LibraryInfo::index)
+            .expect("a workspace source");
+        window.folded.insert(format!("lib:{workspace}"));
+        window.folded.insert(format!("folder:{workspace}:Wood"));
+        window.folded.insert(format!("folder:{workspace}:Wood/Veneer"));
+        let reveal = window.reveal_material(&library, Some(oak.id()), None);
+        assert_eq!(reveal, Ok(oak.id()));
+        assert_eq!(window.selected_material(), Some(oak.id()));
+        assert_eq!(window.editing.as_ref().map(|editing| editing.name.as_str()), Some("Procedural Oak Demo"));
+        assert!(window.editing.as_ref().is_some_and(|editing| editing.editable), "workspace records are editable");
+        assert!(!window.has_filter() && !window.scene_only(), "both filters are cleared for the reveal");
+        assert!(window.folded.is_empty(), "library and ancestor folders are unfolded");
+        let rows = window.visible_rows(&library, &Use::default());
+        assert!(rows.iter().any(|row| row.id == oak.id() && row.folder.as_deref() == Some("Wood/Veneer")));
+
+        // The exact name resolves the same workspace record.
+        let mut by_name = MaterialWindow::new();
+        assert_eq!(by_name.reveal_material(&library, None, Some("Procedural Oak Demo")), Ok(oak.id()));
+
+        // Missing id/name and ambiguous exact name are readable refusals in both languages.
+        assert_eq!(window.reveal_material(&library, Some(id(999)), None), Err(RevealError::MissingId(id(999))));
+        assert_eq!(
+            window.reveal_material(&library, None, Some("No Such Oak")),
+            Err(RevealError::MissingName("No Such Oak".to_owned()))
+        );
+        let ambiguous =
+            window.reveal_material(&library, None, Some("Gold")).expect_err("standard and workspace share the name");
+        let mut ids = vec![standard_gold, other.id()];
+        ids.sort();
+        assert_eq!(ambiguous, RevealError::AmbiguousName { name: "Gold".to_owned(), ids });
+        assert_eq!(window.selected_material(), Some(oak.id()), "a refused reveal leaves the selection alone");
+        for lang in Lang::ALL {
+            let missing_id = RevealError::MissingId(id(7)).sentence(lang);
+            let missing_name = RevealError::MissingName("Oak".to_owned()).sentence(lang);
+            let ambiguous = ambiguous.sentence(lang);
+            if lang == Lang::En {
+                assert!(missing_id.contains("No material with id 7"), "{missing_id}");
+                assert!(missing_name.contains("No material is named \"Oak\""), "{missing_name}");
+                assert!(
+                    ambiguous.contains("More than one material is named \"Gold\"") && ambiguous.contains("44, "),
+                    "{ambiguous}"
+                );
+            } else {
+                assert!(missing_id.contains("нет материала с номером 7"), "{missing_id}");
+                assert!(missing_name.contains("нет материала с именем «Oak»"), "{missing_name}");
+                assert!(ambiguous.contains("Несколько материалов") && ambiguous.contains("44, "), "{ambiguous}");
+            }
+        }
+
+        // A dirty draft refuses a switch to another material with the existing unsaved sentence.
+        let mut dirty = MaterialWindow::new();
+        dirty.open();
+        dirty.reveal_material(&library, Some(oak.id()), None).expect("first reveal");
+        dirty.dirty = true;
+        assert_eq!(dirty.reveal_material(&library, Some(other.id()), None), Err(RevealError::Unsaved));
+        assert_eq!(dirty.selected_material(), Some(oak.id()));
+
+        // show_tab switches all three tabs and opens a closed window on the chosen one.
+        for (tab, word) in [(Tab::Materials, "materials"), (Tab::Textures, "textures"), (Tab::Procedural, "procedural")]
+        {
+            let mut fresh = MaterialWindow::new();
+            fresh.show_tab(tab);
+            assert_eq!(fresh.tab().word(), word);
+            assert!(fresh.is_open());
+        }
+        // The library records are untouched by every view-state call.
+        let _ = context;
+        assert_eq!(
+            library.get(oak.id()).map(|record| record.name().to_owned()),
+            Some("Procedural Oak Demo".to_owned())
+        );
+        assert_eq!(library.get(other.id()).map(|record| record.name().to_owned()), Some("Gold".to_owned()));
     }
 }

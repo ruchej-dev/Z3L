@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use engine::Session;
 use mcp::{
-    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
+    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK,
+    TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW,
+    TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
 };
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use rmcp::ServiceExt;
@@ -163,6 +164,10 @@ async fn a_foreign_client_lists_the_commands_and_batches_two_steps_into_one_undo
             mcp::TOOL_MATERIALS,
             TOOL_OPEN,
             TOOL_ACTION,
+            TOOL_CALCULATE,
+            TOOL_SESSIONS,
+            TOOL_BLUEPRINT_CHECK,
+            TOOL_BLUEPRINT_VERIFY,
         ]
     );
 
@@ -1114,6 +1119,117 @@ async fn the_materials_tool_creates_edits_and_reads_over_the_wire_with_backups()
         .call_tool(CallToolRequestParams::new(TOOL_MATERIALS).with_arguments(arguments(json!({"action": "bogus"}))))
         .await;
     assert!(unknown.is_err(), "an unknown action is a protocol refusal naming the schema");
+    let _ = client.close().await;
+    let _ = task.await.expect("the server task never panics");
+}
+
+#[tokio::test]
+async fn assistant_sessions_reads_and_exports_local_sidecars_without_touching_the_document() {
+    let directory = testkit::scratch_dir("mcp-served-sessions");
+    let _ = std::fs::remove_dir_all(&directory);
+    let store = mcp::SessionStore::at(&directory);
+    let now = mcp::now_millis();
+    let meta = mcp::SessionMeta::new(
+        "chat-read",
+        "Build a cabinet",
+        mcp::ProjectBinding::from_path(Some(std::path::Path::new("/tmp/Kitchen.z3l"))),
+        mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+        now,
+    );
+    let secret = "sk-test-secret-value";
+    let mut writer = store.create(meta, vec![secret.to_owned()]).expect("creates the sidecar");
+    writer
+        .turn_start(
+            1,
+            now,
+            mcp::TurnStart {
+                text: format!("Build a cabinet with {secret}"),
+                attachments: Vec::new(),
+                backend: mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+                project: mcp::ProjectBinding::from_path(Some(std::path::Path::new("/tmp/Kitchen.z3l"))),
+                revision: Some(3),
+            },
+        )
+        .expect("turn starts");
+    writer
+        .record_captured(
+            1,
+            mcp::Captured::ToolCall {
+                id: "c1".into(),
+                name: "query".into(),
+                arguments: json!({"kind": "tree"}),
+                fault: None,
+                at: now + 1,
+            },
+        )
+        .expect("call records");
+    writer
+        .record_captured(
+            1,
+            mcp::Captured::ToolResult { id: "c1".into(), ok: true, result: json!({"answer": "ok"}), at: now + 2 },
+        )
+        .expect("result records");
+    writer.turn_end(1, now + 3, "done", 3, 1, mcp::StoredUsage::default()).expect("turn ends");
+    drop(writer);
+
+    let (session, _products) = session_with(0);
+    let revision = session.project().revision();
+    let server = CommandServer::new(Arc::new(Mutex::new(session)), None, None).with_sessions(store.clone());
+    let (mut client, task) = connect(server).await;
+
+    let listed = call(&mut client, TOOL_SESSIONS, json!({"action": "list"})).await;
+    let listed = body(&listed);
+    assert_eq!(listed["sessions"][0]["id"], json!("chat-read"), "{listed}");
+    assert_eq!(listed["sessions"][0]["display_name"], json!("Kitchen"), "{listed}");
+
+    let searched = call(&mut client, TOOL_SESSIONS, json!({"action": "search", "query": "query"})).await;
+    assert_eq!(body(&searched)["sessions"].as_array().map(Vec::len), Some(1));
+
+    let shown = call(&mut client, TOOL_SESSIONS, json!({"action": "show", "id": "chat-read"})).await;
+    let shown = body(&shown);
+    assert_eq!(shown["total_records"], json!(4), "{shown}");
+    assert_eq!(shown["signals"]["tool_calls"], json!(1), "{shown}");
+
+    let exported =
+        call(&mut client, TOOL_SESSIONS, json!({"action": "export", "id": "chat-read", "format": "markdown"})).await;
+    let exported = body(&exported);
+    let content = exported["content"].as_str().unwrap_or_default();
+    assert!(content.contains("## Transcript") && content.contains("## Signals"), "{content}");
+    assert!(!content.contains(secret), "the key is redacted: {content}");
+
+    let refused = call(&mut client, TOOL_SESSIONS, json!({"action": "bogus"})).await;
+    assert!(refused.is_error.unwrap_or(false), "an unknown action is refused readably");
+
+    let _ = client.close().await;
+    let _ = task.await.expect("the server task never panics");
+    let _ = revision;
+}
+
+#[tokio::test]
+async fn calculate_serves_the_shared_evaluator_over_mcp_with_units_and_languages() {
+    let (session, _products) = session_with(0);
+    let server = CommandServer::new(Arc::new(Mutex::new(session)), None, None);
+    let (mut client, task) = connect(server).await;
+
+    let answer = call(
+        &mut client,
+        TOOL_CALCULATE,
+        json!({
+            "expression": "a = 1.2 m; b = 600 mm; a * b to cm2",
+            "lang": "ru",
+        }),
+    )
+    .await;
+    let answer = body(&answer);
+    assert_eq!(answer["result"]["formatted"], "7200 cm²", "{answer}");
+    assert_eq!(answer["steps"][0], "a = 1.2 m", "{answer}");
+
+    let refused = call(&mut client, TOOL_CALCULATE, json!({ "expression": "3/0", "lang": "ru" })).await;
+    assert!(refused.is_error.unwrap_or(false), "a division by zero is a failed tool answer");
+    let refused = body(&refused);
+    assert_eq!(refused["error"], "деление на ноль невозможно", "{refused}");
+    assert_eq!(refused["code"], "divide_by_zero", "{refused}");
+
     let _ = client.close().await;
     let _ = task.await.expect("the server task never panics");
 }

@@ -5,8 +5,10 @@
 //! in millimetres or an orthographic height; the lens is an f-stop, a sensor height and a focus
 //! distance. Focal length and f-stop are read against the stored aperture radius and field of view,
 //! so the document keeps the physics (ADR 0249) and the maker reads photographic numbers (ADR 0350).
-//! Each field commits as a scrub: a drag shows the running number and commits once on release as one
-//! undo entry, typed text lands after a short debounce.
+//! Each field commits as a scrub: focal length, f-stop, sensor height and focus follow the drag live
+//! in the viewport inside one edit scope (Escape rolls the gesture back, release keeps one undo
+//! entry), while the orthographic height, the pixel frame and the aim field settle on release; typed
+//! text lands after a short debounce.
 //! The active-camera toggle is a single command of its own.
 //!
 //! The lens is saved with the camera ([ADR 0249]), so a scene renders the picture its author framed
@@ -18,13 +20,18 @@
 
 use egui::Ui;
 use engine::scene_cmds::{
-    CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID, CAMERA_PROJECTION_SET_ID, CAMERA_SIZE_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID,
+    CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID, CAMERA_LOOK_CLEAR_ID, CAMERA_LOOK_SET_ID, CAMERA_PROJECTION_SET_ID,
+    CAMERA_SIZE_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID,
 };
 use engine::{
-    CameraAimSet, CameraLensSet, CameraProjectionSet, CameraSizeSet, EditScope, SceneActiveCameraSet, Session,
+    CameraAimSet, CameraLensSet, CameraLookClear, CameraLookSet, CameraProjectionSet, CameraSizeSet, EditScope,
+    SceneActiveCameraSet, Session,
 };
 use geom::DVec3;
-use model::{CAMERA_PRESETS, CameraLens, CameraPreset, CameraProjection, CameraSize, Id, Placement};
+use model::{
+    CAMERA_PRESETS, CameraLens, CameraLook, CameraLookPreset, CameraPreset, CameraProjection, CameraSize, Id,
+    LOOK_PRESETS, Placement,
+};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -66,6 +73,11 @@ pub struct ViewCameraState {
     pub pinned: bool,
     /// The camera whose next viewport click picks the focus distance, when pick mode is armed.
     pub focus_pick: Option<Id>,
+    /// Whether the active view's depth-of-field preview is on (U240).
+    pub dof_preview: bool,
+    /// Whether this card is the viewport inspector's card, where the preview switch lives. The
+    /// Render place's camera settings draw the same lens fields without it (U240).
+    pub dof_preview_available: bool,
 }
 
 /// What the camera card asks the shell to do to a camera's focus (U227).
@@ -84,6 +96,11 @@ pub enum CameraFocusRequest {
         /// The camera whose focus the click writes.
         camera: Id,
     },
+    /// Focus the surface under the pointer last seen in the active view (U238).
+    Cursor {
+        /// The camera whose focus changes.
+        camera: Id,
+    },
 }
 
 /// What one draw of the camera card asks of the shell (U227).
@@ -93,6 +110,8 @@ pub struct CameraCardOutcome {
     pub view: Option<ViewCameraRequest>,
     /// A focus action from the Lens section.
     pub focus: Option<CameraFocusRequest>,
+    /// The depth-of-field preview switch's new value (U240), view state only.
+    pub dof_preview: Option<bool>,
 }
 
 /// What the camera card asks the shell to do to the active view's camera mode (U184).
@@ -221,8 +240,16 @@ impl CameraCard {
             self.error = None;
             return CameraCardOutcome::default();
         };
+        crate::targets::register_at(
+            ui.ctx(),
+            "ui.camera_card",
+            camera.name(),
+            crate::targets::TargetKind::Surface,
+            ui.available_rect_before_wrap(),
+        );
         let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
         let project = (camera.projection(), camera.lens(), camera.size(), world);
+        let camera_look = camera.look().cloned();
         if self.draft.as_ref().is_none_or(|draft| draft.camera != camera_id || draft.base != project) {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2, project.3));
@@ -232,32 +259,51 @@ impl CameraCard {
             CAMERA_PRESETS.iter().find(|preset| preset_matches_values(preset, project.0, project.1, project.2));
         let mut preset_choice = None;
         ui.separator();
-        section(ui, "camera.presets", Message::SectionPresets.text(lang), false, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(Message::PresetSearch.text(lang));
-                ui.add(egui::TextEdit::singleline(&mut self.preset_search).desired_width(120.0));
-            });
+        ui.horizontal(|ui| {
+            ui.label(Message::SectionPresets.text(lang));
             let current_name = current_preset
                 .map_or_else(|| Message::PresetCustom.text(lang).to_owned(), |preset| preset.name.to_owned());
-            ui.label(Message::PresetCurrent.with(lang, [current_name]));
-            let matched: Vec<&CameraPreset> =
-                CAMERA_PRESETS.iter().filter(|preset| preset_matches_query(preset, &self.preset_search)).collect();
-            if matched.is_empty() {
-                ui.label(Message::PresetEmpty.text(lang));
-            } else {
-                egui::ScrollArea::vertical().max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for preset in matched {
-                        let selected = current_preset.is_some_and(|current| current.id == preset.id);
-                        let focal = preset.focal_length.millimetres_f64().round() as i64;
-                        let sensor = preset.sensor_height.millimetres_f64().round() as i64;
-                        let fstop = format_fstop(preset.fstop);
-                        let summary = Message::PresetSummary.with(lang, [focal.to_string(), fstop, sensor.to_string()]);
-                        if ui.selectable_label(selected, preset.name).on_hover_text(summary).clicked() {
-                            preset_choice = Some(*preset);
-                        }
+            egui::ComboBox::from_id_salt("camera.presets")
+                .selected_text(egui::RichText::new(current_name).color(theme::text(ui)))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(260.0);
+                    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        self.preset_search.clear();
+                    }
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.preset_search)
+                            .hint_text(Message::PresetSearch.text(lang))
+                            .desired_width(f32::INFINITY),
+                    );
+                    // The search field takes the keyboard when the dropdown opens, so a maker can
+                    // type a camera name straight away without a second click (U232).
+                    if !search.has_focus() && !ui.ctx().text_edit_focused() {
+                        search.request_focus();
+                    }
+                    let matched: Vec<&CameraPreset> = CAMERA_PRESETS
+                        .iter()
+                        .filter(|preset| preset_matches_query(preset, &self.preset_search))
+                        .collect();
+                    if matched.is_empty() {
+                        ui.label(Message::PresetEmpty.text(lang));
+                    } else {
+                        egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for preset in matched {
+                                let selected = current_preset.is_some_and(|current| current.id == preset.id);
+                                let focal = preset.focal_length.millimetres_f64().round() as i64;
+                                let sensor = preset.sensor_height.millimetres_f64().round() as i64;
+                                let fstop = format_fstop(preset.fstop);
+                                let summary =
+                                    Message::PresetSummary.with(lang, [focal.to_string(), fstop, sensor.to_string()]);
+                                if ui.selectable_label(selected, preset.name).on_hover_text(summary).clicked() {
+                                    preset_choice = Some(*preset);
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
-            }
         });
         if let Some(preset) = preset_choice {
             match apply_preset(session, camera_id, &preset, lang) {
@@ -278,9 +324,15 @@ impl CameraCard {
         // The lens takes its own token: the two commands write two fields of one camera, and a frame
         // that edits only the focus must not rewrite the projection beside it (Y11).
         let mut lens_commit = None;
+        // Whether the commit belongs to a live drag still in flight (U239): the card keeps its draft
+        // baseline in step instead of rebuilding the field text from the quantised document.
+        let mut projection_dragging = false;
+        let mut lens_dragging = false;
+        let mut settled_drag = false;
         let mut size_commit = None;
         let mut aim_commit = None;
         let mut focus_request = None;
+        let mut dof_request = None;
         let aim_fresh = session.edit_scope();
         let mut cancelled = Vec::new();
         let mut refused = None;
@@ -299,11 +351,13 @@ impl CameraCard {
                         .range(1.0..=100_000.0)
                         .decimals(1)
                         .unit("mm")
-                        .policy(CommitPolicy::OnRelease)
+                        .policy(CommitPolicy::Live)
                         .edit(fresh)
                         .show(ui);
+                    settled_drag |= outcome.response.drag_stopped();
                     if outcome.commit {
                         commit = outcome.scope;
+                        projection_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                     }
                     refused = refused.or(outcome.error);
                     cancelled.extend(outcome.cancelled);
@@ -344,11 +398,13 @@ impl CameraCard {
                         .speed(0.1)
                         .range(0.0..=1_000_000.0)
                         .decimals(2)
-                        .policy(CommitPolicy::OnRelease)
+                        .policy(CommitPolicy::Live)
                         .edit(fresh)
                         .show(ui);
+                    settled_drag |= outcome.response.drag_stopped();
                     if outcome.commit {
                         lens_commit = outcome.scope;
+                        lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                     }
                     refused = refused.or(outcome.error);
                     cancelled.extend(outcome.cancelled);
@@ -361,11 +417,13 @@ impl CameraCard {
                     .range(CameraLensBounds::MIN_SENSOR_MM..=CameraLensBounds::MAX_SENSOR_MM)
                     .decimals(1)
                     .unit("mm")
-                    .policy(CommitPolicy::OnRelease)
+                    .policy(CommitPolicy::Live)
                     .edit(fresh)
                     .show(ui);
+                settled_drag |= outcome.response.drag_stopped();
                 if outcome.commit {
                     lens_commit = outcome.scope;
+                    lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                 }
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
@@ -377,32 +435,96 @@ impl CameraCard {
                     .range(CameraLensBounds::MIN_FOCUS_MM..=CameraLensBounds::MAX_FOCUS_MM)
                     .decimals(0)
                     .unit("mm")
-                    .policy(CommitPolicy::OnRelease)
+                    .policy(CommitPolicy::Live)
                     .edit(fresh)
                     .show(ui);
+                settled_drag |= outcome.response.drag_stopped();
                 if outcome.commit {
                     lens_commit = outcome.scope;
+                    lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                 }
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
             });
             ui.horizontal(|ui| {
-                if ui.button(Message::FocusAuto.text(lang)).clicked() {
+                let auto = ui.button(Message::FocusAuto.text(lang));
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.camera_card.focus_auto",
+                    Message::FocusAuto.text(lang),
+                    true,
+                    None,
+                    &auto,
+                );
+                if auto.clicked() {
                     focus_request = Some(CameraFocusRequest::Auto { camera: camera_id });
                 }
                 let armed = view.focus_pick == Some(camera_id);
-                if ui.selectable_label(armed, Message::FocusPick.text(lang)).clicked() {
+                let pick = ui.selectable_label(armed, Message::FocusPick.text(lang));
+                crate::targets::register(
+                    ui.ctx(),
+                    crate::targets::Target::new(
+                        "ui.camera_card.focus_pick",
+                        Message::FocusPick.text(lang),
+                        crate::targets::TargetKind::Control,
+                    )
+                    .value(if armed { "armed" } else { "idle" })
+                    .rect(pick.rect.is_positive().then_some(pick.rect)),
+                );
+                if pick.clicked() {
                     focus_request = Some(CameraFocusRequest::Pick { camera: camera_id });
+                }
+                let cursor =
+                    ui.button(Message::FocusCursor.text(lang)).on_hover_text(Message::FocusCursorHint.text(lang));
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.camera_card.focus_cursor",
+                    Message::FocusCursor.text(lang),
+                    true,
+                    Some(Message::FocusCursorHint.text(lang).to_owned()),
+                    &cursor,
+                );
+                if cursor.clicked() {
+                    focus_request = Some(CameraFocusRequest::Cursor { camera: camera_id });
                 }
             });
             if view.focus_pick == Some(camera_id) {
                 ui.label(Message::FocusPickHint.text(lang));
             }
+            ui.label(Message::FocusCursorHint.text(lang));
             ui.label(if draft.perspective {
                 Message::LensRange.text(lang)
             } else {
                 Message::LensOrthographic.text(lang)
             });
+            if view.dof_preview_available {
+                ui.separator();
+                let looking = view.camera == Some(camera_id);
+                let enabled = looking && draft.perspective;
+                let mut preview = view.dof_preview;
+                let response =
+                    ui.add_enabled(enabled, egui::Checkbox::new(&mut preview, Message::DepthOfFieldPreview.text(lang)));
+                if enabled && response.changed() {
+                    dof_request = Some(preview);
+                }
+                if !looking {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldLookThrough.text(lang))
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    );
+                } else if !draft.perspective {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldPerspective.text(lang))
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    );
+                } else if preview && draft.aperture_mm <= 0.0 {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldPinhole.text(lang)).small().color(theme::text_dim(ui)),
+                    );
+                }
+            }
         });
 
         // Keep the derived photographic numbers in step with the canonical ones: a typed focal
@@ -461,7 +583,59 @@ impl CameraCard {
             ui.label(Message::CameraSizeRange.text(lang));
         });
 
-        // The aim: a world target point the camera looks at with its local +Y (U212), typed as
+        // The optional physical look profile: one combo row, a readout and a short hint; the
+        // numeric channels stay out of the card and live in the document's look value (U241).
+        let mut look_choice: Option<Option<&CameraLookPreset>> = None;
+        let mut clear_look = false;
+        ui.separator();
+        section(ui, "camera.look", Message::SectionLook.text(lang), false, |ui| {
+            let current_profile = camera_look
+                .as_ref()
+                .and_then(|look| LOOK_PRESETS.iter().find(|preset| look_matches_preset(preset, look)));
+            let current_name = match (&camera_look, current_profile) {
+                (None, _) => Message::LookOff.text(lang).to_owned(),
+                (Some(_), Some(preset)) => look_profile_name(preset.id, lang).to_owned(),
+                (Some(_), None) => Message::PresetCustom.text(lang).to_owned(),
+            };
+            ui.horizontal(|ui| {
+                ui.label(Message::LookCurrent.with(lang, [current_name.clone()]));
+                egui::ComboBox::from_id_salt("camera.look")
+                    .selected_text(egui::RichText::new(current_name).color(theme::text(ui)))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        ui.set_min_width(220.0);
+                        if ui.selectable_label(camera_look.is_none(), Message::LookOff.text(lang)).clicked() {
+                            clear_look = true;
+                            ui.close();
+                        }
+                        for preset in LOOK_PRESETS {
+                            let selected = current_profile.is_some_and(|current| current.id == preset.id);
+                            let name = look_profile_name(preset.id, lang);
+                            if ui.selectable_label(selected, name).on_hover_text(preset.name).clicked() {
+                                look_choice = Some(Some(preset));
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+            if let Some(look) = &camera_look
+                && draft_perspective(project.0)
+                && let Some(fstop) = look_fstop(project.0, project.1)
+                && look.transmission() < 1.0
+                && let Some(t_stop) = look.t_stop(fstop)
+            {
+                let percent = (look.transmission() * 100.0).round() as i64;
+                ui.label(
+                    egui::RichText::new(
+                        Message::LookTransmission.with(lang, [format_fstop(t_stop), percent.to_string()]),
+                    )
+                    .small()
+                    .color(theme::text_dim(ui)),
+                );
+            }
+            ui.label(egui::RichText::new(Message::LookHint.text(lang)).small().color(theme::text_dim(ui)));
+        });
+        // The aim: a world target point the camera looks at with its local +Y (U212), typed as        // The aim: a world target point the camera looks at with its local +Y (U212), typed as
         // three millimetres instead of Euler angles and written by its own command.
         ui.separator();
         section(ui, "camera.aim", Message::SectionAim.text(lang), false, |ui| {
@@ -515,7 +689,11 @@ impl CameraCard {
             Some(Ok((scope, next))) => match apply_projection(session, camera_id, next, scope) {
                 Ok(()) => {
                     self.error = None;
-                    self.draft = None;
+                    if projection_dragging {
+                        sync_draft_base(session, camera_id, &mut self.draft);
+                    } else {
+                        self.draft = None;
+                    }
                 }
                 Err(error) => self.error = Some(error),
             },
@@ -532,7 +710,13 @@ impl CameraCard {
             match next_lens {
                 Err(error) => self.error = Some(error),
                 Ok(lens) => match apply_lens(session, camera_id, lens, lens_commit) {
-                    Ok(()) => self.draft = None,
+                    Ok(()) => {
+                        if lens_dragging {
+                            sync_draft_base(session, camera_id, &mut self.draft);
+                        } else {
+                            self.draft = None;
+                        }
+                    }
                     Err(error) => self.error = Some(error),
                 },
             }
@@ -580,10 +764,36 @@ impl CameraCard {
         } else {
             false
         };
+        let look_dispatched = if clear_look || look_choice.is_some() {
+            let result = if clear_look {
+                apply_look_clear(session, camera_id)
+            } else if let Some(Some(preset)) = look_choice {
+                match preset.look() {
+                    Ok(look) => apply_look(session, camera_id, look),
+                    Err(_) => Err(Message::LookInvalid.text(lang).to_owned()),
+                }
+            } else {
+                Ok(())
+            };
+            match result {
+                Ok(()) => {
+                    self.error = None;
+                    self.draft = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+            true
+        } else {
+            false
+        };
+        if settled_drag && self.error.is_none() {
+            self.draft = None;
+        }
         if dispatched
             || lens_dispatched
             || size_dispatched
             || aim_dispatched
+            || look_dispatched
             || refused.is_some()
             || focus_request.is_some()
         {
@@ -594,7 +804,18 @@ impl CameraCard {
         ui.separator();
         let mut requested = None;
         section(ui, "camera.active", Message::SectionRenderView.text(lang), false, |ui| {
-            if ui.checkbox(&mut active, Message::RenderFromCamera.text(lang)).changed() {
+            let active_box = ui.checkbox(&mut active, Message::RenderFromCamera.text(lang));
+            crate::targets::register(
+                ui.ctx(),
+                crate::targets::Target::new(
+                    "ui.camera_card.render_active",
+                    Message::RenderFromCamera.text(lang),
+                    crate::targets::TargetKind::Control,
+                )
+                .value(if active { "on" } else { "off" })
+                .rect(active_box.rect.is_positive().then_some(active_box.rect)),
+            );
+            if active_box.changed() {
                 let request = SceneActiveCameraSet { camera: active.then_some(camera_id) };
                 if let Err(error) = set_active_camera(session, request) {
                     self.error = Some(error);
@@ -604,7 +825,18 @@ impl CameraCard {
             let looking = view.camera == Some(camera_id);
             ui.horizontal(|ui| {
                 let label = if looking { Message::ViewCameraFree } else { Message::ViewCameraLookFrom };
-                if ui.button(label.text(lang)).clicked() {
+                let look_button = ui.button(label.text(lang));
+                crate::targets::register(
+                    ui.ctx(),
+                    crate::targets::Target::new(
+                        "ui.camera_card.view_camera",
+                        label.text(lang),
+                        crate::targets::TargetKind::Control,
+                    )
+                    .value(if looking { "looking" } else { "free" })
+                    .rect(look_button.rect.is_positive().then_some(look_button.rect)),
+                );
+                if look_button.clicked() {
                     requested = Some(if looking {
                         ViewCameraRequest::Free
                     } else {
@@ -623,8 +855,56 @@ impl CameraCard {
                 }
             });
         });
-        CameraCardOutcome { view: requested, focus: focus_request }
+        CameraCardOutcome { view: requested, focus: focus_request, dof_preview: dof_request }
     }
+}
+
+/// The localized generic name of a built-in look profile.
+fn look_profile_name(id: &str, lang: Lang) -> &'static str {
+    match id {
+        "natural" => Message::LookProfileNatural.text(lang),
+        "warm-print" => Message::LookProfileWarmPrint.text(lang),
+        "cool-clear" => Message::LookProfileCoolClear.text(lang),
+        "high-contrast" => Message::LookProfileHighContrast.text(lang),
+        "muted-matte" => Message::LookProfileMutedMatte.text(lang),
+        "monochrome" => Message::LookProfileMonochrome.text(lang),
+        _ => "",
+    }
+}
+
+/// Whether a camera look's channels equal a built-in generic profile.
+fn look_matches_preset(preset: &CameraLookPreset, look: &CameraLook) -> bool {
+    look.matrix() == preset.matrix
+        && look.tone() == preset.tone
+        && look.vignette() == preset.vignette
+        && look.transmission() == preset.transmission
+        && look.grain() == preset.grain
+}
+
+/// Whether a projection is perspective.
+fn draft_perspective(projection: CameraProjection) -> bool {
+    matches!(projection, CameraProjection::Perspective { .. })
+}
+
+/// The f-number of a perspective camera, or `None` for an orthographic or pinhole camera.
+fn look_fstop(projection: CameraProjection, lens: CameraLens) -> Option<f64> {
+    let CameraProjection::Perspective { fov_y } = projection else { return None };
+    let sensor = lens.sensor_height().millimetres_f64();
+    let focal = focal_from_fov(fov_y.degrees_f64(), sensor)?;
+    let fstop = f_number(lens.aperture().millimetres_f64(), focal);
+    (fstop > 0.0).then_some(fstop)
+}
+
+/// Applies a camera look in one command and one undo entry.
+fn apply_look(session: &mut Session, camera: Id, look: CameraLook) -> Result<(), String> {
+    let params = json(&CameraLookSet { camera, look })?;
+    dispatch(session, CAMERA_LOOK_SET_ID, &params).map(|_| ())
+}
+
+/// Clears a camera look in one command and one undo entry.
+fn apply_look_clear(session: &mut Session, camera: Id) -> Result<(), String> {
+    let params = json(&CameraLookClear { camera })?;
+    dispatch(session, CAMERA_LOOK_CLEAR_ID, &params).map(|_| ())
 }
 
 /// Whether the query matches a preset's name, slug or keywords; an empty query matches all.
@@ -713,6 +993,15 @@ fn apply_aim(session: &mut Session, camera: Id, target: [Length; 3], scope: Opti
         }
         None => dispatch(session, CAMERA_AIM_SET_ID, &params).map(|_| ()),
     }
+}
+
+/// Keeps the card's draft during a live drag still in flight by moving only its baseline, so the
+/// running field text is not rebuilt from the document's quantised value between frames (U239).
+fn sync_draft_base(session: &Session, camera_id: Id, draft: &mut Option<Draft>) {
+    let Some(draft) = draft.as_mut() else { return };
+    let Some(camera) = session.project().camera(camera_id) else { return };
+    let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
+    draft.base = (camera.projection(), camera.lens(), camera.size(), world);
 }
 
 /// Reads the draft into a lens, refusing a value that cannot be the camera's.
@@ -1158,6 +1447,157 @@ mod tests {
     }
 
     #[test]
+    fn the_depth_of_field_preview_row_is_viewport_only_and_asks_for_view_state() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            view: ViewCameraState,
+            events: Vec<Event>,
+        ) -> (egui::FullOutput, CameraCardOutcome) {
+            let mut outcome = CameraCardOutcome::default();
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                outcome = card.show(ui, session, camera, view);
+            });
+            (output, outcome)
+        }
+        fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if !node.label()?.contains(label) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        fn texts(output: &egui::FullOutput) -> Vec<String> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut out);
+            }
+            out
+        }
+        let (mut session, camera) = camera_session();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1700.0));
+        let mut card = CameraCard::default();
+        let opened = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_width(300.0);
+            let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+        });
+        opened.drop_without_applying_deltas();
+        let before = session.project().revision();
+
+        // The viewport inspector's card draws the switch and asks the shell for a view-state value.
+        let view = ViewCameraState {
+            camera: Some(camera),
+            pinned: false,
+            focus_pick: None,
+            dof_preview: false,
+            dof_preview_available: true,
+        };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+        let at = label_center(&output, Message::DepthOfFieldPreview.text(crate::Lang::En))
+            .expect("the viewport card offers Depth-of-field preview");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut requested = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, view, events);
+            if asked.dof_preview.is_some() {
+                requested = asked.dof_preview;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(requested, Some(true), "the checkbox asks for the preview to turn on");
+        assert_eq!(session.project().revision(), before, "the preview switch writes no document");
+
+        // Render place hosts the same card without the row (it renders the final physical lens).
+        let render_view = ViewCameraState { camera: Some(camera), ..ViewCameraState::default() };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, render_view, Vec::new());
+        assert!(
+            !texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPreview.text(crate::Lang::En))),
+            "the Render place camera settings omit the viewport preview row"
+        );
+        output.drop_without_applying_deltas();
+
+        // Free view / another camera disables it with the look-through sentence and ignores a press.
+        let free = ViewCameraState { camera: None, dof_preview_available: true, ..ViewCameraState::default() };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, free, Vec::new());
+        let drawn = texts(&output);
+        assert!(
+            drawn.iter().any(|text| text.contains(Message::DepthOfFieldLookThrough.text(crate::Lang::En))),
+            "the disabled row says to look through this camera"
+        );
+        let at_disabled = label_center(&output, Message::DepthOfFieldPreview.text(crate::Lang::En))
+            .expect("the disabled row is still drawn");
+        output.drop_without_applying_deltas();
+        let press_at = |pressed| Event::PointerButton {
+            pos: at_disabled,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut ignored = None;
+        for events in [vec![Event::PointerMoved(at_disabled)], vec![press_at(true)], vec![press_at(false)]] {
+            let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, free, events);
+            if asked.dof_preview.is_some() {
+                ignored = asked.dof_preview;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(ignored, None, "a disabled preview switch asks nothing");
+
+        // A pinhole lens with the switch on shows the inactive hint; no blur is promised.
+        let pinhole = ViewCameraState { dof_preview: true, ..view };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, pinhole, Vec::new());
+        assert!(
+            texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(crate::Lang::En))),
+            "a closed aperture is named when the preview is on"
+        );
+        output.drop_without_applying_deltas();
+
+        // Orthographic disables it with its own sentence.
+        let _ = apply_projection(
+            &mut session,
+            camera,
+            CameraProjection::Orthographic { height: Length::from_millimetres(500).expect("height") },
+            None,
+        );
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+        assert!(
+            texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPerspective.text(crate::Lang::En))),
+            "an orthographic camera names why depth of field is unavailable"
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn the_card_asks_for_auto_focus_and_pick_without_writing_a_lens() {
         use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
         fn frame(
@@ -1244,6 +1684,49 @@ mod tests {
         }
         assert_eq!(focus, Some(CameraFocusRequest::Pick { camera }));
 
+        // Focus under cursor: the card asks the shell and shows its hint (U238).
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let at = label_center(&output, Message::FocusCursor.text(crate::Lang::En))
+            .expect("the card offers Focus under cursor");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut cursor_focus = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) =
+                frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
+            if asked.focus.is_some() {
+                cursor_focus = asked.focus;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(cursor_focus, Some(CameraFocusRequest::Cursor { camera }));
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let mut hint_words = Vec::new();
+        fn walk_hint(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk_hint(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk_hint(&clipped.shape, &mut hint_words);
+        }
+        output.drop_without_applying_deltas();
+        assert!(
+            hint_words.iter().any(|text| text == Message::FocusCursorHint.text(crate::Lang::En)),
+            "the focus-under-cursor hint is visible: {hint_words:?}"
+        );
+
         let armed = ViewCameraState { focus_pick: Some(camera), ..ViewCameraState::default() };
         let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, armed, Vec::new());
         let mut texts = Vec::new();
@@ -1270,6 +1753,35 @@ mod tests {
     }
 
     #[test]
+    fn a_look_profile_applies_and_clears_in_one_undo_entry_and_reads_current() {
+        let (mut session, camera) = camera_session();
+        let preset = LOOK_PRESETS.first().expect("the generic look table is not empty");
+        let look = preset.look().expect("a valid look");
+        let revision = session.project().revision();
+        apply_look(&mut session, camera, look.clone()).expect("the look applies");
+        assert_eq!(session.project().camera(camera).expect("camera").look(), Some(&look));
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one command, one revision");
+        assert!(look_matches_preset(preset, session.project().camera(camera).expect("camera").look().expect("look")));
+        assert_eq!(look_profile_name(preset.id, Lang::En), preset.name);
+        assert_eq!(look_profile_name("warm-print", Lang::Ru), "Тёплая печать");
+        session.undo().expect("one undo clears the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+
+        apply_look(&mut session, camera, look).expect("the look applies again");
+        let clear_revision = session.project().revision();
+        apply_look_clear(&mut session, camera).expect("clear the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+        assert_eq!(session.project().revision().get(), clear_revision.get() + 1, "one command, one revision");
+        session.undo().expect("one undo restores the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_some());
+
+        // The optical geometry is never changed by a look command.
+        assert_eq!(session.project().camera(camera).expect("camera").lens(), CameraLens::PINHOLE);
+        assert_eq!(session.project().camera(camera).expect("camera").projection(), CameraProjection::DEFAULT);
+        assert_eq!(session.project().camera(camera).expect("camera").size(), CameraSize::DEFAULT);
+    }
+
+    #[test]
     fn a_preset_applies_projection_lens_and_size_in_one_undo_entry() {
         let (mut session, camera) = camera_session();
         let before = session.project().camera(camera).expect("camera").clone();
@@ -1287,6 +1799,285 @@ mod tests {
         assert_eq!(restored.projection(), before.projection(), "the projection is back");
         assert_eq!(restored.lens(), before.lens(), "the lens is back");
         assert_eq!(restored.size(), before.size(), "the frame is back");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LiveField {
+        Focal,
+        Fstop,
+        Sensor,
+        Focus,
+    }
+
+    impl LiveField {
+        const ALL: [Self; 4] = [Self::Focal, Self::Fstop, Self::Sensor, Self::Focus];
+
+        fn decimals(self) -> usize {
+            match self {
+                Self::Focal | Self::Sensor => 1,
+                Self::Fstop => 2,
+                Self::Focus => 0,
+            }
+        }
+
+        fn speed(self) -> f64 {
+            match self {
+                Self::Focal => 1.0,
+                Self::Fstop => 0.1,
+                Self::Sensor => 0.5,
+                Self::Focus => 20.0,
+            }
+        }
+
+        fn travel(self) -> f64 {
+            match self {
+                Self::Focal | Self::Focus => -20.0,
+                Self::Fstop => 40.0,
+                Self::Sensor => 20.0,
+            }
+        }
+
+        fn raw(self, draft: &Draft) -> f64 {
+            match self {
+                Self::Focal => draft.focal_mm,
+                Self::Fstop => draft.fstop,
+                Self::Sensor => draft.sensor_mm,
+                Self::Focus => draft.focus_mm,
+            }
+        }
+
+        fn stored(self, session: &Session, camera: Id) -> f64 {
+            let camera = session.project().camera(camera).expect("the camera is in the document");
+            match self {
+                Self::Focal => match camera.projection() {
+                    CameraProjection::Perspective { fov_y } => fov_y.degrees_f64(),
+                    CameraProjection::Orthographic { .. } => panic!("a perspective camera"),
+                },
+                Self::Fstop => camera.lens().aperture().millimetres_f64(),
+                Self::Sensor => camera.lens().sensor_height().millimetres_f64(),
+                Self::Focus => camera.lens().focus().millimetres_f64(),
+            }
+        }
+    }
+
+    fn live_field_session() -> (Session, Id, Draft) {
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let projection = CameraProjection::Perspective { fov_y: Degrees::from_millidegrees(1_000) };
+        let camera = project.add_camera(root, "Camera", Placement::IDENTITY, projection).expect("a camera");
+        let lens = CameraLens::with_sensor_height(
+            testkit::millimetres(5),
+            testkit::millimetres(2_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        project.set_camera_lens(camera, lens).expect("the lens is set");
+        let session = Session::with_directory(project, testkit::sample_catalog());
+        let draft = Draft::new(camera, projection, lens, CameraSize::DEFAULT, Placement::IDENTITY);
+        (session, camera, draft)
+    }
+
+    fn collect_nodes(
+        nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+        output: &egui::FullOutput,
+    ) {
+        if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+            for (id, node) in &update.nodes {
+                nodes.insert(*id, node.clone());
+            }
+        }
+    }
+
+    fn spin_button(
+        nodes: &std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+        value: f64,
+    ) -> (egui::accesskit::NodeId, egui::Pos2) {
+        nodes
+            .iter()
+            .find_map(|(id, node)| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                let shown = node.numeric_value()?;
+                if (shown - value).abs() > 0.05 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some((*id, egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)))
+            })
+            .expect("the card shows the field")
+    }
+
+    fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn shown_number(value: f64, decimals: usize) -> String {
+        if decimals == 0 {
+            return format!("{}", value.round() as i64);
+        }
+        let text = format!("{value:.decimals$}");
+        let trimmed = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { text.as_str() };
+        if trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
+    }
+
+    #[test]
+    fn dragging_focal_fstop_sensor_or_focus_previews_live_in_one_undo_entry() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        for field in LiveField::ALL {
+            let (mut session, camera, draft) = live_field_session();
+            let before = field.stored(&session, camera);
+            let raw = field.raw(&draft);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, crate::Lang::En);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1800.0));
+            let mut card = CameraCard::default();
+            let opened = crate::section::opening::card(&ctx, screen, |ui| {
+                ui.set_width(300.0);
+                let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+            });
+            opened.drop_without_applying_deltas();
+            let mut nodes = std::collections::HashMap::new();
+            let frame = |session: &mut Session,
+                         card: &mut CameraCard,
+                         nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+                         events: Vec<Event>| {
+                let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.set_width(300.0);
+                    let _ = card.show(ui, session, camera, ViewCameraState::default());
+                });
+                collect_nodes(nodes, &output);
+                let texts = painted_texts(&output);
+                output.drop_without_applying_deltas();
+                texts
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            let (node_id, at) = spin_button(&nodes, raw);
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(at)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(true)]);
+            let end = pos2(at.x + field.travel() as f32, at.y);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(end)]);
+            let moved = field.stored(&session, camera);
+            assert_ne!(moved, before, "{field:?}: the drag wrote the field before release");
+            let expected_text = shown_number(raw + field.travel() * field.speed(), field.decimals());
+            let candidate: f64 = expected_text.parse().expect("the field's rounded number");
+            let expected = match field {
+                LiveField::Focal => fov_from_focal(candidate, draft.sensor_mm).expect("fov"),
+                LiveField::Fstop => aperture_from_fstop(candidate, draft.focal_mm),
+                LiveField::Sensor | LiveField::Focus => candidate,
+            };
+            assert!(
+                (moved - expected).abs() < 0.005,
+                "{field:?}: the command followed the drag: {moved} against {expected}"
+            );
+            // An idle frame while the button is still held keeps the running number stable rather than
+            // rebuilding it from the document's quantised value.
+            let texts = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert!(
+                texts.iter().any(|text| text == &expected_text),
+                "{field:?}: the field keeps the running text {expected_text:?}: {texts:?}"
+            );
+            let shown = nodes.get(&node_id).and_then(egui::accesskit::Node::numeric_value);
+            assert!(
+                shown.is_some_and(|shown| (shown - candidate).abs() < 0.06),
+                "{field:?}: the field value stays at the dragged number: {shown:?}"
+            );
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(false)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert!(session.can_undo(), "{field:?}: the drag made one undo entry");
+            session.undo().expect("one undo returns the drag");
+            assert_eq!(field.stored(&session, camera), before, "{field:?}: one undo restores the value");
+            assert!(!session.can_undo(), "{field:?}: the drag was exactly one undo entry");
+        }
+    }
+
+    #[test]
+    fn escape_during_a_live_lens_or_focal_drag_rolls_back_without_an_undo_entry() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        for field in LiveField::ALL {
+            let (mut session, camera, draft) = live_field_session();
+            let before = field.stored(&session, camera);
+            let raw = field.raw(&draft);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, crate::Lang::En);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1800.0));
+            let mut card = CameraCard::default();
+            let opened = crate::section::opening::card(&ctx, screen, |ui| {
+                ui.set_width(300.0);
+                let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+            });
+            opened.drop_without_applying_deltas();
+            let mut nodes = std::collections::HashMap::new();
+            let frame = |session: &mut Session,
+                         card: &mut CameraCard,
+                         nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+                         events: Vec<Event>| {
+                let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.set_width(300.0);
+                    let _ = card.show(ui, session, camera, ViewCameraState::default());
+                });
+                collect_nodes(nodes, &output);
+                let texts = painted_texts(&output);
+                output.drop_without_applying_deltas();
+                texts
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            let (_node_id, at) = spin_button(&nodes, raw);
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(at)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(true)]);
+            let end = pos2(at.x + field.travel() as f32, at.y);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(end)]);
+            assert_ne!(field.stored(&session, camera), before, "{field:?}: the live drag wrote before Escape");
+            let _ = frame(
+                &mut session,
+                &mut card,
+                &mut nodes,
+                vec![Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(false)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert_eq!(field.stored(&session, camera), before, "{field:?}: Escape restores the value");
+            assert!(!session.can_undo(), "{field:?}: Escape leaves no undo entry");
+        }
     }
 
     #[test]
@@ -1338,6 +2129,27 @@ mod tests {
             let _ = outcome;
             output
         }
+        fn click(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            at: egui::Pos2,
+        ) {
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let output = frame(ctx, session, card, camera, screen, Vec::new());
+            output.drop_without_applying_deltas();
+            for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let out = frame(ctx, session, card, camera, screen, events);
+                out.drop_without_applying_deltas();
+            }
+        }
         fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
             let update = output.platform_output.accesskit_update.as_ref()?;
             update.nodes.iter().find_map(|(_, node)| {
@@ -1348,15 +2160,17 @@ mod tests {
                 Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
             })
         }
-        fn input_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
+        fn combo_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
             let update = output.platform_output.accesskit_update.as_ref()?;
-            update.nodes.iter().find_map(|(_, node)| {
-                if node.role() != egui::accesskit::Role::TextInput {
-                    return None;
-                }
-                let bounds = node.bounds()?;
-                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
-            })
+            update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::ComboBox)
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
         }
         let (mut session, camera) = camera_session();
         let before = session.project().camera(camera).expect("camera").clone();
@@ -1373,19 +2187,14 @@ mod tests {
         });
         opened.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
-        let first = CAMERA_PRESETS.first().expect("a preset");
-        let at = label_center(&output, first.name).expect("the card lists the first preset");
+        let combo = combo_center(&output).expect("the card draws the presets dropdown");
         output.drop_without_applying_deltas();
-        let press = |pressed| Event::PointerButton {
-            pos: at,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
-            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
-            output.drop_without_applying_deltas();
-        }
+        click(&ctx, &mut session, &mut card, camera, screen, combo);
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        let first = CAMERA_PRESETS.first().expect("a preset");
+        let at = label_center(&output, first.name).expect("the open dropdown lists the first preset");
+        output.drop_without_applying_deltas();
+        click(&ctx, &mut session, &mut card, camera, screen, at);
         let after = session.project().camera(camera).expect("camera").clone();
         assert_eq!(Some(after.lens()), first.lens().ok(), "the clicked preset applied its lens");
         assert_eq!(Some(after.projection()), first.projection().ok());
@@ -1393,20 +2202,14 @@ mod tests {
         session.undo().expect("one undo returns the preset");
         assert_eq!(session.project().camera(camera).expect("camera").lens(), before.lens());
 
-        // A query that matches nothing shows the empty sentence and leaves the camera untouched.
+        // Opening the dropdown and typing a query that matches nothing shows the empty sentence
+        // inside the dropdown and leaves the camera untouched.
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
-        let field = input_center(&output).expect("the card draws the preset search field");
+        let combo = combo_center(&output).expect("the closed dropdown shows the Custom readout");
         output.drop_without_applying_deltas();
-        let press_field = |pressed| Event::PointerButton {
-            pos: field,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for events in [vec![Event::PointerMoved(field)], vec![press_field(true)], vec![press_field(false)]] {
-            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
-            output.drop_without_applying_deltas();
-        }
+        click(&ctx, &mut session, &mut card, camera, screen, combo);
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        output.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, vec![Event::Text("no-such-lens".to_owned())]);
         output.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
@@ -1428,7 +2231,11 @@ mod tests {
         output.drop_without_applying_deltas();
         assert!(
             texts.iter().any(|text| text == Message::PresetEmpty.text(crate::Lang::En)),
-            "an unknown query shows the empty sentence: {texts:?}"
+            "an unknown query shows the empty sentence inside the dropdown: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == Message::PresetCustom.text(crate::Lang::En)),
+            "the closed/opened dropdown still reads the current values: {texts:?}"
         );
     }
 }

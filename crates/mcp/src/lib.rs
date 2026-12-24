@@ -39,6 +39,7 @@
 )]
 
 pub mod acp;
+pub mod blueprint;
 pub mod channel;
 pub mod chat;
 pub mod inspect;
@@ -47,6 +48,7 @@ pub mod preview;
 pub mod reads;
 mod report;
 pub mod server;
+pub mod sessions;
 pub mod skills;
 pub mod tools;
 
@@ -60,26 +62,43 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use acp::{Acp, PROTOCOL_VERSION, Program, Scripted as ScriptedProcess, Spawner, Started};
 pub use attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_SIDE, MAX_ATTACHMENTS};
+pub use blueprint::{
+    BLUEPRINT_SCHEMA, Blueprint, BlueprintCheckRequest, BlueprintIssue, BlueprintVerifyRequest, OBSERVATION_SCHEMA,
+    Observation, Status, VerifyReport, VerifyRow, validate_blueprint, validate_observation,
+};
 pub use channel::{Answering, BridgeError, Call, Channel, ChannelError, Mailbox, Pending, Wake, bridge, queued};
 pub use chat::{
-    BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Line, Reply, Scripted, Speaker, ToolCall,
-    Tools, Turn, Usage,
+    BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Cost, Line, Reply, Scripted, Speaker,
+    ToolCall, Tools, Turn, Usage,
 };
-pub use inspect::{Tab, Window};
-pub use openai::{Endpoint, GO_SESSION_HEADER, KEY_ENV, KEY_FILE, ModelInfo, OpenAi, go_gateway, key, models};
+pub use inspect::{
+    MaterialsState, SelectedMaterial, Tab, TargetRect, UiTarget, VisibleMaterialRow, Window, select_targets,
+};
+pub use openai::{
+    DEFAULT_IDLE_TIMEOUT, Endpoint, GO_SESSION_HEADER, KEY_ENV, KEY_FILE, ModelInfo, OpenAi, go_gateway, key, models,
+};
 pub use preview::{MAX_BYTES, MAX_SIDE, MIN_SIDE, PreviewSize, Previewer};
 pub use reads::MessageDoor;
 pub use report::PLAN_NOTE;
+pub use server::calculate_answer;
 pub use server::{
     CommandServer, Door, LIST_BUDGET_BYTES, asking, dispatch, findings, listing, material_request, preview,
-    serve_session, undo,
+    serve_session, session_request, undo,
+};
+pub use sessions::{
+    AttachmentMeta, BackendInfo, Captured, EXPORT_FORMAT, EXPORT_VERSION, Event, ExportFormat, LoadedSession,
+    MAX_RESULT_BYTES, NameKind, NameState, ProjectBinding, PruneReport, Record, Retention, SESSION_VERSION,
+    SessionMeta, SessionStore, SessionSummary, SessionWriter, StoreError, StoredSpeaker, StoredUsage, TurnStart,
+    display_lines, now_millis, signals, wire_messages,
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
-    OpenRequest, PreviewRequest, RunRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS,
-    TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiControl,
-    UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, MAX_FILTER_CHARS,
+    MAX_INSPECT_LIMIT, MaterialsTab, NO_WINDOW_ACTION, NO_WINDOW_INSPECT, NO_WINDOW_OPEN, OpenRequest, PreviewRequest,
+    RunRequest, SessionsRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK,
+    TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiControl, UiField, UiPanel, UiPanelState, UiRequest,
+    UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.

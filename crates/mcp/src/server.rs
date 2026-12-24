@@ -25,15 +25,19 @@ use rmcp::model::{
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
 use serde_json::{Map, Value, json};
-use text::Lang;
+use text::{Lang, Message};
+use units::expression::{self, ExpressionError};
 
 use crate::SceneSink;
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
+use crate::sessions::{ExportFormat, SessionStore, signals};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
-    PreviewRequest, RunRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS,
-    TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiRequest, UndoRequest, parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
+    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH,
+    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -47,7 +51,11 @@ it creates — and it carries the guide to the program's own vocabulary. Name on
 `command` to read the JSON Schema of its parameters, which is what a run parses: one id at a time, \
 so the list stays small. Dispatch a change with \
 `command_run` or, for several changes that must land together, `command_batch` — the whole batch is \
-one undo entry, and by default a refusal takes back every step before it. A step names what it \
+one undo entry, and by default a refusal takes back every step before it. A landed edit may carry \
+non-blocking `warnings`: an overlap is accepted and the answer stays successful (`failed: false`, \
+`effect: landed`), each warning naming the objects, the code and the world location; read them and \
+resolve the overlap by moving or machining the part. Close contacts are silent, a tool-marked body \
+passes, and a hardware body inside a declared cutout, groove, milling or bore is permitted. A step names what it \
 creates with `as` and a later step refers to that name as `{\"$ref\": \"<name>\"}`, so a part and \
 the machining on it are one call. A furniture part is born only inside the open product, so name one with `product` when the scene holds several: opening it \
 is a view operation and not an undo entry, and the answer says which product the batch ran in. Call \
@@ -57,7 +65,9 @@ the scene with `query` and never guess a number: a length is integer micrometres
 translation is floating-point millimetres, and an angle is integer millidegrees — every schema \
 annotates the `unit` of each such field, and every answer names it (`size_um`, `origin_mm`). Call \
 `inspect` to hear the mistakes the rules can prove — a part outside its product's envelope, two \
-bodies sharing volume, a shelf that does not fit, a rail in the wrong place, a missing or hidden edge \
+bodies sharing volume, hardware crossing a panel outside declared machining, two hardware bodies \
+colliding, with each finding carrying `objects` and a world `location` (box, centre, depth, normal, \
+contact points and whether the reading is `approximate`), a shelf that does not fit, a rail in the wrong place, a missing or hidden edge \
 band, a wrong front gap and a part larger than its sheet — each naming the nodes it blames and the \
 commands a fix would dispatch: the rules find the mistake and the model explains it. A person \
 describes a piece from in front of it — the front is +Y, up is +Z, so the side they see on their left \
@@ -73,8 +83,33 @@ and refusal sentences as the material window and `z3l materials`. Its length fie
 micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
 0..=1. `ui_open` opens the Materials window, the Render place, Settings or the assistant panel in \
 a running window as view state, and `ui_action` switches tabs, shows or hides panels, selects and \
-reveals nodes, focuses or fills fields and presses named controls — all view state, allowed in plan \
-mode and visible on screen; a process with no window refuses both and names the reason.";
+reveals nodes, focuses or fills fields and presses named controls — including `show_material` \
+with optional `id` or exact `name` and `materials_tab` (`materials`/`textures`/`procedural`), \
+which also unfolds, selects and highlights the row in the Materials window; call it after \
+`materials` creates or edits a record — never ask the person to click the material. \
+`ui_inspect` on an attached window reports its `materials` state (`open`, `tab`, `selected`, \
+`visible_rows`) and a bounded, filterable/pageable snapshot of registered UI targets (`filter`, \
+`kind`, `include_hidden`, `cursor`, `limit` 1..200): stable ids, labels, kinds, values, `enabled`, \
+`visible`, tooltip, rect and optional command-bound command id across the editor header, ribbon, \
+scene tree and inspector, the Materials window, Settings, the Render place, the camera card, the \
+assistant and dialogs. Read those ids first and then act on them with `open_target`, `press`, \
+`focus_target`, `type_target`, `select_target`, `reveal` or `highlight` instead of asking the \
+person to open a window, switch tabs, press a control, click a row or fill a field; disabled, \
+hidden or command-backed targets are refused readably (a command-backed control names its command \
+id), so document edits keep going through `command_run`/`command_batch`. All these view actions \
+are allowed in plan mode and visible on screen; a process with no window refuses them and names \
+the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
+call it for every dimension calculation, cutting layout, area, angle or percentage instead of \
+computing in your head — it handles arithmetic, parentheses, percentages, sqrt/abs/min/max/floor/ceil/round/pow, \
+sin/cos/tan with explicit deg/rad, pi, units mm/cm/m and mm2/cm2/m2 with `to` conversions, and \
+lists/variables in one call. The read-only \
+`assistant_sessions` tool lists, searches, shows and exports saved local assistant chats for analysis \
+of errors and train of thought; it writes nothing, moves no document revision and never sends data \
+anywhere. The read-only `blueprint_check` tool validates a Furniture Blueprint (`schema`, ids, \
+statuses, dimension chains, drawer/mezzanine completeness, fillers and free space) and \
+`blueprint_verify` compares it with the actual document (envelope, classes, parts, coordinates, \
+diagnostics, inspect findings) returning PASS/FAIL/UNKNOWN rows and a verdict; neither writes the \
+document, moves a revision or creates an undo entry, in Plan or Build.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -84,6 +119,7 @@ pub struct CommandServer {
     sink: Option<Arc<dyn SceneSink>>,
     previewer: Option<Arc<dyn Previewer>>,
     workshop: Workshop,
+    sessions: SessionStore,
 }
 
 impl std::fmt::Debug for CommandServer {
@@ -116,7 +152,19 @@ impl CommandServer {
         sink: Option<Arc<dyn SceneSink>>,
         previewer: Option<Arc<dyn Previewer>>,
     ) -> Self {
-        Self { session, sink, previewer, workshop: Workshop::default() }
+        Self { session, sink, previewer, workshop: Workshop::default(), sessions: SessionStore::discover() }
+    }
+
+    /// Hands the server the local assistant-session store to read (J47); tests point it at a
+    /// scratch directory so no developer session is read.
+    pub fn with_sessions(mut self, sessions: SessionStore) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// The session store this server reads.
+    pub const fn sessions_store(&self) -> &SessionStore {
+        &self.sessions
     }
 
     /// The same server over a workshop material library, so the `materials` tool edits the same
@@ -275,15 +323,37 @@ impl CommandServer {
                 let _: UiRequest = parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?;
                 Ok(Answer::refused(NO_WINDOW_ACTION))
             }
+            TOOL_SESSIONS => {
+                let request = parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?;
+                Ok(self.assistant_sessions(&request))
+            }
+            TOOL_CALCULATE => {
+                let request = parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?;
+                Ok(calculate_answer(&request))
+            }
+            TOOL_BLUEPRINT_CHECK => {
+                let request = parse::<BlueprintCheckRequest>(TOOL_BLUEPRINT_CHECK, arguments).map_err(tool_error)?;
+                Ok(self.blueprint_check(&request))
+            }
+            TOOL_BLUEPRINT_VERIFY => {
+                let request = parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?;
+                Ok(self.blueprint_verify(&request))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
                      {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
-                     {TOOL_ACTION}"
+                     {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
+                     {TOOL_BLUEPRINT_VERIFY}"
                 ),
                 None,
             )),
         }
+    }
+
+    /// The read-only `assistant_sessions` answer (J47): list/search/show/export local sidecars.
+    pub fn assistant_sessions(&self, request: &SessionsRequest) -> Answer {
+        session_request(&self.sessions, request)
     }
 
     /// The `materials` answer: performs one shared material-library request (J34).
@@ -294,7 +364,23 @@ impl CommandServer {
     /// The `inspect` answer: the rules' findings, and the revision they read.
     pub fn findings(&self) -> Answer {
         match self.session.lock() {
-            Ok(session) => Answer::ok(findings(&session)),
+            Ok(mut session) => {
+                session.resolve_instances();
+                Answer::ok(findings(&session))
+            }
+            Err(_) => Answer::refused(BUSY),
+        }
+    }
+
+    /// The read-only `blueprint_check` answer: validate one Blueprint, writing nothing (J53).
+    pub fn blueprint_check(&self, request: &BlueprintCheckRequest) -> Answer {
+        Answer::ok(check_answer(&request.blueprint))
+    }
+
+    /// The read-only `blueprint_verify` answer: compare the Blueprint with the scene (J53).
+    pub fn blueprint_verify(&self, request: &BlueprintVerifyRequest) -> Answer {
+        match self.session.lock() {
+            Ok(session) => Answer::ok(verify_answer(&session, request)),
             Err(_) => Answer::refused(BUSY),
         }
     }
@@ -424,6 +510,192 @@ fn unknown_command(id: &str) -> String {
     format!("unknown command `{id}`: this build dispatches {} commands — {}", ids.len(), ids.join(", "))
 }
 
+/// The sentence the interface shows for a calculator refusal, in both languages.
+fn calculate_message(error: &ExpressionError) -> Message {
+    match error {
+        ExpressionError::Invalid => Message::NumberInvalid,
+        ExpressionError::DivideByZero => Message::NumberDivideByZero,
+        ExpressionError::Overflow => Message::NumberOverflow,
+        ExpressionError::NonFinite => Message::NumberNonFinite,
+        ExpressionError::UnknownFunction(_) => Message::ExpressionUnknownFunction,
+        ExpressionError::UnknownVariable(_) => Message::ExpressionUnknownVariable,
+        ExpressionError::UnknownUnit(_) => Message::ExpressionUnknownUnit,
+        ExpressionError::UnitMismatch => Message::ExpressionUnitMismatch,
+        ExpressionError::Arguments => Message::ExpressionArguments,
+        ExpressionError::TooLong => Message::ExpressionTooLong,
+        ExpressionError::TooDeep => Message::ExpressionTooDeep,
+        ExpressionError::TooMany => Message::ExpressionTooMany,
+        ExpressionError::Domain => Message::ExpressionDomain,
+        ExpressionError::AngleUnitRequired => Message::ExpressionAngleUnit,
+    }
+}
+
+fn calculate_error(error: &ExpressionError, lang: Lang, detail: Option<String>) -> Answer {
+    let mut body = json!({
+        "error": calculate_message(error).text(lang),
+        "code": error.code(),
+    });
+    let detail = detail.or_else(|| match error {
+        ExpressionError::UnknownFunction(name)
+        | ExpressionError::UnknownVariable(name)
+        | ExpressionError::UnknownUnit(name) => Some(name.clone()),
+        _ => None,
+    });
+    if let Some(detail) = detail {
+        body["detail"] = Value::String(detail);
+    }
+    Answer::fail(body)
+}
+
+fn calculate_value_json(value: expression::Value) -> Value {
+    json!({
+        "value": value.number(),
+        "unit": value.unit().word(),
+        "formatted": value.format(),
+    })
+}
+
+/// Answers one `calculate` request with the shared evaluator (J48). It reads no document and
+/// writes nothing, so a model can call it before, during or outside a batch.
+pub fn calculate_answer(request: &CalculateRequest) -> Answer {
+    let lang = match request.lang.as_deref() {
+        None | Some("") => Lang::En,
+        Some(code) if code.eq_ignore_ascii_case("en") => Lang::En,
+        Some(code) if code.eq_ignore_ascii_case("ru") => Lang::Ru,
+        Some(other) => return Answer::refused(format!("`calculate` `lang` must be `en` or `ru`, not `{other}`")),
+    };
+    let source = match (&request.expression, request.expressions.is_empty()) {
+        (Some(_), false) => {
+            return Answer::refused("`calculate` takes `expression` or `expressions`, not both");
+        }
+        (Some(expression), true) => expression.clone(),
+        (None, false) => request.expressions.join(";"),
+        (None, true) => return Answer::refused("`calculate` needs an `expression` or `expressions`"),
+    };
+    let mut inputs = Vec::with_capacity(request.variables.len());
+    for (name, text) in &request.variables {
+        match expression::evaluate_value(text) {
+            Ok(value) => inputs.push((name.clone(), value)),
+            Err(error) => return calculate_error(&error, lang, Some(format!("variable `{name}`"))),
+        }
+    }
+    match expression::evaluate_with(&source, &inputs) {
+        Ok(evaluation) => {
+            let results: Vec<Value> = evaluation.results.iter().copied().map(calculate_value_json).collect();
+            let result = evaluation.result().map_or(Value::Null, calculate_value_json);
+            let variables: Map<String, Value> =
+                evaluation.variables.iter().map(|(name, value)| (name.clone(), calculate_value_json(*value))).collect();
+            Answer::ok(json!({
+                "result": result,
+                "results": results,
+                "variables": Value::Object(variables),
+                "steps": evaluation.steps,
+            }))
+        }
+        Err(error) => calculate_error(&error, lang, None),
+    }
+}
+
+/// Answers one `assistant_sessions` request without touching the document (J47).
+pub fn session_request(store: &SessionStore, request: &SessionsRequest) -> Answer {
+    const MAX_LIST: u32 = 50;
+    const MAX_RECORDS: u32 = 200;
+    const MAX_RECORD_BYTES: usize = 128 * 1024;
+    const MAX_EXPORT_BYTES: usize = 256 * 1024;
+    let limit = request.limit.unwrap_or(MAX_LIST).clamp(1, MAX_LIST) as usize;
+    let cursor = request.cursor.unwrap_or(0) as usize;
+    match request.action.as_str() {
+        "list" | "search" => {
+            let pinned = request.pinned.unwrap_or(false);
+            let rows = if request.action == "search" {
+                match store.search(request.query.as_deref().unwrap_or(""), pinned, 1000) {
+                    Ok(rows) => rows,
+                    Err(error) => return Answer::refused(error.to_string()),
+                }
+            } else {
+                match store.list() {
+                    Ok(rows) => rows.into_iter().filter(|row| !pinned || row.pinned).collect(),
+                    Err(error) => return Answer::refused(error.to_string()),
+                }
+            };
+            let total = rows.len();
+            let page: Vec<_> = rows.into_iter().skip(cursor).take(limit).collect();
+            let next = cursor.saturating_add(page.len());
+            Answer::ok(json!({
+                "sessions": page,
+                "total": total,
+                "next_cursor": if next < total { Some(next) } else { None::<usize> },
+            }))
+        }
+        "show" => {
+            let Some(id) = request.id.as_deref() else {
+                return Answer::refused("`assistant_sessions` show needs `id`");
+            };
+            let loaded = match store.load(id) {
+                Ok(loaded) => loaded,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+            let record_limit = request.limit.unwrap_or(100).clamp(1, MAX_RECORDS) as usize;
+            let mut page = Vec::new();
+            let mut bytes = 0usize;
+            for record in loaded.records.iter().skip(cursor) {
+                if page.len() >= record_limit {
+                    break;
+                }
+                let value = serde_json::to_value(record).unwrap_or(Value::Null);
+                let size = value.to_string().len();
+                if !page.is_empty() && bytes.saturating_add(size) > MAX_RECORD_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                page.push(value);
+            }
+            let next = cursor.saturating_add(page.len());
+            Answer::ok(json!({
+                "session": loaded.meta,
+                "signals": signals(&loaded),
+                "records": page,
+                "total_records": loaded.records.len(),
+                "next_cursor": if next < loaded.records.len() { Some(next) } else { None::<usize> },
+                "recovered_tail": loaded.recovered_tail,
+            }))
+        }
+        "export" => {
+            let Some(id) = request.id.as_deref() else {
+                return Answer::refused("`assistant_sessions` export needs `id`");
+            };
+            let format = match request.format.as_deref().map(ExportFormat::parse) {
+                None => ExportFormat::Jsonl,
+                Some(Some(format)) => format,
+                Some(None) => return Answer::refused("`format` must be `jsonl` or `markdown`"),
+            };
+            let content = match store.export(id, format) {
+                Ok(content) => content,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+            if content.len() > MAX_EXPORT_BYTES {
+                return Answer::refused(format!(
+                    "the export is {} bytes, over the {MAX_EXPORT_BYTES}-byte tool bound: use `z3l assistant sessions export {id} --out <path>`",
+                    content.len()
+                ));
+            }
+            let name = match format {
+                ExportFormat::Jsonl => "jsonl",
+                ExportFormat::Markdown => "markdown",
+            };
+            Answer::ok(json!({
+                "id": id,
+                "format": name,
+                "bytes": content.len(),
+                "content": content,
+            }))
+        }
+        other => Answer::refused(format!(
+            "`{other}` is not an assistant session action; name `list`, `search`, `show` or `export`"
+        )),
+    }
+}
+
 /// The `command_run` and `command_batch` answer: the report of one batch, and what the file holds.
 ///
 /// The batch goes through [`Session::agent_batch`], so the mode a person left the session in decides
@@ -506,10 +778,17 @@ pub fn undo(session: &mut Session) -> Answer {
 /// window's door and the headless door answer it, and a second copy of the report is the second
 /// reading ADR 0185 forbids. Nothing is written: the revision is the one the document already has.
 pub fn findings(session: &Session) -> Value {
-    let findings: Vec<Value> = session.inspect().iter().map(engine::Finding::wire).collect();
+    let list = session.inspect();
+    let findings: Vec<Value> = list.iter().map(engine::Finding::wire).collect();
+    let warnings: Vec<Value> = list
+        .iter()
+        .filter(|finding| finding.severity == engine::Severity::Warning)
+        .map(engine::Finding::wire)
+        .collect();
     json!({
         "revision": session.project().revision().get(),
         "findings": findings,
+        "warnings": warnings,
     })
 }
 
@@ -755,4 +1034,44 @@ pub fn serve_session(
     previewer: Option<Arc<dyn Previewer>>,
 ) -> CommandServer {
     CommandServer::new(Arc::new(Mutex::new(session)), sink, previewer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_served_instructions_teach_show_material_and_the_inspect_state() {
+        for phrase in [
+            "show_material",
+            "`id` or exact `name`",
+            "`materials_tab`",
+            "`materials`/`textures`/`procedural`",
+            "never ask the person to click",
+            "`ui_inspect`",
+            "`open`, `tab`, `selected`",
+            "`visible_rows`",
+            "`filter`",
+            "`kind`",
+            "`include_hidden`",
+            "`cursor`",
+            "`limit`",
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "`open_target`",
+            "`press`",
+            "`focus_target`",
+            "`type_target`",
+            "`select_target`",
+            "`reveal`",
+            "`highlight`",
+            "command-backed",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "the server instructions name {phrase:?}: {INSTRUCTIONS}");
+        }
+    }
 }

@@ -17,11 +17,13 @@
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
-use crate::server::{asking, findings, listing, material_request};
+use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
-    Answer, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_INSPECT,
+    NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
+    TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -37,12 +39,16 @@ pub struct MessageDoor<'a> {
     /// Where a view action queues the window operations the host should perform (J37); `None` is
     /// headless.
     actions: Option<&'a mut Vec<UiRequest>>,
+    /// The running window's last reported state and bounded target snapshot, when the host has one
+    /// (J44). A headless door (`z3l assistant` tests, the headless server) has none and refuses
+    /// `ui_inspect` in one sentence instead of guessing a window.
+    window: Option<&'a crate::inspect::Window>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope, workshop: None, surfaces: None, actions: None }
+        Self { session, scope, workshop: None, surfaces: None, actions: None, window: None }
     }
 
     /// The same door over the workshop material library the window and the CLI read (J36).
@@ -63,6 +69,13 @@ impl<'a> MessageDoor<'a> {
         self.actions = Some(actions);
         self
     }
+
+    /// The same door with the window's last reported state and UI target snapshot (J44), so
+    /// `ui_inspect` answers the model from the same bounded snapshot an attached client reads.
+    pub fn with_window(mut self, window: &'a crate::inspect::Window) -> Self {
+        self.window = Some(window);
+        self
+    }
 }
 
 impl Tools for MessageDoor<'_> {
@@ -71,6 +84,9 @@ impl Tools for MessageDoor<'_> {
     }
 
     fn read(&mut self, call: &ToolCall) -> Answer {
+        if call.name == TOOL_FINDINGS {
+            self.session.resolve_instances();
+        }
         match call.name.as_str() {
             TOOL_MATERIALS => {
                 let request = match serde_json::from_value::<MaterialRequest>(call.arguments.clone()) {
@@ -85,6 +101,24 @@ impl Tools for MessageDoor<'_> {
                         "this door has no workshop material library: use `z3l materials`, the material window \
                          or the MCP `materials` tool, and read channels with `query` (`render_materials`)",
                     ),
+                }
+            }
+            TOOL_INSPECT => {
+                let request = match serde_json::from_value::<InspectRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                let Some(window) = self.window else {
+                    return Answer::refused(NO_WINDOW_INSPECT);
+                };
+                match crate::inspect::select_targets(window.clone(), &request) {
+                    Ok(window) => match serde_json::to_value(window) {
+                        Ok(value) => Answer::ok(value),
+                        Err(error) => Answer::refused(format!("the window cannot be reported: {error}")),
+                    },
+                    Err(sentence) => Answer::refused(sentence),
                 }
             }
             TOOL_OPEN => {
@@ -126,6 +160,21 @@ impl Tools for MessageDoor<'_> {
                             UiRequest::Focus { field } => format!("focus {}", field.word()),
                             UiRequest::Type { field, .. } => format!("type into {}", field.word()),
                             UiRequest::Click { control } => format!("click {}", control.word()),
+                            UiRequest::ShowMaterial { id, name, materials_tab } => match (id, name) {
+                                (Some(id), _) => format!("show material {id}"),
+                                (None, Some(name)) => format!("show material {name}"),
+                                (None, None) => match materials_tab {
+                                    Some(tab) => format!("show materials {}", tab.word()),
+                                    None => "show materials".to_owned(),
+                                },
+                            },
+                            UiRequest::OpenTarget { id } => format!("open target {id}"),
+                            UiRequest::Press { id } => format!("press {id}"),
+                            UiRequest::FocusTarget { id } => format!("focus target {id}"),
+                            UiRequest::TypeTarget { id, .. } => format!("type into target {id}"),
+                            UiRequest::SelectTarget { id } => format!("select target {id}"),
+                            UiRequest::Reveal { id } => format!("reveal {id}"),
+                            UiRequest::Highlight { id } => format!("highlight {id}"),
                         };
                         actions.push(request);
                         Answer::ok(serde_json::json!({
@@ -162,12 +211,24 @@ pub fn answer(session: &Session, call: &ToolCall) -> Answer {
             Ok(_) => Answer::ok(findings(session)),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
+        TOOL_CALCULATE => match serde_json::from_value::<CalculateRequest>(call.arguments.clone()) {
+            Ok(request) => calculate_answer(&request),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
+        TOOL_BLUEPRINT_CHECK => match serde_json::from_value::<BlueprintCheckRequest>(call.arguments.clone()) {
+            Ok(request) => Answer::ok(check_answer(&request.blueprint)),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
+        TOOL_BLUEPRINT_VERIFY => match serde_json::from_value::<BlueprintVerifyRequest>(call.arguments.clone()) {
+            Ok(request) => Answer::ok(verify_answer(session, &request)),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
         BATCH_TOOL | CHECKLIST_TOOL => {
             Answer::refused(format!("`{}` is the turn's own call and is not read", call.name))
         }
         other => Answer::refused(format!(
-            "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}` and \
-             `{TOOL_FINDINGS}`"
+            "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
+             `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_BLUEPRINT_CHECK}` and `{TOOL_BLUEPRINT_VERIFY}`"
         )),
     }
 }
@@ -201,6 +262,23 @@ mod tests {
 
         let found = answer(&session, &ToolCall::new("c3", TOOL_FINDINGS, json!({})));
         assert_eq!(found.body(), &findings(&session));
+    }
+
+    #[test]
+    fn command_list_reports_the_chat_mode_and_its_note() {
+        // J50: the model checks the mode through `command_list`; plan answers carry `mode_note`,
+        // build answers carry the mode alone.
+        let mut session = session();
+        let build = listing(&session, None);
+        assert!(!build.failed(), "command_list lists the build session: {:?}", build.body());
+        assert_eq!(build.body()["mode"], json!("build"));
+        assert!(build.body().get("mode_note").is_none(), "build carries no plan note: {:?}", build.body());
+
+        session.set_agent_mode(engine::AgentMode::Plan);
+        let plan = listing(&session, None);
+        assert!(!plan.failed(), "command_list lists the plan session: {:?}", plan.body());
+        assert_eq!(plan.body()["mode"], json!("plan"));
+        assert_eq!(plan.body()["mode_note"], json!(crate::report::PLAN_NOTE));
     }
 
     #[test]
@@ -258,6 +336,123 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_door_reports_the_window_registry_and_validates_the_inspect_query() {
+        // J44: the in-panel agent reads the same bounded target snapshot an attached client gets,
+        // can filter/page it by kind and text, and gets a readable refusal when a bound is invalid
+        // or no window state is attached; inspection queues no view action.
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let target = |id: &str, kind: &str| crate::inspect::UiTarget {
+            id: id.to_owned(),
+            label: "Label".to_owned(),
+            kind: kind.to_owned(),
+            value: Some("value".to_owned()),
+            enabled: true,
+            visible: true,
+            tooltip: None,
+            rect: None,
+            command: None,
+        };
+        let window = crate::inspect::Window {
+            targets: vec![
+                target("ui.header", "surface"),
+                target("ui.header.assistant", "control"),
+                target("ui.tree.node.4", "row"),
+            ],
+            ..Default::default()
+        };
+        let mut requested = Vec::new();
+        let mut door = MessageDoor::new(&mut session, scope).with_window(&window).with_actions(&mut requested);
+        let all = door.read(&ToolCall::new("c1", TOOL_INSPECT, json!({})));
+        assert!(!all.failed(), "the snapshot answers: {:?}", all.body());
+        assert_eq!(all.body()["target_total"], json!(3));
+        assert_eq!(all.body()["targets"].as_array().map(Vec::len), Some(3));
+        let filtered = door.read(&ToolCall::new(
+            "c2",
+            TOOL_INSPECT,
+            json!({"filter": "assistant", "kind": "control", "limit": 1}),
+        ));
+        assert!(!filtered.failed(), "filter and kind narrow the page: {:?}", filtered.body());
+        assert_eq!(filtered.body()["target_total"], json!(1));
+        assert_eq!(filtered.body()["targets"][0]["id"], json!("ui.header.assistant"));
+        let paged = door.read(&ToolCall::new("c3", TOOL_INSPECT, json!({"cursor": 1, "limit": 1})));
+        assert_eq!(paged.body()["target_offset"], json!(1));
+        assert_eq!(paged.body()["target_truncated"], json!(true));
+        for (id, arguments) in [
+            ("c4", json!({"kind": "bogus"})),
+            ("c5", json!({"limit": 0})),
+            ("c6", json!({"limit": 201})),
+            ("c7", json!({"filter": "x".repeat(crate::tools::MAX_FILTER_CHARS + 1)})),
+            ("c8", json!({"cursor": 99})),
+        ] {
+            let refused = door.read(&ToolCall::new(id, TOOL_INSPECT, arguments));
+            assert!(refused.failed(), "{id} is refused with a readable sentence: {:?}", refused.body());
+        }
+        assert!(requested.is_empty(), "inspection queues no view action");
+        let scope = session.edit_scope();
+        let mut headless = MessageDoor::new(&mut session, scope);
+        let refused = headless.read(&ToolCall::new("c9", TOOL_INSPECT, json!({})));
+        assert!(refused.failed(), "a door with no window refuses inspection");
+        assert!(
+            refused.body()["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("without a window") || text.contains("no window attached")),
+            "the refusal says why: {:?}",
+            refused.body()
+        );
+    }
+
+    #[test]
+    fn a_chat_door_queues_show_material_by_id_or_name_and_refuses_a_mistyped_selector() {
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let mut requested = Vec::new();
+        let (by_id, by_name, bare, refused) = {
+            let mut door = MessageDoor::new(&mut session, scope).with_actions(&mut requested);
+            let by_id = door.read(&ToolCall::new(
+                "c1",
+                TOOL_ACTION,
+                json!({"action": "show_material", "id": 17, "materials_tab": "procedural"}),
+            ));
+            let by_name =
+                door.read(&ToolCall::new("c2", TOOL_ACTION, json!({"action": "show_material", "name": "Oak"})));
+            let bare = door.read(&ToolCall::new("c3", TOOL_ACTION, json!({"action": "show_material"})));
+            let refused =
+                door.read(&ToolCall::new("c4", TOOL_ACTION, json!({"action": "show_material", "future": true})));
+            (by_id, by_name, bare, refused)
+        };
+        for (answer, action) in
+            [(&by_id, "show material 17"), (&by_name, "show material Oak"), (&bare, "show materials")]
+        {
+            assert!(!answer.failed(), "the door queues the reveal: {:?}", answer.body());
+            assert_eq!(answer.body()["action"], json!(action));
+            assert_eq!(answer.body()["view_state"], json!(true));
+            assert_eq!(answer.body()["queued"], json!(true));
+        }
+        assert!(refused.failed(), "an unknown key is refused by the door's parser");
+        assert!(
+            refused.body()["error"].as_str().is_some_and(|text| text.contains("future")),
+            "the refusal names the key: {:?}",
+            refused.body()
+        );
+        assert_eq!(
+            requested,
+            vec![
+                UiRequest::ShowMaterial {
+                    id: Some(17),
+                    name: None,
+                    materials_tab: Some(crate::tools::MaterialsTab::Procedural),
+                },
+                UiRequest::ShowMaterial { id: None, name: Some("Oak".to_owned()), materials_tab: None },
+                UiRequest::ShowMaterial { id: None, name: None, materials_tab: None },
+            ],
+            "the host receives the exact view operations in order"
+        );
+    }
+
+    #[test]
     fn the_materials_tool_reaches_the_workshop_layer_from_a_chat_door() {
         let folder = testkit::scratch_dir("reads-materials-tool");
         let store = materials::Store::at(folder);
@@ -301,8 +496,101 @@ mod tests {
         let sentence = refused.body().get("error").and_then(serde_json::Value::as_str).unwrap_or_default();
         assert!(sentence.contains(TOOL_LIST), "the refusal names what it may read: {sentence}");
         assert!(sentence.contains(TOOL_QUERY) && sentence.contains(TOOL_FINDINGS), "{sentence}");
+        assert!(sentence.contains(TOOL_CALCULATE), "{sentence}");
+        assert!(sentence.contains(TOOL_BLUEPRINT_CHECK) && sentence.contains(TOOL_BLUEPRINT_VERIFY), "{sentence}");
 
         let mistyped = answer(&session(), &ToolCall::new("c2", TOOL_QUERY, json!({ "kind": "everythin" })));
         assert!(mistyped.failed(), "a misspelt kind is refused instead of guessed");
+    }
+
+    #[test]
+    fn blueprint_check_and_verify_answer_read_only_in_plan_and_build() {
+        use crate::blueprint::{BLUEPRINT_SCHEMA, BlueprintCheckRequest, BlueprintVerifyRequest};
+        let mut session = session();
+        let blueprint = json!({
+            "schema": BLUEPRINT_SCHEMA,
+            "units": "mm",
+            "products": [{
+                "id": "P1", "name": "Cabinet", "class": "70.01",
+                "envelope": {"x": 600, "y": 560, "z": 720, "status": "CONFIRMED"}
+            }]
+        });
+        for mode in [engine::AgentMode::Build, engine::AgentMode::Plan] {
+            session.set_agent_mode(mode);
+            let before = session.project().revision().get();
+            let checked =
+                answer(&session, &ToolCall::new("c1", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": blueprint })));
+            assert!(!checked.failed(), "blueprint_check answers in {mode:?}: {:?}", checked.body());
+            assert_eq!(checked.body()["ok"], json!(true));
+            assert_eq!(checked.body()["issues"], json!([]));
+            let verified =
+                answer(&session, &ToolCall::new("c2", TOOL_BLUEPRINT_VERIFY, json!({ "blueprint": blueprint })));
+            assert!(!verified.failed(), "blueprint_verify answers in {mode:?}: {:?}", verified.body());
+            assert_eq!(verified.body()["revision_moved"], json!(false));
+            assert!(verified.body().get("verdict").and_then(serde_json::Value::as_str).is_some());
+            assert_eq!(session.project().revision().get(), before, "neither tool moves the revision in {mode:?}");
+            assert!(!session.can_undo(), "neither tool creates an undo entry");
+        }
+        let stray = answer(
+            &session,
+            &ToolCall::new("c3", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": blueprint, "extra": true })),
+        );
+        assert!(stray.failed(), "an unknown request field is refused");
+        let mut bad = blueprint.clone();
+        bad["parts"] = json!([{
+            "id": "p1", "role": "shelf", "class": "10.11", "status": "CONFIRMED", "unexpected": 1
+        }]);
+        let bad_issue = answer(&session, &ToolCall::new("c4", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": bad })));
+        assert!(bad_issue.failed(), "an unknown Blueprint field is refused by the schema");
+        let _: BlueprintCheckRequest = serde_json::from_value(json!({ "blueprint": blueprint })).expect("parses");
+        let _: BlueprintVerifyRequest =
+            serde_json::from_value(json!({ "blueprint": blueprint, "product_id": 1 })).expect("parses alias");
+    }
+
+    #[test]
+    fn calculate_uses_the_shared_evaluator_in_a_chat_door_and_in_both_languages() {
+        let session = session();
+        let call = ToolCall::new(
+            "c1",
+            TOOL_CALCULATE,
+            json!({ "expression": "a = 100; b = 2*a; b + 5", "variables": { "unused": 1 } }),
+        );
+        let step = answer(&session, &call);
+        assert!(!step.failed(), "the shared evaluator answers: {:?}", step.body());
+        assert_eq!(step.body()["result"]["formatted"], "205");
+        assert_eq!(step.body()["steps"][0], "a = 100");
+        assert_eq!(step.body()["variables"]["b"]["formatted"], "200");
+
+        let units = answer(
+            &session,
+            &ToolCall::new("c2", TOOL_CALCULATE, json!({ "expression": "1 m + 500 mm to cm", "lang": "ru" })),
+        );
+        assert_eq!(units.body()["result"]["formatted"], "150 cm");
+
+        let en = answer(&session, &ToolCall::new("c3", TOOL_CALCULATE, json!({ "expression": "3/0" })));
+        let ru = answer(&session, &ToolCall::new("c4", TOOL_CALCULATE, json!({ "expression": "3/0", "lang": "ru" })));
+        assert!(en.failed() && ru.failed());
+        assert_eq!(en.body()["error"], text::Message::NumberDivideByZero.text(text::Lang::En));
+        assert_eq!(ru.body()["error"], text::Message::NumberDivideByZero.text(text::Lang::Ru));
+        assert_ne!(en.body()["error"], ru.body()["error"], "the Russian sentence differs");
+        assert_eq!(en.body()["code"], "divide_by_zero");
+
+        let unknown = answer(
+            &session,
+            &ToolCall::new("c5", TOOL_CALCULATE, json!({ "expression": "missing + 1", "lang": "ru" })),
+        );
+        assert_eq!(unknown.body()["error"], text::Message::ExpressionUnknownVariable.text(text::Lang::Ru));
+        assert_eq!(unknown.body()["detail"], "missing");
+
+        let values = answer(
+            &session,
+            &ToolCall::new(
+                "c6",
+                TOOL_CALCULATE,
+                json!({ "expressions": ["w * d", "w * d * 2"], "variables": { "w": "1.2 m", "d": "600 mm" } }),
+            ),
+        );
+        assert_eq!(values.body()["results"][0]["formatted"], "0.72 m²");
+        assert_eq!(values.body()["result"]["formatted"], "1.44 m²");
     }
 }

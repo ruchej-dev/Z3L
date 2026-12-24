@@ -30,6 +30,7 @@
 )]
 
 mod cache;
+mod dof;
 mod geometry;
 mod gpu;
 mod ground;
@@ -48,6 +49,8 @@ use thiserror::Error;
 use wgpu::util::DeviceExt as _;
 
 use self::cache::{EdgeKey, FaceKey, Rebuilt, SlotCache};
+pub use self::dof::DepthOfField;
+use self::dof::{Dof, DofUniform};
 use self::geometry::{
     edge_ink, edge_vertices, faces_centre, grid_vertices, polyline_vertices, product_envelope_vertices, sanitize_color,
     sort_back_to_front, sort_subset_back_to_front, stencil_slot, world_vertices,
@@ -239,14 +242,17 @@ struct CameraUniform {
     decor_grid_ink: [f32; 4],
 }
 
-struct RenderTargets {
-    color_texture: wgpu::Texture,
-    color_view: wgpu::TextureView,
+pub(crate) struct RenderTargets {
+    pub(crate) color_texture: wgpu::Texture,
+    pub(crate) color_view: wgpu::TextureView,
     /// The multisampled colour the scene passes draw into, resolved into [`Self::color_view`].
-    _msaa_color_texture: wgpu::Texture,
-    msaa_color_view: wgpu::TextureView,
-    _depth_texture: wgpu::Texture,
-    depth_view: wgpu::TextureView,
+    pub(crate) _msaa_color_texture: wgpu::Texture,
+    pub(crate) msaa_color_view: wgpu::TextureView,
+    pub(crate) _depth_texture: wgpu::Texture,
+    /// The multisampled depth attachment the scene passes write (cleared to one).
+    pub(crate) depth_view: wgpu::TextureView,
+    /// The same depth texture viewed as depth alone, bound by the viewport DoF pass (U240).
+    pub(crate) depth_dof_view: wgpu::TextureView,
 }
 
 impl RenderTargets {
@@ -264,7 +270,8 @@ impl RenderTargets {
             format: COLOR_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         // The scene draws into this one and resolves into `color`, which is the plain texture egui
@@ -286,12 +293,23 @@ impl RenderTargets {
             sample_count: SCENE_SAMPLES,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_color_view = msaa_color.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_dof_view = depth.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Z3L viewport DoF depth"),
+            format: None,
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            usage: None,
+            aspect: wgpu::TextureAspect::DepthOnly,
+            base_mip_level: 0,
+            mip_level_count: None,
+            base_array_layer: 0,
+            array_layer_count: None,
+        });
         Self {
             color_texture: color,
             color_view,
@@ -299,6 +317,7 @@ impl RenderTargets {
             msaa_color_view,
             _depth_texture: depth,
             depth_view,
+            depth_dof_view,
         }
     }
 }
@@ -355,6 +374,9 @@ pub struct ViewSpec {
     pub shadows: ContactShadows,
     /// The tiling grid it draws over a decorated board, or `None` while its switch is off (Y16).
     pub decor_grid: Option<DecorGrid>,
+    /// The viewport depth-of-field preview request, or `None` while the view keeps the sharp image
+    /// (U240). View state only; the final renderer never reads it.
+    pub dof: Option<DepthOfField>,
 }
 
 /// The tiling grid a view draws over a decorated board: one cell per picture, a line where the
@@ -553,6 +575,10 @@ pub struct ViewportRenderer {
     generation: u64,
     targets: RenderTargets,
     size: [u32; 2],
+    /// The lazily built depth-of-field preview pass (U240), absent until a view asks for one.
+    dof: Option<Dof>,
+    /// How many DoF passes the renderer has run, for the cost probe and tests.
+    dof_passes: u64,
 }
 
 impl ViewportRenderer {
@@ -708,6 +734,8 @@ impl ViewportRenderer {
             generation: 0,
             targets,
             size,
+            dof: None,
+            dof_passes: 0,
         }
     }
 
@@ -730,6 +758,11 @@ impl ViewportRenderer {
     /// probe reads here instead of counting passes on a GPU timeline (ADR 0143).
     pub fn shadow_rebuilds(&self) -> u64 {
         self.shadow.rebuilds()
+    }
+
+    /// How many depth-of-field preview passes the renderer has run (U240).
+    pub const fn dof_passes(&self) -> u64 {
+        self.dof_passes
     }
 
     /// The view egui should sample.
@@ -821,6 +854,9 @@ impl ViewportRenderer {
         }
         self.targets = RenderTargets::new(device, size[0], size[1]);
         self.size = size;
+        if let Some(dof) = self.dof.as_mut() {
+            dof.rebuild(device, &self.targets, size);
+        }
         true
     }
 
@@ -1034,6 +1070,7 @@ impl ViewportRenderer {
             shading: frame.shading,
             shadows: frame.contact_shadows,
             decor_grid: None,
+            dof: None,
         };
         self.render_views(device, queue, frame, lighting, &[view]);
     }
@@ -1354,6 +1391,91 @@ impl ViewportRenderer {
                 pass.draw(0..envelopes.vertex_count, 0..1);
             }
         }
+        // The viewport depth-of-field preview runs only for a view that asks for it (U240): the scene
+        // pass above already resolved the colour and wrote its depth, so one gather per such view and
+        // one copy back are all the cost. With no request this block is skipped entirely.
+        if views.iter().any(|view| view.dof.is_some()) {
+            if self.dof.is_none() {
+                self.dof = Some(Dof::new(device, &self.targets, self.size));
+            }
+            if let Some(dof) = self.dof.as_mut() {
+                for (index, view) in views.iter().enumerate() {
+                    let Some(spec) = view.dof else {
+                        continue;
+                    };
+                    let region = view.region;
+                    let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
+                    let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
+                    let camera = view.camera;
+                    let inv_view_projection = camera.view_projection(aspect).inverse().as_mat4().to_cols_array_2d();
+                    let eye = camera.eye();
+                    let forward = camera.forward();
+                    let uniform = DofUniform {
+                        inv_view_projection,
+                        eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
+                        forward: [forward.x as f32, forward.y as f32, forward.z as f32, 0.0],
+                        lens: [
+                            scene::confusion_scale(camera, height) as f32,
+                            camera.focus() as f32,
+                            spec.max_radius_px(),
+                            0.0,
+                        ],
+                        region: [x as f32, y as f32, width as f32, height as f32],
+                    };
+                    dof.write_uniform(queue, index, &uniform);
+                }
+                for (index, view) in views.iter().enumerate() {
+                    if view.dof.is_none() {
+                        continue;
+                    }
+                    let Some(group) = dof.bind_group(index) else {
+                        continue;
+                    };
+                    let region = view.region;
+                    let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
+                    {
+                        let color_attachment = Some(wgpu::RenderPassColorAttachment {
+                            view: dof.scratch_view(),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        });
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Z3L viewport DoF pass"),
+                            color_attachments: &[color_attachment],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+                        pass.set_scissor_rect(x, y, width, height);
+                        pass.set_pipeline(dof.pipeline());
+                        pass.set_bind_group(0, group, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: dof.scratch_texture(),
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.targets.color_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    );
+                    self.dof_passes = self.dof_passes.saturating_add(1);
+                }
+            }
+        }
         queue.submit(Some(encoder.finish()));
     }
 }
@@ -1512,7 +1634,7 @@ fn area_uniforms(lighting: &Lighting) -> ([u32; 4], AreaRows, AreaRows, AreaRows
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
     use super::*;
     use crate::geometry::{EDGE_INK, MAX_GRID_DIVISIONS, MAX_VERTICES, edge_ink};
@@ -2204,6 +2326,7 @@ mod tests {
                 shading: ShadingStyle::Wireframe,
                 shadows: ContactShadows::default(),
                 decor_grid: None,
+                dof: None,
             },
             ViewSpec {
                 camera: Camera::default(),
@@ -2211,6 +2334,7 @@ mod tests {
                 shading: ShadingStyle::Shaded,
                 shadows: ContactShadows::default(),
                 decor_grid: None,
+                dof: None,
             },
         ];
         assert_eq!(views[0].passes(), StylePasses::new(ShadingStyle::Wireframe));
@@ -2424,12 +2548,103 @@ mod tests {
         assert_eq!(edge_ink(0.4)[..3], EDGE_INK[..3], "a strength never recolours the line");
     }
 
-    /// A device and a queue with no surface behind them, or the sentence that says why there is
-    /// none; the ignored pixel test below uses it.
-    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    #[test]
+    fn the_depth_of_field_request_caps_its_radius_in_physical_pixels() {
+        // U240: the shell hands 12 pt times pixels per point and the renderer clamps to 24 px, so a
+        // preview never smears a whole viewport at high DPI; absent means no request at all.
+        assert_eq!(DepthOfField::new(12.0).max_radius_px(), 12.0);
+        assert_eq!(DepthOfField::new(24.0).max_radius_px(), 24.0);
+        assert_eq!(DepthOfField::new(1000.0).max_radius_px(), DepthOfField::MAX_RADIUS_PX);
+        assert_eq!(DepthOfField::new(-4.0).max_radius_px(), 0.0);
+        assert_eq!(DepthOfField::new(f32::NAN).max_radius_px(), 0.0);
+        let plain = ViewSpec {
+            camera: Camera::default(),
+            region: ViewRegion { x: 0, y: 0, width: 10, height: 10 },
+            shading: ShadingStyle::Shaded,
+            shadows: ContactShadows::default(),
+            decor_grid: None,
+            dof: None,
+        };
+        assert_eq!(plain.dof, None, "an ordinary view asks for no preview pass");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; blurs a board's edge by the lens circle and leaves the off view sharp"]
+    fn the_depth_of_field_preview_blurs_only_the_view_that_asks_for_it() {
+        let Some((device, queue, _guard)) = gpu_device() else {
+            println!("this machine has no GPU adapter to blur a board with");
+            return;
+        };
+        let side = 600.0;
+        let id = Id::new(1).expect("id");
+        let mesh = Arc::new(board(side));
+        let camera = Camera::default()
+            .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_lens(100.0, 500.0)
+            .expect("a wide lens focused nearer than the board");
+        let mut frame = SceneFrame {
+            camera,
+            shading: ShadingStyle::Shaded,
+            grid: Grid { visible: false, ..Grid::default() },
+            floor_opacity: 0.0,
+            ..SceneFrame::default()
+        };
+        frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+        frame.lighting.ambient = 0.0;
+        frame.push(Drawable::new(
+            id,
+            Arc::clone(&mesh),
+            DMat4::from_translation(DVec3::new(-side * 0.5, -side * 0.5, 0.0)),
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        let region = ViewRegion { x: 0, y: 0, width: 200, height: 200 };
+        let view = |dof: Option<DepthOfField>| ViewSpec {
+            camera,
+            region,
+            shading: ShadingStyle::Shaded,
+            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            decor_grid: None,
+            dof,
+        };
+        let mut renderer = ViewportRenderer::new(&device, 200, 200);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(None)]);
+        let sharp = read_pixels(&renderer, &device, &queue);
+        assert_eq!(renderer.dof_passes(), 0, "a view with no request adds no pass");
+
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(Some(DepthOfField::new(12.0)))]);
+        let blurred = read_pixels(&renderer, &device, &queue);
+        assert_eq!(renderer.dof_passes(), 1, "the requesting view runs one pass");
+        let changed = sharp.as_chunks::<4>().0.iter().zip(blurred.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        assert!(changed > 100, "the focused-near board blurs: {changed} pixels differ from the sharp frame");
+
+        // Turning the preview off again is the sharp frame, not a leftover blur or a retained pass.
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(None)]);
+        let again = read_pixels(&renderer, &device, &queue);
+        assert_eq!(renderer.dof_passes(), 1, "the off view runs no additional pass");
+        assert_eq!(again, sharp, "an off preview is the exact sharp picture");
+    }
+
+    /// Serializes the GPU pixel tests and shares one device/queue for all of them (Y62).
+    static GPU_SERIAL: Mutex<()> = Mutex::new(());
+    static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+    /// A shared device and queue with no surface behind them plus the serial test guard, or the
+    /// sentence that says why there is none; the ignored pixel tests below use it.
+    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+        if let Err(error) = testkit::gpu_lock() {
+            println!("this machine cannot take the shared GPU lock: {error}");
+            return None;
+        }
+        let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cached = GPU_DEVICE.get_or_init(|| {
+            let instance = wgpu::Instance::default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        });
+        let (device, queue) = cached.as_ref()?;
+        Some((device.clone(), queue.clone(), guard))
     }
 
     /// A device with no adapter and no surface behind it.
@@ -2438,6 +2653,8 @@ mod tests {
     /// a plain `cargo test` run: what the test compares is the buffer objects themselves, not a
     /// counter this crate keeps about them.
     fn noop_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        // The noop backend never touches a real GPU, so it does not take the inter-process GPU
+        // lock; only the real-adapter `gpu_device` above does (I10).
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::NOOP,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -2548,7 +2765,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; the edge pass draws one buffer per drawable"]
     fn the_edge_pass_draws_every_drawable_own_lines() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw the edge pass with");
             return;
         };
@@ -2605,7 +2822,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; reads a slanted panel back and counts its blended edge pixels"]
     fn a_slanted_panel_edge_is_blended_pixels_and_not_a_staircase() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to read a slanted panel back with");
             return;
         };
@@ -2637,6 +2854,7 @@ mod tests {
             shading: ShadingStyle::Shaded,
             shadows: ContactShadows { visible: false, ..ContactShadows::default() },
             decor_grid: None,
+            dof: None,
         };
         let mut renderer = ViewportRenderer::new(&device, 200, 200);
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
@@ -2824,7 +3042,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; draws the tiling grid over a board and reads the pixels back"]
     fn the_tiling_grid_lays_one_line_on_every_seam_and_none_inside_a_cell() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a tiling grid with");
             return;
         };
@@ -2855,6 +3073,7 @@ mod tests {
             shading: ShadingStyle::Shaded,
             shadows: ContactShadows { visible: false, ..ContactShadows::default() },
             decor_grid: grid,
+            dof: None,
         };
         let mut renderer = ViewportRenderer::new(&device, 200, 200);
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
@@ -2901,7 +3120,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; draws a striped board and reads the pixels back"]
     fn a_decor_is_drawn_where_the_board_puts_it_and_a_turn_rotates_it() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a decor with");
             return;
         };
@@ -2948,7 +3167,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; writes target/ui-shots/product-envelope-*.png"]
     fn the_product_envelope_draws_both_inks_and_nothing_when_it_has_parts() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to render the product envelope with");
             return;
         };
@@ -3062,7 +3281,7 @@ mod tests {
         // The task's picture, measured: a shelf 300 mm inside an open cabinet stands between the sun
         // and the back panel, so the band under it darkens; remove the shelf — or the shadow — and
         // the same band is lit again.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };
@@ -3124,7 +3343,7 @@ mod tests {
         // it, an empty one draws neither plate nor shadow. Two patches of floor carry the shadow: one
         // the standing box shades, one it does not, both away from every body so no geometry but
         // plate, mask and background decides the pixel.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a see-through floor with");
             return;
         };
@@ -3215,7 +3434,7 @@ mod tests {
         // The bias decides this picture: with the map on, a lone convex box must look exactly like
         // the same box with the shadow switched off — any darker pixel is the box comparing against
         // itself — and a band lying flush on its top face must add no shadow of its own.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };
@@ -3252,7 +3471,9 @@ mod tests {
             .map(|pixel| (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])) / 3)
             .max()
             .unwrap_or(0);
-        assert!(brightest > 190, "the picture holds a lit face, brightest {brightest}");
+        // The X165 ACES + sRGB preview curve puts this lit top face around 175 levels, clearly
+        // above the ambient-only surface (~107); 150 still proves there is light to lose.
+        assert!(brightest > 150, "the picture holds a lit face, brightest {brightest}");
 
         let self_shadow = darkest_change(&alone, &alone_off);
         assert!(self_shadow <= 3, "the box never shadows itself, worst pixel {self_shadow} levels darker");
@@ -3268,7 +3489,7 @@ mod tests {
         // The second coplanar case: a shelf whose end meets a side panel's inner face exactly. The
         // panel just above the joint must keep its light — a bias that leaks here draws a dark seam
         // along every shelf in every cabinet.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };

@@ -10,6 +10,14 @@ metadata:
 
 # Stage the picture, then render it
 
+## Execution contract — read before staging
+
+1. Separate a visual defect from an artistic choice. If geometry, missing light transport, black patches or noise is wrong, route to `visual-render-check` before tuning the look.
+2. Validate the scene and inspect its geometry/materials before staging. Work on a copy and preserve the original.
+3. Change one variable per comparison (camera, light, exposure, material or denoiser). Keep a low-cost contact render until composition is approved.
+4. Do not compensate for a broken material, blocked light or bad geometry by raising samples or exposure. Record the observed cause and evidence.
+5. Save exact camera, lights, render settings, output path and final scene path. Inspect the final image; a zero exit code is not visual approval.
+
 A photographic result comes from staging, light ratios, exposure and lens choice, not from raising
 the sample count. Build the picture in layers on a copy, compare one variable at a time, and only
 then spend samples on the final frame. This skill stages the look; use
@@ -101,13 +109,14 @@ target/debug/z3l render work/kitchen-02.z3l --out work/v1.png \
 ```
 
 Change one variable per variant (camera eye, sun or fill power, studio, exposure) and keep the
-settings in the file name or a sibling note. Tile the variants into a contact sheet offline; see
+settings in the file name or a sibling note. Use the native contact sheet from render-batch; see
 `references/contact-sheets.md`. Once the composition and balance are right, re-render the chosen
 look at high samples (256–1024) to judge denoise, true grain and specular noise; use
 `--no-denoise` to inspect the raw samples when a board's texture looks smeared.
 
-The render flags are the iteration surface until a batch/crop command exists (`U192`): `--size`,
-`--samples`, `--exposure`, `--studio`, `--camera scene|fit`, `--no-denoise`, `--only`, `--hide`.
+The current CLI supports `render-batch` with `--sweep` or `--manifest`, and `render` supports
+`--crop x,y,w,h` or `--region <node>` (not both). See `references/contact-sheets.md`. Use a full
+frame for the final verdict.
 `--only` frames one node's own bounds and is a diagnostic view, not a verification of the whole
 scene.
 

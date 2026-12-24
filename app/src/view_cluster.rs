@@ -526,7 +526,8 @@ pub(crate) fn show(
         if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.layout_open = false;
         } else {
-            let (asked, drawn) = layout_popover(ui, viewport, rect, view, opacity);
+            let menu = LayoutMenuView { layout: view.layout, preset: view.preset, content: view.content };
+            let (asked, drawn) = layout_popover(ui, viewport, rect, menu, opacity);
             state.popup_rect = drawn;
             if let Some(asked) = asked {
                 state.layout_open = false;
@@ -712,19 +713,84 @@ fn popover_frame(ui: &egui::Ui, opacity: u32) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(6, 6))
 }
 
-/// The split-view choices above the cluster: one view, two vertical, two horizontal and four.
+/// The view/layout facts the layout menu edits; one shape for the scene cluster and a render pane.
+#[derive(Clone, Copy, Debug)]
+struct LayoutMenuView {
+    layout: LayoutKind,
+    preset: Option<OpeningView>,
+    content: crate::view_layout::LeafContent,
+}
+
+/// The view facts a live render pane's compact switcher shows (U233).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RenderSwitcherView {
+    /// The layout the workspace is in.
+    pub(crate) layout: LayoutKind,
+    /// The preset the pane's leaf is in, if any.
+    pub(crate) preset: Option<OpeningView>,
+    /// What the pane shows: the scene or a live render.
+    pub(crate) content: crate::view_layout::LeafContent,
+}
+
+/// The split-view, preset and content choices: one view, two vertical, two horizontal and four.
 ///
 /// The active layout draws pressed, so the bar and the workspace agree without a second label. A
 /// choice is always present — the button that returns to one view is the same row — so a border is
-/// never the only way out of a split.
+/// never the only way out of a split. The body is shared by the scene cluster's popover and a live
+/// render pane's compact switcher (U233).
+fn layout_menu_body(ui: &mut egui::Ui, view: LayoutMenuView) -> Option<ClusterAction> {
+    let mut action = None;
+    let lang = ui::language(ui.ctx());
+    ui.set_width(220.0);
+    ui.label(egui::RichText::new(text::Message::Layout.text(lang)).strong());
+    for kind in LayoutKind::ALL {
+        let on = view.layout == kind;
+        let label = kind.label().text(lang);
+        if glyph_row(ui, kind.icon(), label, on) {
+            action = Some(ClusterAction::SetLayout(kind));
+        }
+    }
+    ui.separator();
+    ui.label(egui::RichText::new(text::Message::ViewPreset.text(lang)).strong());
+    for preset in OpeningView::ALL {
+        if preset_row(ui, preset, view.preset == Some(preset), lang) {
+            action = Some(ClusterAction::SetPreset(preset));
+        }
+    }
+    ui.separator();
+    ui.label(egui::RichText::new(text::Message::ViewContent.text(lang)).strong());
+    ui.horizontal(|ui| {
+        let options = [
+            (crate::view_layout::LeafContent::Scene, text::Message::ViewContentScene),
+            (crate::view_layout::LeafContent::Render, text::Message::ViewContentRender),
+        ];
+        let width = ((ui.available_width() - theme::STEP) / 2.0).max(48.0);
+        for (content, label) in options {
+            let on = view.content == content;
+            let button = egui::Button::new(label.text(lang)).selected(on);
+            let response = ui.add_sized(egui::vec2(width, 24.0), button);
+            if response.clicked() {
+                action = Some(ClusterAction::SetContent(content));
+            }
+        }
+    });
+    ui.separator();
+    ui.label(
+        egui::RichText::new(text::Message::ViewsOfMax.with(lang, [view.layout.leaves(), MAX_LEAVES]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+    action
+}
+
+/// The layout popover above the scene cluster, drawn as a fixed area anchored to the cluster.
 fn layout_popover(
     ui: &mut egui::Ui,
     viewport: egui::Rect,
     cluster: egui::Rect,
-    view: ClusterView,
+    view: LayoutMenuView,
     opacity: u32,
 ) -> (Option<ClusterAction>, egui::Rect) {
-    let mut action = None;
     let anchor = egui::pos2(cluster.center().x, cluster.top() - theme::STEP);
     let drawn = egui::Area::new(egui::Id::unique("view_cluster_layout"))
         .order(egui::Order::Middle)
@@ -732,54 +798,105 @@ fn layout_popover(
         .fixed_pos(anchor)
         .constrain_to(viewport)
         .show(ui.ctx(), |ui| {
-            popover_frame(ui, opacity).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                ui.set_width(220.0);
-                ui.label(egui::RichText::new(text::Message::Layout.text(ui::language(ui.ctx()))).strong());
-                for kind in LayoutKind::ALL {
-                    let on = view.layout == kind;
-                    let label = kind.label().text(ui::language(ui.ctx()));
-                    if glyph_row(ui, kind.icon(), label, on) {
-                        action = Some(ClusterAction::SetLayout(kind));
-                    }
-                }
-                ui.separator();
-                ui.label(egui::RichText::new(text::Message::ViewPreset.text(ui::language(ui.ctx()))).strong());
-                for preset in OpeningView::ALL {
-                    if preset_row(ui, preset, view.preset == Some(preset), ui::language(ui.ctx())) {
-                        action = Some(ClusterAction::SetPreset(preset));
-                    }
-                }
-                ui.separator();
-                ui.label(egui::RichText::new(text::Message::ViewContent.text(ui::language(ui.ctx()))).strong());
-                ui.horizontal(|ui| {
-                    let lang = ui::language(ui.ctx());
-                    let options = [
+            popover_frame(ui, opacity)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| layout_menu_body(ui, view))
+                .inner
+        });
+    let action = drawn.inner;
+    (action, drawn.response.rect)
+}
+
+/// Draws the compact view switcher of a live render pane: the view content pair and the layout
+/// cell that opens the same layout/preset/content menu as the scene cluster (U233).
+///
+/// The bar fills the `rect` band reserved by `ui::render_page::pane_layout`, so it never covers the
+/// picture room or the live render controls below it. `id` names the pane so two render leaves do
+/// not share one popup; `open` is the pane's menu state and is written back when it closes.
+pub(crate) fn render_switcher(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    open: &mut bool,
+    view: RenderSwitcherView,
+    opacity: u32,
+) -> Option<ClusterAction> {
+    if !rect.is_positive() {
+        *open = false;
+        return None;
+    }
+    let lang = ui::language(ui.ctx());
+    let mut action = None;
+    let mut anchor = None;
+    let inner_width = (rect.width() - 8.0).max(0.0);
+    let inner_height = (rect.height() - 8.0).max(24.0);
+    let buttons_width = ((inner_width - 24.0 - theme::STEP * 2.0) / 2.0).max(0.0);
+    egui::Area::new(id.with("bar")).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+        egui::Frame::new()
+            .fill(cluster_fill(ui, opacity))
+            .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+            .inner_margin(egui::Margin::symmetric(4, 4))
+            .show(ui, |ui| {
+                ui.set_width(inner_width);
+                ui.set_height(inner_height);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::STEP;
+                    for (content, label) in [
                         (crate::view_layout::LeafContent::Scene, text::Message::ViewContentScene),
                         (crate::view_layout::LeafContent::Render, text::Message::ViewContentRender),
-                    ];
-                    let width = ((ui.available_width() - theme::STEP) / 2.0).max(48.0);
-                    for (content, label) in options {
+                    ] {
                         let on = view.content == content;
-                        let button = egui::Button::new(label.text(lang)).selected(on);
-                        let response = ui.add_sized(egui::vec2(width, 24.0), button);
-                        if response.clicked() {
+                        let button = egui::Button::new(egui::RichText::new(label.text(lang)).small())
+                            .selected(on)
+                            .min_size(egui::vec2(buttons_width, 24.0));
+                        if ui.add_sized(egui::vec2(buttons_width, 24.0), button).clicked() {
                             action = Some(ClusterAction::SetContent(content));
                         }
                     }
+                    let cell = icons::icon_button_sized(
+                        ui,
+                        view.layout.icon(),
+                        24.0,
+                        16.0,
+                        text::Message::Layout.text(lang),
+                        true,
+                        *open,
+                    );
+                    if cell.clicked() {
+                        *open = !*open;
+                    }
+                    anchor = Some(cell);
                 });
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(
-                        text::Message::ViewsOfMax.with(ui::language(ui.ctx()), [view.layout.leaves(), MAX_LEAVES]),
-                    )
-                    .small()
-                    .color(theme::text_dim(ui)),
-                );
             });
-        })
-        .response
-        .rect;
-    (action, drawn)
+    });
+    if let Some(anchor) = anchor {
+        if *open {
+            if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                *open = false;
+            } else {
+                let menu = LayoutMenuView { layout: view.layout, preset: view.preset, content: view.content };
+                let mut chosen = None;
+                Popup::from_response(&anchor)
+                    .id(id.with("menu"))
+                    .open_bool(open)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .align(RectAlign::TOP)
+                    .gap(theme::STEP)
+                    .frame(popover_frame(ui, opacity).inner_margin(egui::Margin::same(10)))
+                    .show(|ui| {
+                        chosen = layout_menu_body(ui, menu);
+                    });
+                if let Some(chosen) = chosen {
+                    *open = false;
+                    action = Some(chosen);
+                }
+            }
+        }
+    } else {
+        *open = false;
+    }
+    action
 }
 
 /// The icon of a standard view: a screen plane with the direction the eye looks from.
@@ -1825,5 +1942,86 @@ mod tests {
         }
         assert_eq!(picker.picked, vec![CameraPick::Authored(camera)]);
         assert!(!picker.state.camera_open, "a picked row closes the list");
+    }
+    #[test]
+    fn the_render_switcher_switches_content_and_opens_the_layout_menu() {
+        // U233: a live render pane keeps a compact view switcher with Scene/Render and the same
+        // layout/preset/content menu as the scene cluster.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let screen = viewport();
+        let rect = egui::Rect::from_min_size(egui::pos2(360.0, 620.0), egui::vec2(280.0, 32.0));
+        let id = egui::Id::unique("test.render.switcher");
+        let view = RenderSwitcherView {
+            layout: LayoutKind::Single,
+            preset: None,
+            content: crate::view_layout::LeafContent::Render,
+        };
+        let mut open = false;
+        let run = |ctx: &egui::Context, open: &mut bool, events: Vec<egui::Event>| {
+            let mut action = None;
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    action = render_switcher(ui, rect, id, open, view, 92);
+                });
+            output.textures_delta.clear();
+            (action, output)
+        };
+        for _ in 0..2 {
+            let (_, output) = run(&ctx, &mut open, Vec::new());
+            output.drop_without_applying_deltas();
+        }
+        let (_, output) = run(&ctx, &mut open, Vec::new());
+        let labels = buttons(&output);
+        let scene = labels
+            .iter()
+            .find(|(label, _)| label == text::Message::ViewContentScene.text(text::Lang::En))
+            .map(|(_, rect)| rect.center())
+            .expect("the switcher draws Scene");
+        let render = labels
+            .iter()
+            .find(|(label, _)| label == text::Message::ViewContentRender.text(text::Lang::En))
+            .map(|(_, rect)| *rect)
+            .expect("the switcher draws Render");
+        let layout = labels
+            .iter()
+            .find(|(label, _)| label == text::Message::Layout.text(text::Lang::En))
+            .map(|(_, rect)| rect.center())
+            .expect("the switcher draws the Layout cell");
+        assert!(rect.contains_rect(render), "the controls stay inside the reserved band");
+        output.drop_without_applying_deltas();
+        let click = |ctx: &egui::Context, open: &mut bool, at: egui::Pos2| {
+            let (_, output) = run(ctx, open, vec![egui::Event::PointerMoved(at)]);
+            output.drop_without_applying_deltas();
+            let (_, output) = run(ctx, open, vec![pointer(at, true)]);
+            output.drop_without_applying_deltas();
+            let (action, output) = run(ctx, open, vec![pointer(at, false)]);
+            output.drop_without_applying_deltas();
+            action
+        };
+        assert_eq!(
+            click(&ctx, &mut open, scene),
+            Some(ClusterAction::SetContent(crate::view_layout::LeafContent::Scene))
+        );
+        assert!(!open, "a content press draws no menu");
+        let _ = click(&ctx, &mut open, layout);
+        assert!(open, "the Layout cell opens the view menu");
+        for _ in 0..2 {
+            let (_, output) = run(&ctx, &mut open, Vec::new());
+            output.drop_without_applying_deltas();
+        }
+        let (_, output) = run(&ctx, &mut open, Vec::new());
+        let rects = drawn_text_rects(&output.shapes);
+        let two = rects
+            .iter()
+            .find(|(_, label)| label == text::Message::LayoutTwoVertical.text(text::Lang::En))
+            .map(|(rect, _)| rect.center())
+            .expect("the layout menu lists the splits");
+        output.drop_without_applying_deltas();
+        assert_eq!(click(&ctx, &mut open, two), Some(ClusterAction::SetLayout(LayoutKind::TwoColumns)));
+        assert!(!open, "picking a layout closes the menu");
     }
 }

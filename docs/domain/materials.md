@@ -28,6 +28,13 @@ the material window, `z3l materials` and the MCP `materials` tool all open the c
 whole library, keep the byte-for-byte backup, log the write and answer the same JSON report. The
 assistant never edits `library.json`, `libraries.json` or `textures/` directly; its workflows are in
 `.pi/skills/material-authoring/SKILL.md` and `.pi/skills/material-library/SKILL.md` (J34, ADR 0323).
+After `materials` creates or edits a record, the agent reveals it itself: the flat MCP action
+`ui_action show_material` takes optional `id` or exact `name` and optional `materials_tab`
+(`materials`/`textures`/`procedural`), opens the Materials window, unfolds the library and folders,
+selects and highlights the row, and reports `materials` state (`open`, `tab`, `selected`,
+`visible_rows`) through `ui_inspect` (J43, U244). Old actions keep their shapes under
+`deny_unknown_fields`, and the system prompt and tool descriptions teach the agent not to ask the
+person to click a material row.
 
 A material window record can also be assigned directly to the active scene: its **Assign to object**
 action hides the window, shows a compact viewport pick hint and lets the next panel or object click

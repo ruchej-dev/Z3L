@@ -166,6 +166,14 @@ impl Projection {
             Self::Orthographic { height } => height.is_finite() && height > 0.0,
         }
     }
+
+    /// The world height this projection shows at `distance` millimetres from the eye.
+    fn visible_height_at(self, distance: f64) -> f64 {
+        match self {
+            Self::Perspective { fov_y } => 2.0 * distance * (fov_y * 0.5).tan(),
+            Self::Orthographic { height } => height,
+        }
+    }
 }
 
 /// What a projection switch did with the visible height it promises.
@@ -388,6 +396,45 @@ impl Camera {
         if projection.is_valid() {
             self.projection = projection;
         }
+        self
+    }
+
+    /// Follows a document projection change while keeping the zoom the view added on top of the
+    /// projection it was synced from.
+    ///
+    /// `synced` is the document projection this camera last copied, so the ratio between the camera's
+    /// current visible height and that baseline is the manual zoom; it is carried onto the new
+    /// document projection. A camera never zoomed past its baseline adopts the document projection
+    /// exactly, and a fresh baseline whose ratio is invalid falls back to the document projection
+    /// rather than leaving a broken one (Y58).
+    pub fn with_document_projection(mut self, document: Projection, synced: Projection) -> Self {
+        if !document.is_valid() {
+            return self;
+        }
+        if self.projection == synced {
+            self.projection = document;
+            return self;
+        }
+        let ratio = self.projection.visible_height_at(self.distance) / synced.visible_height_at(self.distance);
+        let scaled = if ratio.is_finite() && ratio > 0.0 {
+            match document {
+                Projection::Perspective { fov_y } => {
+                    let half = (fov_y * 0.5).tan() * ratio;
+                    (half.is_finite() && half > 0.0).then(|| Projection::Perspective {
+                        fov_y: (2.0 * half.atan()).clamp(RENDER_MIN_FOV, PI - RENDER_MIN_FOV),
+                    })
+                }
+                Projection::Orthographic { height } => {
+                    let scaled = height * ratio;
+                    scaled
+                        .is_finite()
+                        .then(|| Projection::Orthographic { height: scaled.clamp(MIN_HEIGHT_MM, MAX_HEIGHT_MM) })
+                }
+            }
+        } else {
+            None
+        };
+        self.projection = scaled.unwrap_or(document);
         self
     }
 
@@ -857,5 +904,77 @@ impl Camera {
         if shift.is_finite() {
             self.target += shift;
         }
+    }
+}
+
+/// The diameter of the blur a point at `distance` gets from a lens, in millimetres of the world at
+/// that distance.
+///
+/// Two rays from opposite sides of a lens of radius `a` converge on the focal plane and cross there, so
+/// a point at `distance` is spread over `2 a |distance - focus| / focus`. It is the thin-lens circle of
+/// confusion that both the final renderer and the viewport depth-of-field preview read (Y5, U240).
+pub fn circle_of_confusion(aperture: f64, focus: f64, distance: f64) -> f64 {
+    if !aperture.is_finite() || !focus.is_finite() || !distance.is_finite() || focus <= 0.0 || aperture <= 0.0 {
+        return 0.0;
+    }
+    2.0 * aperture * (distance - focus).abs() / focus
+}
+
+/// The pixels-per-millimetre factor that turns [`circle_of_confusion`] at `distance` into image
+/// pixels: `aperture / (focus · tan(fov/2)) · height`, the same number for every pixel of a
+/// perspective view.
+///
+/// Zero for an orthographic view, a pinhole lens and a zero height, because those answer no blur.
+pub fn confusion_scale(camera: Camera, height: u32) -> f64 {
+    let Projection::Perspective { fov_y } = camera.projection() else {
+        return 0.0;
+    };
+    if height == 0 || camera.is_pinhole() || !camera.focus().is_finite() || camera.focus() <= 0.0 {
+        return 0.0;
+    }
+    let scale = camera.aperture() / (camera.focus() * (fov_y * 0.5).tan()) * f64::from(height);
+    if scale.is_finite() && scale > 0.0 { scale } else { 0.0 }
+}
+
+/// The diameter of that blur measured in image pixels, which is what a picture shows.
+///
+/// The image covers `2 · distance · tan(fov/2)` millimetres at the point's own depth over `height`
+/// pixels, so the world blur divided by that scale is the blur a person counts. An orthographic view
+/// has no depth of field and answers zero.
+pub fn confusion_in_pixels(camera: Camera, distance: f64, height: u32) -> f64 {
+    if !distance.is_finite() || distance <= 0.0 {
+        return 0.0;
+    }
+    let scale = confusion_scale(camera, height);
+    if scale <= 0.0 {
+        return 0.0;
+    }
+    let coc = scale * (distance - camera.focus()).abs() / distance;
+    if coc.is_finite() { coc } else { 0.0 }
+}
+
+#[cfg(test)]
+mod lens_tests {
+    #![allow(clippy::expect_used)]
+
+    use geom::DVec3;
+
+    use super::*;
+
+    #[test]
+    fn the_shared_circle_of_confusion_matches_the_thin_lens_and_answers_sharp_for_pinhole_and_ortho() {
+        assert_eq!(circle_of_confusion(100.0, 2_000.0, 1_000.0), 100.0);
+        assert_eq!(circle_of_confusion(100.0, 2_000.0, 2_000.0), 0.0);
+        assert_eq!(circle_of_confusion(0.0, 2_000.0, 1_000.0), 0.0);
+        let camera = Camera::new(DVec3::ZERO, 3_000.0)
+            .expect("camera")
+            .with_projection(Projection::Perspective { fov_y: 2.0 * (0.5f64).atan() })
+            .with_lens(100.0, 2_000.0)
+            .expect("lens");
+        assert!((confusion_in_pixels(camera, 1_000.0, 300) - 30.0).abs() < 1.0e-3);
+        assert_eq!(confusion_in_pixels(camera, 2_000.0, 300), 0.0);
+        let flat = camera.with_projection(Projection::Orthographic { height: 300.0 });
+        assert_eq!(confusion_scale(flat, 300), 0.0);
+        assert_eq!(confusion_in_pixels(flat, 1_000.0, 300), 0.0);
     }
 }

@@ -45,7 +45,7 @@ const FAR_AWAY: f32 = 1.0e7;
 // 0.1 mm, `SURFACE_BIAS_SCALE` times the incoming ray's distance grows it with the precision lost
 // over that travel, and `SURFACE_BIAS_MAX` keeps it below a thirty-second of a 16 mm panel (Y38).
 const SURFACE_BIAS: f32 = 0.1;
-const SURFACE_BIAS_SCALE: f32 = 1.0e-4;
+const SURFACE_BIAS_SCALE: f32 = 1.0e-6;
 const SURFACE_BIAS_MAX: f32 = 0.5;
 const TILE: u32 = 8u;
 // The most one sample may contribute, which is where an `f32` accumulator is stopped before it overflows.
@@ -77,6 +77,9 @@ const NO_LIGHT: u32 = 4294967295u;
 // the point lights and the rectangular faces multiply their physical radiance by this one number:
 // 1000 W at one metre is about half a key light of intensity one, in the viewport and here alike.
 const LIGHT_EXPOSURE: f32 = 0.006;
+// The volume's fixed step count and longest integration distance, `volume.rs` (Y72).
+const VOLUME_STEPS: u32 = 4u;
+const MAX_VOLUME_DISTANCE: f32 = 100000.0;
 
 struct Face {
     // The vertex positions; each `w` carries one component of the world grain axis (Y34).
@@ -186,8 +189,13 @@ struct Uniform {
     // x: the face count; y: the node count; z: the sample index; w: the point-light count.
     counts: vec4<u32>,
     // x: the first image row of this strip; y: its row count; z: one when early retirement is
-    // enabled and zero when every pixel takes every sample (Y39); w: unused.
+    // enabled and zero when every pixel takes every sample (Y39); w: one when the frame uses the
+    // two-level instance layout (Y48).
     strip: vec4<u32>,
+    // xy: the tile's first column and band-local row; zw: its width and height inside the band
+    // (Y65). Every tile is a bounded submit of the sample; the coordinates below stay the band's
+    // and the full frame's, so splitting a sample changes no seed and no pixel.
+    tile: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
     // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-
     // error bar a retired pixel must fall under (`crate::denoise::MIN_SAMPLES`, `TARGET_RELATIVE_ERROR`,
@@ -289,21 +297,23 @@ struct Uniform {
     reservoir_share: vec4<f32>,
     // Spectral transport (Y35): x one when the path samples a wavelength, the rest unused.
     spectral: vec4<u32>,
+    // Volume (Y72): x one when enabled, y extinction 1/m, z brightness, w anisotropy.
+    volume: vec4<f32>,
+    // Volume colour (Y72): xyz linear RGB scattering albedo, w unused.
+    volume_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read> nodes: array<Node>;
-// The static tables (Y27): the single-scattering albedo table's words first, then Sobol's
-// direction numbers, four dimensions of thirty-two words.
-@group(0) @binding(3) var<storage, read> tables: array<u32>;
-// The board a face is cut from: its picture, packed one texel per word, and the table that finds it.
-// A storage buffer and not a sampled texture, for the reason the Sobol directions are: the shader
-// wraps and filters the coordinate itself, so the viewport and the tracer read one picture with the
-// same arithmetic instead of trusting two views of it to agree.
-// The pictures and their entries packed into one buffer (Y26): the texels first and the entries
-// after, which frees a binding for the photon grid.
-@group(0) @binding(5) var<storage, read> decor_data: array<u32>;
+// The static tables (Y27), shared-geometry instances (Y48) and decor pictures (Y26) in one
+// material buffer: the energy table's words first, then Sobol's direction numbers, then the
+// instance records, then the decor texels and entries. Binding 3 serves both arrays because the
+// eight storage bindings per compute stage leave no ninth slot.
+@group(0) @binding(3) var<storage, read> material_data: array<u32>;
+// The render's environment map, IES tables and portal meshes (Y67): light-side tables only, so a
+// material edit and a light edit re-upload different buffers.
+@group(0) @binding(4) var<storage, read> scene_data: array<u32>;
 // The world-space photon grid: four words per cell — fixed-point flux in rgb and a count (Y26).
 @group(0) @binding(6) var<storage, read_write> photon_grid: array<atomic<u32>>;
 // The emitting faces and the alias table that samples one of them by emitted power (Y18): slot zero
@@ -447,7 +457,7 @@ fn scramble(x: u32, seed: u32) -> u32 {
 }
 
 fn direction(dimension: u32, bit: u32) -> u32 {
-    return tables[SOBOL_BASE + (dimension % DIMENSIONS) * 32u + bit];
+    return material_data[SOBOL_BASE + (dimension % DIMENSIONS) * 32u + bit];
 }
 
 // The direction-number word of one dimension at one index, read along the index's Gray code.
@@ -587,7 +597,7 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
 // all eight storage bindings on the frame's faces, nodes, tables, decors, photon grid, emitters,
 // accumulator and light mix.
 fn instance_word_f32(index: u32) -> f32 {
-    return bitcast<f32>(tables[index]);
+    return bitcast<f32>(material_data[index]);
 }
 
 fn instance_at(index: u32) -> Instance {
@@ -618,10 +628,10 @@ fn instance_at(index: u32) -> Instance {
         instance_word_f32(base + 15u),
     );
     inst.info = vec4<u32>(
-        tables[base + 16u],
-        tables[base + 17u],
-        tables[base + 18u],
-        tables[base + 19u],
+        material_data[base + 16u],
+        material_data[base + 17u],
+        material_data[base + 18u],
+        material_data[base + 19u],
     );
     return inst;
 }
@@ -1027,7 +1037,7 @@ fn wrapped(value: i32, size: i32) -> u32 {
 fn decor_entry(index: u32) -> Decor {
     let base = camera.decor_base.x + index * 4u;
     var entry: Decor;
-    entry.info = vec4<u32>(decor_data[base], decor_data[base + 1u], decor_data[base + 2u], decor_data[base + 3u]);
+    entry.info = vec4<u32>(material_data[base], material_data[base + 1u], material_data[base + 2u], material_data[base + 3u]);
     return entry;
 }
 
@@ -1035,7 +1045,7 @@ fn decor_entry(index: u32) -> Decor {
 fn decor_texel(entry: Decor, x: u32, y: u32) -> vec3<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
+    let packed = material_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -1070,7 +1080,7 @@ fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
 fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec4<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
+    let packed = material_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -1854,6 +1864,58 @@ fn note_visibility(value: vec3<f32>) -> vec3<f32> {
     return value;
 }
 
+// The volume model (Y72): Henyey-Greenstein phase, analytic step transmittance and one step's
+// single-scattered radiance. `crates/final/src/volume.rs` is the CPU reading of the same formulas.
+// Extinction is per millimetre here and distances are millimetres; the volume block converts the
+// uniform's 1/m density once to 1/mm at its boundary (Y75).
+fn volume_phase(cosine: f32, anisotropy: f32) -> f32 {
+    let cos = clamp(select(0.0, cosine, cosine == cosine), -1.0, 1.0);
+    let g = clamp(select(0.0, anisotropy, anisotropy == anisotropy), -0.9, 0.9);
+    let denominator = 1.0 + g * g - 2.0 * g * cos;
+    if (!(denominator > 0.0)) {
+        return 0.0;
+    }
+    return (1.0 - g * g) / (4.0 * PI * denominator * sqrt(denominator));
+}
+
+fn volume_transmittance(extinction: f32, distance: f32) -> f32 {
+    if (!(extinction > 0.0) || !(distance > 0.0)) {
+        return 1.0;
+    }
+    return exp(-extinction * distance);
+}
+
+fn volume_step_weight(extinction: f32, start: f32, end: f32) -> f32 {
+    let span = max(end - start, 0.0);
+    if (!(span > 0.0)) {
+        return 0.0;
+    }
+    if (!(extinction > 0.0) || !(start >= 0.0)) {
+        return span;
+    }
+    let decay = exp(-extinction * start);
+    let optical = extinction * span;
+    if (optical < 1.0e-3) {
+        return decay * span * (1.0 - 0.5 * optical + optical * optical / 6.0);
+    }
+    return decay * (1.0 - exp(-optical)) / extinction;
+}
+
+fn volume_inscatter(
+    weight: f32,
+    extinction: f32,
+    color: vec3<f32>,
+    brightness: f32,
+    phase_value: f32,
+    light: vec3<f32>,
+) -> vec3<f32> {
+    let scale = weight * extinction * brightness * phase_value;
+    if (!(scale > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    return max(scale * color * light, vec3<f32>(0.0));
+}
+
 fn visibility(
     origin: vec3<f32>,
     direction: vec3<f32>,
@@ -1899,7 +1961,7 @@ fn visibility(
             let ratio = max(material.ior, 1.0);
             let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
             let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
-            scale = cosine / max(cos_t, 1.0e-4);
+            scale = cosine / max(cos_t, 1.0e-6);
         }
         within = !within;
         travelled = travelled + hit.t;
@@ -1931,7 +1993,7 @@ fn steps_of(value: f32) -> Steps {
 }
 
 fn energy_at(index: u32) -> f32 {
-    return bitcast<f32>(tables[ENERGY_BASE + min(index, 1087u)]);
+    return bitcast<f32>(material_data[ENERGY_BASE + min(index, 1087u)]);
 }
 
 fn energy_cell(layer: u32, row: u32, column: u32) -> f32 {
@@ -2517,7 +2579,7 @@ struct EnvironmentSample {
 };
 
 fn data_f32(index: u32) -> f32 {
-    return bitcast<f32>(decor_data[index]);
+    return bitcast<f32>(scene_data[index]);
 }
 
 fn environment_uv(direction: vec3<f32>) -> vec2<f32> {
@@ -2652,7 +2714,7 @@ fn sample_environment_map(pick: vec2<f32>, jitter: vec2<f32>) -> EnvironmentSamp
     let threshold = data_f32(column_base);
     var index = column;
     if ((scaled - f32(column)) >= threshold) {
-        index = decor_data[column_base + 1u];
+        index = scene_data[column_base + 1u];
     }
     if (index >= count) {
         return sample;
@@ -2682,8 +2744,8 @@ fn ies_weight(start: u32, direction_local: vec3<f32>, hemisphere: bool) -> f32 {
     if (start == 0u) {
         return 1.0;
     }
-    let nv = decor_data[start];
-    let nh = decor_data[start + 1u];
+    let nv = scene_data[start];
+    let nh = scene_data[start + 1u];
     if (nv == 0u || nh == 0u || nv > 256u || nh > 256u) {
         return 1.0;
     }
@@ -2738,7 +2800,7 @@ fn ies_weight(start: u32, direction_local: vec3<f32>, hemisphere: bool) -> f32 {
     if (nh > 1u) {
         let first_h = data_f32(hbase);
         let last_h = data_f32(hbase + nh - 1u);
-        let wraps = first_h <= 1.0e-4 && abs(last_h - 360.0) <= 1.0e-3;
+        let wraps = first_h <= 1.0e-6 && abs(last_h - 360.0) <= 1.0e-3;
         var angle = azimuth;
         if (wraps && angle < first_h) {
             angle = angle + 360.0;
@@ -3061,7 +3123,7 @@ fn portal_has(index: u32) -> bool {
 }
 
 fn portal_f32(word: u32) -> f32 {
-    return bitcast<f32>(decor_data[word]);
+    return bitcast<f32>(scene_data[word]);
 }
 
 fn portal_count(index: u32) -> u32 {
@@ -3151,7 +3213,7 @@ fn portal_triangle_contains(tri: PortalTri, point: vec3<f32>) -> bool {
     let beta = (d11 * d20 - d01 * d21) / denominator;
     let gamma = (d00 * d21 - d01 * d20) / denominator;
     let alpha = 1.0 - beta - gamma;
-    let epsilon = -1.0e-4;
+    let epsilon = -1.0e-6;
     return alpha >= epsilon && beta >= epsilon && gamma >= epsilon;
 }
 
@@ -4674,31 +4736,38 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let width = u32(camera.view.z);
-    if (id.x >= width || id.y >= camera.strip.y) {
+    if (id.x >= camera.tile.z || id.y >= camera.tile.w) {
         return;
     }
-    let pixel = id.y * width + id.x;
+    let col = camera.tile.x + id.x;
+    let band_row = camera.tile.y + id.y;
+    if (col >= width || band_row >= camera.strip.y) {
+        return;
+    }
+    let pixel = band_row * width + col;
     if (pixel >= arrayLength(&pixels)) {
         return;
     }
     guide_visibility_sum = 0.0;
     guide_visibility_count = 0.0;
     guide_visibility_active = false;
+    let sample = camera.counts.z;
     // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
     // further than the image tolerates, and the count it stops at is the divisor the host averages by.
-    if (retires(pixel)) {
+    // Sample zero always runs: the accumulators are reused between runs (Y67), so its sums replace
+    // the previous run's values instead of adding to them.
+    if (sample != 0u && retires(pixel)) {
         return;
     }
-    let sample = camera.counts.z;
     // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
     // cropped render takes the same samples as the full render at the same pixels.
     let full_col = u32(clamp(
-        floor(camera.window.x + (f32(id.x) + 0.5) / camera.view.z * camera.window.z),
+        floor(camera.window.x + (f32(col) + 0.5) / camera.view.z * camera.window.z),
         0.0,
         camera.frame.x - 1.0,
     ));
     let full_row = u32(clamp(
-        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
+        floor(camera.window.y + (f32(camera.strip.x + band_row) + 0.5) / camera.view.w * camera.window.w),
         0.0,
         camera.frame.y - 1.0,
     ));
@@ -4717,9 +4786,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // and the point on the lens are the two draws a person notices first, so they keep the
     // sequence's stratification (Y5).
     let lens_sample = sample_pair(1u, sample, pixel_seed);
-    // The row is the image's own row, not the strip's: the camera ray must not know about strips.
-    let row = f32(camera.strip.x + id.y);
-    let centre = vec2<f32>(f32(id.x), row) + vec2<f32>(0.5);
+    // The row is the image's own row, not the strip's or the tile's: the camera ray must not know
+    // about either.
+    let row = f32(camera.strip.x + band_row);
+    let centre = vec2<f32>(f32(col), row) + vec2<f32>(0.5);
     // The guide is what the filter knows about this pixel, so it is the pixel's own centre ray and
     // not the jittered sample: a guide taken through a random sub-pixel offset is noise of its own,
     // and a board's grain is exactly what it has to stop the filter at (Y4, Y9).
@@ -4727,6 +4797,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         write_guide(pixel, camera_ray(centre, vec2<f32>(0.5, 0.5)));
     }
     var ray = camera_ray(centre + jitter, lens_sample);
+    let primary_origin = ray.origin;
+    let primary_direction = ray.direction;
+    var primary_distance = FAR_AWAY;
     // The path's own settings: a frame of before is twenty-four bounces and the tracer's high
     // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
@@ -4781,6 +4854,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // the face's radiance. A ray behind it passes through as if the pane were not there.
             let index = u32(face_of_light);
             let distance = intersect_area(ray, index, FAR_AWAY);
+            if (bounce == 0u) {
+                primary_distance = distance;
+            }
             let point = ray.origin + ray.direction * distance;
             // What a light sample would have paid for this path: the face's own density times the
             // share the alias table gave it, so the two strategies share one path exactly. A vertex
@@ -4806,6 +4882,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         if (hit.t <= 0.0) {
+            if (bounce == 0u) {
+                primary_distance = FAR_AWAY;
+            }
             // Nothing there: what the ray sees is the environment, which is the studio the workshop
             // does not build, the HDRI map, or the physical sky (Y32).
             var env_weight = 1.0;
@@ -4824,6 +4903,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 mix_add(&mix_sums, 0u, term);
             }
             break;
+        }
+        if (bounce == 0u) {
+            primary_distance = hit.t;
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
         throughput = throughput * exp(-extinction * hit.t);
@@ -4916,7 +4998,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 wo,
                 position,
                 inside,
-                vec2<u32>(id.x, id.y),
+                vec2<u32>(col, band_row),
                 pixel,
                 sample,
                 full_pixel,
@@ -5008,6 +5090,96 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             throughput = throughput / keep;
         }
     }
+    if (camera.volume.x > 0.5
+        && camera.volume.y > 0.0
+        && (camera.key.w > 0.5 || camera.sky_zenith.w > 0.5 || camera.counts.w > 0u)) {
+        // `camera.volume.y` is 1/m (the setting's unit); path lengths below are millimetres.
+        let extinction = clamp(camera.volume.y, 0.0, 2.0) * 0.001;
+        let brightness = clamp(camera.volume.z, 0.0, 4.0);
+        let anisotropy = clamp(camera.volume.w, -0.9, 0.9);
+        let color = clamp(camera.volume_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let distance = min(max(primary_distance, 0.0), MAX_VOLUME_DISTANCE);
+        let through = volume_transmittance(extinction, distance);
+        var scattered = vec3<f32>(0.0);
+        if (distance > 0.0) {
+            let span = distance / f32(VOLUME_STEPS);
+            let volume_seed = hash(pixel_seed ^ hash(sample * 0x9e3779b1u + 0x7f4a7c15u) ^ 0x51f15e5du);
+            for (var step = 0u; step < VOLUME_STEPS; step = step + 1u) {
+                let jitter = rand01(hash(volume_seed ^ hash(step * 0x9e3779b9u + 0x6a09e667u)));
+                let start = f32(step) * span;
+                let end = start + span;
+                let point = primary_origin + primary_direction * (start + jitter * span);
+                let weight = volume_step_weight(extinction, start, end);
+                if (!(weight > 0.0)) {
+                    continue;
+                }
+                if (camera.key.w > 0.5) {
+                    let to_sun = safe_normalize(camera.key_direction.xyz);
+                    if (dot(to_sun, to_sun) > 0.5) {
+                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
+                        scattered = scattered
+                            + volume_inscatter(
+                                weight,
+                                extinction,
+                                color,
+                                brightness,
+                                phase_value,
+                                camera.key.xyz * through_light,
+                            );
+                    }
+                }
+                if (camera.sky_zenith.w > 0.5) {
+                    let to_sun = safe_normalize(camera.sky_sun.xyz);
+                    if (dot(to_sun, to_sun) > 0.5) {
+                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
+                        scattered = scattered
+                            + volume_inscatter(
+                                weight,
+                                extinction,
+                                color,
+                                brightness,
+                                phase_value,
+                                camera.sky_sun_irradiance.xyz * through_light,
+                            );
+                    }
+                }
+                if (camera.counts.w > 0u) {
+                    let pick = sample_pair(0u, sample * VOLUME_STEPS + step, volume_seed);
+                    let picked = pick_point_light(pick);
+                    if (picked != NO_LIGHT && picked < camera.counts.w) {
+                        let share = point_share(picked);
+                        let to_light = camera.point_position[picked].xyz - point;
+                        let distance_squared = dot(to_light, to_light);
+                        if (share > 0.0 && distance_squared > 0.0) {
+                            let light_distance = sqrt(distance_squared);
+                            let direction = to_light / light_distance;
+                            let reach = max(light_distance - 0.01, T_MIN);
+                            let through_light = visibility(point, direction, reach, false, vec3<f32>(0.0));
+                            let phase_value = volume_phase(dot(primary_direction, direction), anisotropy);
+                            let irradiance =
+                                LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
+                                / (4.0 * PI * distance_squared);
+                            let ies = point_ies_weight(picked, -direction);
+                            let light = camera.point_colour[picked].rgb * irradiance * ies * through_light / share;
+                            scattered = scattered
+                                + volume_inscatter(weight, extinction, color, brightness, phase_value, light);
+                        }
+                    }
+                }
+            }
+        }
+        radiance = radiance * through + scattered;
+        direct_sum = direct_sum * through + scattered;
+        indirect_sum = indirect_sum * through;
+        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
+            mix_sums[channel] = mix_sums[channel] * through;
+        }
+        if (mix_count > 0u) {
+            mix_sums[0] = mix_sums[0] + scattered;
+        }
+    }
     if (spectral_on()) {
         radiance = radiance * spectral_response_value;
         direct_sum = direct_sum * spectral_response_value;
@@ -5019,24 +5191,46 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
     // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
     radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-    pixels[pixel].sum = pixels[pixel].sum + vec4<f32>(radiance, 1.0);
-    pixels[pixel].squares = pixels[pixel].squares + vec4<f32>(radiance * radiance, 0.0);
     let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-    pixels[pixel].direct = pixels[pixel].direct + vec4<f32>(direct_radiance, 1.0);
-    pixels[pixel].direct_squares = pixels[pixel].direct_squares + vec4<f32>(direct_radiance * direct_radiance, 0.0);
-    pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
-    pixels[pixel].indirect_squares =
-        pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
-    pixels[pixel].visibility =
-        pixels[pixel].visibility + vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
+    let visibility = vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
+    /// The accumulators of a run reuse the buffers of the previous run (Y67), so the first sample
+    // replaces every sum instead of adding to the old values; later samples add as before.
+    let sample_radiance = vec4<f32>(radiance, 1.0);
+    let sample_squares = vec4<f32>(radiance * radiance, 0.0);
+    let sample_direct = vec4<f32>(direct_radiance, 1.0);
+    let sample_direct_squares = vec4<f32>(direct_radiance * direct_radiance, 0.0);
+    let sample_indirect = vec4<f32>(indirect_radiance, 1.0);
+    let sample_indirect_squares = vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
+    if (sample == 0u) {
+        pixels[pixel].sum = sample_radiance;
+        pixels[pixel].squares = sample_squares;
+        pixels[pixel].direct = sample_direct;
+        pixels[pixel].direct_squares = sample_direct_squares;
+        pixels[pixel].indirect = sample_indirect;
+        pixels[pixel].indirect_squares = sample_indirect_squares;
+        pixels[pixel].visibility = visibility;
+    } else {
+        pixels[pixel].sum = pixels[pixel].sum + sample_radiance;
+        pixels[pixel].squares = pixels[pixel].squares + sample_squares;
+        pixels[pixel].direct = pixels[pixel].direct + sample_direct;
+        pixels[pixel].direct_squares = pixels[pixel].direct_squares + sample_direct_squares;
+        pixels[pixel].indirect = pixels[pixel].indirect + sample_indirect;
+        pixels[pixel].indirect_squares = pixels[pixel].indirect_squares + sample_indirect_squares;
+        pixels[pixel].visibility = pixels[pixel].visibility + visibility;
+    }
     // The per-light sums of this sample (Y27). Each channel is bounded by the same ceiling the
     // combined sample is clamped to, and a mix-off run stores nothing here.
     if (mix_count > 0u) {
         let base = pixel * mix_count;
         for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
             let value = clamp(mix_sums[channel], vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-            light_mix[base + channel] = light_mix[base + channel] + vec4<f32>(value, 0.0);
+            let sample_value = vec4<f32>(value, 0.0);
+            if (sample == 0u) {
+                light_mix[base + channel] = sample_value;
+            } else {
+                light_mix[base + channel] = light_mix[base + channel] + sample_value;
+            }
         }
     }
 }

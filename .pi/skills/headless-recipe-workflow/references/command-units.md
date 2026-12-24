@@ -2,9 +2,8 @@
 
 Read the exact schema before writing a recipe:
 `target/debug/z3l commands --json` prints one JSON array with every command id and its JSON Schema;
-every physical field carries a `unit` annotation. `target/debug/z3l command <id> --example` prints a
-curated minimal parameter object with the unit names and a sentence, and `z3l commands --examples`
-prints them all. `target/debug/z3l guide` prints the domain's unit rule and the aiming convention.
+physical fields with unit annotations are described there. `target/debug/z3l command <id>` shows the schema.
+`--example` is optional (only curated ids have one); `z3l commands --examples` lists those examples. `target/debug/z3l guide` prints the domain's unit rule and the aiming convention.
 `z3l run --dry-run` echoes each parsed parameter with its unit and refuses a value past the scene's
 1 km physical bound naming both millimetres and micrometres.
 
@@ -30,7 +29,7 @@ prints them all. `target/debug/z3l guide` prints the domain's unit rule and the 
 | `node.placement.set` | `placement.rotation` | unit quaternion |
 | `panel.create` | `placement.translation` | millimetres float |
 | `panel.create` / `panel.resize` | `nominal_size.length`, `nominal_size.width` | micrometres |
-| `panel.create` | `placement` | millimetres float |
+| `panel.create` | `placement.rotation` | unit quaternion |
 | `panel.outline.set` | contour point `start`/`end`/`center` | micrometres |
 | `panel.outline.set` | arc `radius` | micrometres |
 | `panel.outline.set` | arc `start_angle`/`sweep` | millidegrees |
@@ -46,6 +45,7 @@ prints them all. `target/debug/z3l guide` prints the domain's unit rule and the 
 | `light.params.set` | `size.width`, `size.height` | micrometres |
 | `light.params.set` | `intensity` | sun multiplier, or watts for point/area |
 | `light.rig.create` | `centre` | micrometres |
+| `node.contact.place` | `plane`, `target_plane`; `slide`, `spin` | plane ids; micrometres pair; millidegrees |
 | `node.decor_direction.set` | `along_length`, `along_width`, `{"angle": …}` | millidegrees for the angle |
 | `node.material.set_many` | selector `bounds.min/max`, `size_under` | micrometres (world box / local largest side) |
 | `node.material.set_many` | `material`, `finish` | render library ids, not catalogue `ItemId`s |
@@ -65,9 +65,9 @@ prints them all. `target/debug/z3l guide` prints the domain's unit rule and the 
 - The material id in `panel.create` must be a sheet record of the session catalogue: query
   `target/debug/z3l query <scene.z3l> materials` and pick a real one (`1-7897` is one starter
   chipboard; `1-1` is not guaranteed to exist and a dry run refuses it by name).
-- Step keys are exactly `command`, `params`, `as`; `params` may be omitted when the command takes
-  none. A blank line is skipped.
-- The whole file is one batch: one undo entry, one write, all-or-nothing. A refusal reports the
+- Command keys are `command`, optional `params`, optional `as`; blank lines are skipped. A separate
+  scene-local material record step has only the `material` key; see `app/src/cli/recipe.rs`.
+- Command steps form one batch; material records are folded into the scene before one write. A refusal reports the
   line number and the command's sentence and writes nothing.
 
 ## Run flags

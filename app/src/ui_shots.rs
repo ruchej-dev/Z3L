@@ -170,6 +170,7 @@ impl Picture {
 /// The upload probe in `scene_build` and the agent's preview borrow the same device, so the shell
 /// creates one only once (`crate::preview::render_state`).
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     crate::preview::render_state()
 }
 
@@ -220,9 +221,57 @@ fn run_frame(
     screen: egui::Rect,
     events: Vec<egui::Event>,
 ) -> Vec<egui::ClippedPrimitive> {
-    paint_frame(ctx, render_state, screen, events, |ui| {
+    let output = run_frame_output(app, ctx, render_state, screen, events);
+    ctx.tessellate(output.shapes, output.pixels_per_point)
+}
+
+/// Drives a primary-pointer press-drag-release through real frames (U247), so a shot can resize
+/// the assistant window to the size its picture records.
+fn drag_pointer(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_frame(app, ctx, render_state, screen, vec![egui::Event::PointerMoved(from)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![button(from, true)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![egui::Event::PointerMoved(to)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![button(to, false)]);
+}
+
+/// One frame of `app` whose un-tessellated shapes stay readable, for a shot that opens a section.
+fn run_frame_output(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
         app.frame(ui);
-    })
+    });
+    let mut delta = std::mem::take(&mut output.textures_delta);
+    {
+        let mut renderer = render_state.renderer.write();
+        for (id, images) in &delta.set {
+            for image in images {
+                renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+            }
+        }
+        for id in &delta.free {
+            renderer.free_texture(id);
+        }
+    }
+    delta.clear();
+    output
 }
 
 /// Draws one frame of `draw` with `events`, uploads what it new-textured and returns the jobs.
@@ -423,6 +472,224 @@ fn the_interface_renders_offscreen_to_one_png_per_cell() {
     );
 }
 
+/// Clicks the first drawn text equal to `label` in an offscreen app frame (Y60 UI shots).
+fn click_text(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    label: &str,
+) {
+    let output = app_frame(app, ctx, render_state, screen, Vec::new());
+    let rects = crate::test_support::drawn_text_rects(&output.shapes);
+    let at = rects
+        .into_iter()
+        .find(|(_, text)| text == label)
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the offscreen frame drew no `{label}`"));
+    output.drop_without_applying_deltas();
+    for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+        app_frame(app, ctx, render_state, screen, events).drop_without_applying_deltas();
+    }
+    ctx.request_repaint();
+}
+
+/// Clicks the accessible button with `label` in an offscreen app frame (Y73).
+///
+/// The quick-render camera badge and the icon-only strip controls draw no text, so a GPU shot
+/// presses the control by the accessible name the shell publishes to assistkit.
+fn click_control(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    label: &str,
+) {
+    let at = app_control(app, ctx, render_state, screen, egui::accesskit::Role::Button, label)
+        .unwrap_or_else(|| panic!("the offscreen frame drew no accessible `{label}` button"));
+    for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+        app_frame(app, ctx, render_state, screen, events).drop_without_applying_deltas();
+    }
+    ctx.request_repaint();
+}
+
+/// Draws the Render place's Setup/Adjust tabs, collapsed and open Advanced, HDRI picker and the
+/// Out of date badge in both themes and both languages (Y60).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-setup-*.png, render-volume-*.png, render-adjust-*.png, render-out-of-date-*.png and render-hdri-picker-*.png"]
+fn the_render_setup_adjust_out_of_date_and_hdri_picker_are_painted() {
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let render_state = match render_state() {
+                Ok(render_state) => render_state,
+                Err(reason) => {
+                    println!("{reason}");
+                    return;
+                }
+            };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("render-setup-{theme}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+            let write = |app: &mut App, name: &str, directory: &Path, screen: egui::Rect| {
+                let jobs = settle(app, &ctx, &render_state, screen);
+                let ppp = ctx.pixels_per_point();
+                let size =
+                    [(screen.width() * ppp).round().max(1.0) as u32, (screen.height() * ppp).round().max(1.0) as u32];
+                let rgba = paint(&render_state, &jobs, size, ppp).expect("the render place paints");
+                let path = directory.join(name);
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("{} is in {}", name, path.display());
+            };
+            let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
+            app.tabs.active_mut().render_open = true;
+            write(&mut app, &format!("render-setup-{theme}-{lang_name}.png"), &directory, screen);
+            write(
+                &mut app,
+                &format!("render-setup-640x480-{theme}-{lang_name}.png"),
+                &directory,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)),
+            );
+            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
+            write(&mut app, &format!("render-setup-advanced-{theme}-{lang_name}.png"), &directory, screen);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.volume_enabled = true;
+                render.volume_density = 0.05;
+                render.volume_color = [1.0, 1.0, 1.0];
+                render.volume_brightness = 100.0;
+                render.volume_anisotropy = 0.0;
+            }
+            write(&mut app, &format!("render-volume-{theme}-{lang_name}.png"), &directory, screen);
+            // An HDRI environment gives the picker its selected swatch and preview rows.
+            let environment = model::Environment::builtin(model::BuiltinHdri::WarmSunrise, units::Degrees::ZERO, 1.0)
+                .expect("a builtin environment");
+            app.tabs
+                .active_mut()
+                .session
+                .dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &serde_json::json!({ "environment": environment }))
+                .expect("the environment command lands");
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let output = app_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+            let update = output.platform_output.accesskit_update.as_ref().expect("accesskit publishes the frame");
+            let selected = ui::Message::RenderEnvironmentWarmSunrise.text(lang);
+            let combo = update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::ComboBox || node.value() != Some(selected) {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+                .expect("the environment picker field is published");
+            output.drop_without_applying_deltas();
+            for events in
+                [vec![egui::Event::PointerMoved(combo)], vec![pointer(combo, true)], vec![pointer(combo, false)]]
+            {
+                app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+            }
+            write(&mut app, &format!("render-hdri-picker-{theme}-{lang_name}.png"), &directory, screen);
+            // A quick final render enables Adjust; a Setup change then shows the Out of date badge.
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 320;
+                render.height = 200;
+                render.samples = 4;
+                render.auto_size = false;
+                render.denoise = true;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.tab = ui::render_page::RenderTab::Adjust;
+            }
+            write(&mut app, &format!("render-adjust-{theme}-{lang_name}.png"), &directory, screen);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.tab = ui::render_page::RenderTab::Setup;
+                render.width = 360;
+            }
+            write(&mut app, &format!("render-out-of-date-{theme}-{lang_name}.png"), &directory, screen);
+            app.tabs.active_mut().render_place.release(&render_state);
+            app.tabs.active_mut().release_target();
+        }
+    }
+}
+
+/// Draws the live render pane with its compact Quality preset in both themes and languages (Y60).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-live-pane-quality-{dark,light}-{en,ru}.png"]
+fn the_live_pane_quality_preset_is_painted_in_both_themes_and_languages() {
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let render_state = match render_state() {
+                Ok(render_state) => render_state,
+                Err(reason) => {
+                    println!("{reason}");
+                    return;
+                }
+            };
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace =
+                testkit::scratch_dir("ui-shots").join(format!("render-live-quality-{theme}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+            let document = app.tabs.active_mut();
+            document.set_layout(crate::view_layout::LayoutKind::TwoColumns);
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+            let id = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).next().expect("a leaf");
+            document.layout.set_active(id);
+            document.set_active_content(crate::view_layout::LeafContent::Render);
+            let slots = document.render_pane_slots();
+            let slot = *slots.first().expect("a live render pane");
+            document.start_draft_on(slot, &ctx, Some(&render_state)).expect("first draft starts");
+            document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the live pane paints");
+            let name = format!("render-live-pane-quality-{theme}-{lang_name}.png");
+            let path = directory.join(&name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("{} is in {}", name, path.display());
+            app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
+            app.tabs.active_mut().release_target();
+        }
+    }
+}
+
 /// Draws the render place into one picture: the numbers, the save row and a run's progress.
 ///
 /// The place replaces the workspace, so the picture shows what a person sees after pressing the
@@ -480,10 +747,60 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
-/// Draws the Render place's empty state, a render in flight, and a viewport leaf as a live render
-/// pane in both themes (U219).
+/// Draws the Render place's Advanced performance selector in both themes and both languages
+/// (Y68), so the row's labels, default value and fit in the 320-point rail can be read.
 #[test]
-#[ignore = "needs a GPU adapter; writes target/ui-shots/render-place-{empty,rendering}-{dark,light}.png and render-pane-{dark,light}.png"]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-performance-{dark,light}-{en,ru}.png"]
+fn the_render_performance_row_is_painted_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme_name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace =
+                testkit::scratch_dir("ui-shots").join(format!("render-performance-{theme_name}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 3600.0));
+            app.tabs.active_mut().render_open = true;
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
+            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                (screen.height() * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+            let name = format!("render-performance-{theme_name}-{lang_name}.png");
+            let path = directory.join(&name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("{} is in {}", name, path.display());
+            app.tabs.active_mut().render_place.release(&render_state);
+        }
+    }
+}
+
+/// Draws the Render place's empty, rendering and done states at 1280 x 840 and 640 x 480 in both
+/// themes, then a viewport leaf as a live render pane (U219, Y59).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-place-{empty,rendering,done}-{dark,light}{,-640x480}.png and render-pane-{dark,light}.png"]
 fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
     for (variant, suffix) in [(ThemeChoice::Dark, ""), (ThemeChoice::Light, "-light")] {
         let render_state = match render_state() {
@@ -493,10 +810,78 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
                 return;
             }
         };
-        let ctx = egui::Context::default();
-        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let directory = testkit::ui_shots_dir().expect("the shots directory is created");
-        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}.json"));
+        // 1-3. The full place: empty, rendering and done at the launch size and the minimum size.
+        for (size_name, window) in [("", WINDOW), ("-640x480", egui::vec2(640.0, 480.0))] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}{size_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+            let write = |app: &mut App, name: &str, directory: &Path| {
+                let jobs = settle(app, &ctx, &render_state, screen);
+                let pixels_per_point = ctx.pixels_per_point();
+                let size = [
+                    (window.x * pixels_per_point).round().max(1.0) as u32,
+                    (window.y * pixels_per_point).round().max(1.0) as u32,
+                ];
+                let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+                let path = directory.join(name);
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("{} is in {}", name, path.display());
+            };
+            app.tabs.active_mut().render_open = true;
+            write(&mut app, &format!("render-place-empty{suffix}{size_name}.png"), &directory);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 640;
+                render.height = 400;
+                render.samples = 4096;
+                render.auto_size = false;
+                render.denoise = false;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            assert!(app.tabs.active().render_place.is_running(), "the render is in flight at {size_name}");
+            write(&mut app, &format!("render-place-rendering{suffix}{size_name}.png"), &directory);
+            app.tabs.active_mut().render_place.cancel();
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 320;
+                render.height = 200;
+                render.samples = 4;
+                render.auto_size = false;
+                render.denoise = false;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            assert!(
+                matches!(app.tabs.active_mut().render_place.stage(), ui::render_page::Stage::Done(_)),
+                "the done shot finished rendering at {size_name}"
+            );
+            write(&mut app, &format!("render-place-done{suffix}{size_name}.png"), &directory);
+            app.tabs.active_mut().render_place.release(&render_state);
+        }
+
+        // 4. A split workspace with the left leaf switched to a live render pane.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("renderpanes{suffix}.json"));
         let session = crate::scene_build::demo_session().expect("the demo session builds");
         let mut settings = Settings::default();
         settings.appearance.theme = variant;
@@ -520,27 +905,6 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
             println!("{} is in {}", name, path.display());
         };
-        // 1. Empty state before the first render.
-        app.tabs.active_mut().render_open = true;
-        write(&mut app, &format!("render-place-empty{suffix}.png"), &directory);
-        // 2. Rendering state: a large sample count that is certainly still running after three frames.
-        {
-            let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
-            render.width = 640;
-            render.height = 400;
-            render.samples = 4096;
-            render.auto_size = false;
-            render.denoise = false;
-            render.global_light = true;
-            render.studio = 40.0;
-        }
-        app.start_render(&ctx);
-        assert!(app.tabs.active().render_place.is_running(), "the render is in flight");
-        write(&mut app, &format!("render-place-rendering{suffix}.png"), &directory);
-        app.tabs.active_mut().render_place.cancel();
-        app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
-        app.tabs.active_mut().render_place.release(&render_state);
-        // 3. A split workspace with the left leaf switched to a live render pane.
         app.tabs.active_mut().render_open = false;
         let document = app.tabs.active_mut();
         document.set_layout(crate::view_layout::LayoutKind::TwoColumns);
@@ -568,6 +932,67 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             "the pane render finished"
         );
         write(&mut app, &format!("render-pane{suffix}.png"), &directory);
+        // 5. The compact view switcher returns the render pane to the scene, then a render pane
+        // changes the workspace layout from its own layout menu (U233).
+        let find_text = |app: &mut App, needle: &str, left: bool, bottom: bool| -> egui::Pos2 {
+            let output = app_frame(app, &ctx, &render_state, screen, Vec::new());
+            let rects = crate::test_support::drawn_text_rects(&output.shapes);
+            rects
+                .into_iter()
+                .find(|(rect, text)| {
+                    text == needle
+                        && (!left || rect.center().x < screen.center().x)
+                        && (!bottom || rect.center().y > screen.center().y)
+                })
+                .map(|(rect, _)| rect.center())
+                .unwrap_or_else(|| panic!("the frame drew no `{needle}` on the requested side"))
+        };
+        let find_control = |app: &mut App, label: &str| -> egui::Pos2 {
+            let output = app_frame(app, &ctx, &render_state, screen, Vec::new());
+            let update = output.platform_output.accesskit_update.as_ref().expect("the frame reported its tree");
+            update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::Button || node.label() != Some(label) {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+                    (at.x < screen.center().x && at.y > screen.center().y).then_some(at)
+                })
+                .unwrap_or_else(|| panic!("the frame drew no `{label}` control"))
+        };
+        let click = |app: &mut App, at: egui::Pos2| {
+            for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+                let output = app_frame(app, &ctx, &render_state, screen, events);
+                output.drop_without_applying_deltas();
+            }
+        };
+        let scene = find_text(&mut app, text::Message::ViewContentScene.text(text::Lang::En), true, true);
+        click(&mut app, scene);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.active_content(),
+            crate::view_layout::LeafContent::Scene,
+            "the render pane switcher returns to the scene view"
+        );
+        write(&mut app, &format!("render-pane-scene-return{suffix}.png"), &directory);
+        app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let layout = find_control(&mut app, text::Message::Layout.text(text::Lang::En));
+        click(&mut app, layout);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        write(&mut app, &format!("render-pane-layout-menu{suffix}.png"), &directory);
+        let quad = find_text(&mut app, text::Message::LayoutFourViews.text(text::Lang::En), false, false);
+        click(&mut app, quad);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.kind(),
+            crate::view_layout::LayoutKind::Quad,
+            "the render pane layout menu changes the workspace layout"
+        );
+        write(&mut app, &format!("render-pane-layout-changed{suffix}.png"), &directory);
         app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
         app.tabs.active_mut().release_target();
     }
@@ -622,6 +1047,9 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
         session
             .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &projection_params)
             .expect("the projection is set");
+        let look = model::look_preset("warm-print").expect("a generic look profile").look().expect("a look");
+        let look_params = serde_json::to_value(engine::CameraLookSet { camera, look }).expect("look params");
+        session.dispatch(engine::scene_cmds::CAMERA_LOOK_SET_ID, &look_params).expect("the look is set");
         let mut settings = Settings::default();
         settings.appearance.theme = variant;
         settings.panels.inspector = PanelState { visible: true, expanded: true };
@@ -650,7 +1078,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
                     return None;
                 }
                 let label = node.label()?;
-                if !matches!(label, "Camera presets" | "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                if !matches!(label, "Projection" | "Lens" | "Look" | "Frame size" | "Aim" | "Render view")
                     || pressed.iter().any(|done| done == label)
                 {
                     return None;
@@ -674,6 +1102,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
             }
         }
         assert!(pressed.iter().any(|label| label == "Lens"), "the lens section was opened: {pressed:?}");
+        assert!(pressed.iter().any(|label| label == "Look"), "the look section was opened: {pressed:?}");
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
         let size = [
@@ -683,10 +1112,84 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
         let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera card paints");
         let path = directory.join(format!("camera-card-{name}.png"));
         testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
-        app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
         println!("the camera card is in {}", path.display());
+
+        // U239: scrub the Focus distance field and paint the card while the button is still held, so
+        // the both-theme shot shows the running live value during the gesture. The Lens rows sit
+        // below the folded card's first screen, so scroll the inspector to bring them into view.
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -180.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(egui::pos2(1_100.0, 500.0)), wheel],
+        );
+        for _ in 0..12 {
+            let _ = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        }
+        let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        seen.clear();
+        if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+            for (id, node) in &update.nodes {
+                seen.insert(*id, node.clone());
+            }
+        }
+        let focus_at = seen
+            .values()
+            .find_map(|node| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                if (node.numeric_value()? - 2_000.0).abs() > 0.5 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("the open Lens section draws the focus field at 2000 mm");
+        let before_focus = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: focus_at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(focus_at)]);
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![press(true)]);
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(focus_at + egui::vec2(-10.0, 0.0))],
+        );
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(focus_at + egui::vec2(-20.0, 0.0))],
+        );
+        let during_focus = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        assert_ne!(during_focus, before_focus, "the live focus drag wrote the lens before release");
+        let live_jobs = settle(&mut app, &ctx, &render_state, screen);
+        let live_rgba = paint(&render_state, &live_jobs, size, pixels_per_point).expect("the live camera card paints");
+        let live_path = directory.join(format!("camera-card-live-{name}.png"));
+        testkit::write_png(&live_path, size[0], size[1], &live_rgba).expect("the live picture is written");
+        let live_picture = Picture { width: size[0], height: size[1], rgba: live_rgba };
+        assert!(!live_picture.is_flat(), "{} draws less than one colour", live_path.display());
+        println!("the live camera card is in {}", live_path.display());
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![press(false)]);
+        app.tabs.active_mut().release_target();
     }
 }
 
@@ -1655,6 +2158,853 @@ fn the_catalogue_card_appearance_is_painted_offscreen_in_both_themes() {
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
         println!("the catalogue card is in {}", path.display());
+    }
+}
+
+/// Draws the catalogue window with a human-unit price, where-to-buy quote and the read-only
+/// starter package in both themes (O47).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o47-{price,readonly}-{dark,light}.png"]
+fn the_catalogue_o47_window_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o47");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        r#"{
+            "version": 2,
+            "kinds": [{"code": 1, "slug": "sheet-material", "label": "Sheet material",
+                       "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]}],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                {"code": 2, "slug": "price", "label": "Price", "type": "money"}
+            ],
+            "systems": [{"id": "erp", "label": "ERP"}]
+        }"#,
+    )
+    .expect("the registry");
+    let price = catalog::Price::imported(
+        catalog::Money::from_minor(123_450),
+        catalog::Currency::new("RUB", 100).expect("a currency"),
+        catalog::ExternalSystemId::new("erp").expect("a system"),
+        catalog::Date::new(2026, 11, 20).expect("a date"),
+    );
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        serde_json::json!({
+            "id": "1-1", "kind": "sheet-material", "name": "Oak board", "slug": "oak-board",
+            "props": {
+                "thickness": {"type": "length", "value": 18000},
+                "price": serde_json::to_value(catalog::PropertyValue::Money(price)).expect("a price")
+            }
+        })
+        .to_string(),
+    )
+    .expect("the record");
+    let overlays = package.join("overlays");
+    std::fs::create_dir_all(&overlays).expect("the overlays folder");
+    std::fs::write(
+        overlays.join("erp-prices.json"),
+        serde_json::json!({
+            "version": 1, "kind": "price", "source": "erp", "currency": "RUB",
+            "date": { "year": 2026, "month": 11, "day": 20 },
+            "rows": [{ "id": "1-1", "price_minor": 999050 }]
+        })
+        .to_string(),
+    )
+    .expect("the quote");
+    let read_only_root = testkit::scratch_dir("ui-shots/catalogue-o47-readonly");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, WINDOW.y));
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut editor = ui::CatalogueEditor::open(&root);
+        editor.select(model::ItemId::new(1, 1).expect("an id"));
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                editor.show(ui);
+            });
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+        }
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the price window paints");
+        let path = directory.join(format!("catalogue-o47-price-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the priced catalogue window is in {}", path.display());
+
+        let mut starter = ui::CatalogueEditor::open(&read_only_root);
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                starter.show(ui);
+            });
+            while let Some(query) = starter.take_query() {
+                let Some(catalogue) = starter.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                starter.set_answer(query, answer);
+            }
+        }
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the read-only window paints");
+        let path = directory.join(format!("catalogue-o47-readonly-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the read-only catalogue window is in {}", path.display());
+    }
+}
+
+/// Draws the catalogue window at the 720 px minimum width in both languages and themes (O48).
+///
+/// The picture answers what the rectangle test cannot: the two-row toolbar, the truncated folder
+/// path with its tooltip, the dirty badge and the status revision all fit one window.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o48-{en,ru}-{dark,light}.png"]
+fn the_catalogue_o48_toolbar_fits_seven_twenty_in_both_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o48");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(
+        package.join("manifest.json"),
+        serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("the manifest"),
+    )
+    .expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        r#"{
+            "version": 2,
+            "kinds": [{"code": 1, "slug": "sheet-material", "label": "Sheet material",
+                       "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]}],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48}
+            ]
+        }"#,
+    )
+    .expect("the registry");
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        r#"{
+            "id": "1-1", "kind": "sheet-material", "name": "White melamine chipboard 18 mm", "slug": "white-melamine",
+            "props": {"thickness": {"type": "length", "value": 18000}, "color": {"type": "text", "value": "white"}}
+        }"#,
+    )
+    .expect("the record");
+    let supplier = root.join("packages").join("supplier");
+    std::fs::create_dir_all(supplier.join("items")).expect("the supplier folder");
+    std::fs::write(
+        supplier.join("manifest.json"),
+        serde_json::to_string(&catalog::ManifestWire::new(2, "Supplier")).expect("the supplier manifest"),
+    )
+    .expect("the supplier manifest");
+    std::fs::write(supplier.join("registry.json"), r#"{"version":2}"#).expect("the supplier registry");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 600.0));
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, lang);
+            let mut editor = ui::CatalogueEditor::open(&root);
+            editor.select(model::ItemId::new(1, 1).expect("an id"));
+            let mut jobs = Vec::new();
+            for _ in 0..SETTLE_FRAMES {
+                jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                    editor.show(ui);
+                });
+                while let Some(query) = editor.take_query() {
+                    let Some(catalogue) = editor.catalogue_shared() else { break };
+                    let answer = catalogue.query(&query);
+                    editor.set_answer(query, answer);
+                }
+            }
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                (screen.height() * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the 720 window paints");
+            let path = directory.join(format!("catalogue-o48-{code}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the 720 catalogue window is in {}", path.display());
+        }
+    }
+}
+
+/// Draws the O49 nomenclature card and kind-specific table for a board, hardware and a tool, at
+/// the wide window and at 720 px in both themes.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o49-*.png"]
+fn the_catalogue_o49_kind_cards_and_tables_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o49");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        serde_json::json!({
+            "version": 2,
+            "kinds": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2, 3, 4, 5, 6], "required": [1],
+                    "traits": ["sheet", "nestable", "bought", "price-sheet"]
+                },
+                {
+                    "code": 2, "slug": "component", "label": "Component",
+                    "accepts": [7, 8, 9, 10, 5, 6], "required": [7, 8, 9],
+                    "traits": ["piece", "bought", "price-piece"]
+                },
+                {
+                    "code": 3, "slug": "saw-blade", "label": "Saw blade",
+                    "accepts": [11, 12, 5, 6], "required": [11],
+                    "traits": ["saw", "piece", "bought", "price-piece"]
+                }
+            ],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48},
+                {"code": 3, "slug": "sheet-length", "label": "Sheet length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 4, "slug": "sheet-width", "label": "Sheet width", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 5, "slug": "price", "label": "Price", "type": "money"},
+                {"code": 6, "slug": "group", "label": "Stock group", "type": "text", "max_chars": 64},
+                {"code": 7, "slug": "length", "label": "Length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 8, "slug": "width", "label": "Width", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 9, "slug": "depth", "label": "Depth", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 10, "slug": "article", "label": "Article", "type": "text", "max_chars": 32},
+                {"code": 11, "slug": "kerf", "label": "Kerf", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 12, "slug": "cutting-length", "label": "Cutting length", "type": "length", "min_um": 400, "max_um": 1000000}
+            ],
+            "folders": [
+                {"code": 1, "slug": "materials", "label": "Materials"},
+                {"code": 2, "slug": "components", "label": "Components"},
+                {"code": 3, "slug": "tools", "label": "Tools"}
+            ],
+            "systems": [{"id": "erp", "label": "ERP"}]
+        })
+        .to_string(),
+    )
+    .expect("the registry");
+    let money = |minor: u64| {
+        serde_json::to_value(catalog::PropertyValue::Money(catalog::Price::typed(
+            catalog::Money::from_minor(minor),
+            catalog::Currency::new("RUB", 100).expect("a currency"),
+        )))
+        .expect("a price value")
+    };
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        serde_json::json!({
+            "id": "1-1", "kind": "sheet-material", "name": "White melamine chipboard 18 mm", "slug": "white-melamine",
+            "folder": "materials",
+            "props": {
+                "thickness": {"type": "length", "value": 18000},
+                "color": {"type": "text", "value": "white"},
+                "sheet-length": {"type": "length", "value": 2800000},
+                "sheet-width": {"type": "length", "value": 2070000},
+                "group": {"type": "text", "value": "chipboard-18-white"},
+                "price": money(240_000)
+            },
+            "render_material": {"base": 4}
+        })
+        .to_string(),
+    )
+    .expect("the board record");
+    std::fs::write(
+        package.join("items").join("component-2.json"),
+        serde_json::json!({
+            "id": "1-2", "kind": "component", "name": "Adjustable leg 60 x 60 x 50", "slug": "leg-60",
+            "folder": "components",
+            "props": {
+                "length": {"type": "length", "value": 60000},
+                "width": {"type": "length", "value": 60000},
+                "depth": {"type": "length", "value": 50000},
+                "article": {"type": "text", "value": "LEG-60"},
+                "group": {"type": "text", "value": "leg-60"},
+                "price": money(18_000)
+            }
+        })
+        .to_string(),
+    )
+    .expect("the hardware record");
+    std::fs::write(
+        package.join("items").join("saw-blade-3.json"),
+        serde_json::json!({
+            "id": "1-3", "kind": "saw-blade", "name": "4 mm kerf blade", "slug": "blade-4",
+            "folder": "tools",
+            "props": {
+                "kerf": {"type": "length", "value": 4000},
+                "cutting-length": {"type": "length", "value": 30000},
+                "group": {"type": "text", "value": "blade-4"},
+                "price": money(45_000)
+            }
+        })
+        .to_string(),
+    )
+    .expect("the tool record");
+    std::fs::write(
+        package.join("overlays").join("erp-stock.json"),
+        serde_json::json!({
+            "version": 1, "kind": "stock", "source": "erp",
+            "date": { "year": 2026, "month": 11, "day": 20 },
+            "rows": [
+                {"id": "1-1", "on_hand": 24},
+                {"id": "1-2", "on_hand": 120},
+                {"id": "1-3", "on_hand": 6}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("the stock overlay");
+    let materials = materials::Catalog::from(
+        materials::Library::new([materials::Material::of_base(
+            materials::MaterialId::new(4).expect("an id"),
+            "EGGER H1424 Oak",
+            materials::Base::matte([0.72, 0.65, 0.56]).expect("a base"),
+        )
+        .expect("a material")])
+        .expect("a library"),
+    );
+    let targets = [
+        (1u16, model::ItemId::new(1, 1).expect("an id"), "board"),
+        (2, model::ItemId::new(1, 2).expect("an id"), "hardware"),
+        (3, model::ItemId::new(1, 3).expect("an id"), "tool"),
+    ];
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (kind, id, kind_name) in targets {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, ui::Lang::En);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut editor = ui::CatalogueEditor::open(&root);
+                editor.set_materials(materials.clone());
+                editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+                editor.set_preferred_source(Some("erp".to_owned()));
+                editor.select(id);
+                editor.set_kind_filter(catalog::KindCode::new(kind));
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let mut jobs = Vec::new();
+                for _ in 0..SETTLE_FRAMES {
+                    jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                        ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                        editor.show(ui);
+                    });
+                    while let Some(query) = editor.take_query() {
+                        let Some(catalogue) = editor.catalogue_shared() else { break };
+                        let answer = catalogue.query(&query);
+                        editor.set_answer(query, answer);
+                    }
+                }
+                let pixels_per_point = ctx.pixels_per_point();
+                let size = [
+                    (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                    (screen.height() * pixels_per_point).round().max(1.0) as u32,
+                ];
+                let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue window paints");
+                let path = directory.join(format!("catalogue-o49-{kind_name}-{width_name}-{theme_name}.png"));
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("the O49 catalogue shot is in {}", path.display());
+            }
+        }
+    }
+}
+
+/// Draws the O50 Registries tab: human labels, pickers/chips, grouped technical rows, read-only
+/// package and inline validation, at the wide and 720 px windows in both themes and languages.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o50-*.png"]
+fn the_catalogue_o50_registries_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o50");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        serde_json::json!({
+            "version": 2,
+            "kinds": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2, 3, 5], "required": [1],
+                    "sets": ["sheet-material"], "traits": ["sheet", "nestable", "bought", "price-sheet"]
+                },
+                {
+                    "code": 2, "slug": "fastener", "label": "Fastener",
+                    "accepts": [1, 4, 5], "required": [1, 4],
+                    "traits": ["piece", "bought", "price-piece"]
+                }
+            ],
+            "sets": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "entries": [
+                        {"property": 1, "required": true, "default": {"type": "length", "value": 18000}},
+                        {"property": 2, "required": false, "default": {"type": "text", "value": "white"}}
+                    ]
+                },
+                {
+                    "code": 2, "slug": "sheet", "label": "Sheet",
+                    "entries": [
+                        {"property": 6, "required": false, "default": {"type": "length", "value": 2800000}},
+                        {"property": 7, "required": false, "default": {"type": "length", "value": 2070000}}
+                    ]
+                }
+            ],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48},
+                {"code": 3, "slug": "material", "label": "Made of", "type": "text", "max_chars": 48},
+                {"code": 4, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener"},
+                {"code": 5, "slug": "price", "label": "Price", "type": "money"},
+                {"code": 6, "slug": "sheet-length", "label": "Sheet length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 7, "slug": "sheet-width", "label": "Sheet width", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 8, "slug": "point-angle", "label": "Point angle", "type": "number", "unit": "degree", "min": 30000, "max": 180000}
+            ],
+            "units": [
+                {"code": 1, "slug": "mm", "label": "Millimetre", "quantity": "length", "scale": 1000, "decimals": 1},
+                {"code": 2, "slug": "degree", "label": "Degree", "quantity": "angle", "scale": 1000, "decimals": 0}
+            ],
+            "folders": [
+                {"code": 1, "slug": "materials", "label": "Materials"},
+                {"code": 2, "slug": "tools", "label": "Tools"}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("the registry");
+    let readonly_root = testkit::scratch_dir("ui-shots/catalogue-o50-readonly");
+    let readonly_package = readonly_root.join("packages").join("starter");
+    std::fs::create_dir_all(readonly_package.join("items")).expect("the package folder");
+    std::fs::write(
+        readonly_root.join("directory.json"),
+        r#"{"version":1,"packages":["starter"],"read_only":["starter"]}"#,
+    )
+    .expect("the list");
+    std::fs::write(readonly_package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#)
+        .expect("the manifest");
+    std::fs::copy(package.join("registry.json"), readonly_package.join("registry.json"))
+        .expect("the read-only registry");
+
+    let frame =
+        |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, events: Vec<egui::Event>| {
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                    editor.show(ui);
+                });
+            let rects = crate::test_support::drawn_text_rects(&output.shapes);
+            let mut delta = std::mem::take(&mut output.textures_delta);
+            {
+                let mut renderer = render_state.renderer.write();
+                for (id, images) in &delta.set {
+                    for image in images {
+                        renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                    }
+                }
+                for id in &delta.free {
+                    renderer.free_texture(id);
+                }
+            }
+            delta.clear();
+            let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+            rects
+        };
+    let click = |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, word: &str| {
+        let drawn = frame(ctx, screen, editor, Vec::new());
+        let at = drawn
+            .iter()
+            .find(|(_, text)| text == word)
+            .map(|(rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("the catalogue shot frame drew no `{word}`"));
+        let _ = frame(ctx, screen, editor, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let _ = frame(
+                ctx,
+                screen,
+                editor,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let _ = frame(ctx, screen, editor, Vec::new());
+    };
+    let paint_catalogue = |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, path: &Path| {
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                editor.show(ui);
+            });
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+        }
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue window paints");
+        testkit::write_png(path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the O50 catalogue shot is in {}", path.display());
+    };
+
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, lang);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let mut editor = ui::CatalogueEditor::open(&root);
+                click(&ctx, screen, &mut editor, if lang == ui::Lang::En { "Registries" } else { "Реестры" });
+                let kind_word =
+                    if lang == ui::Lang::En { "Sheet material" } else { "Листовой материал" };
+                click(&ctx, screen, &mut editor, kind_word);
+                paint_catalogue(
+                    &ctx,
+                    screen,
+                    &mut editor,
+                    &directory.join(format!("catalogue-o50-kind-{code}-{width_name}-{theme_name}.png")),
+                );
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, WINDOW.y));
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+
+        let mut technical = ui::CatalogueEditor::open(&root);
+        let tall = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0));
+        click(&ctx, tall, &mut technical, "Registries");
+        click(&ctx, tall, &mut technical, "Technical");
+        paint_catalogue(
+            &ctx,
+            tall,
+            &mut technical,
+            &directory.join(format!("catalogue-o50-technical-{theme_name}.png")),
+        );
+
+        let mut error = ui::CatalogueEditor::open(&root);
+        click(&ctx, screen, &mut error, "Registries");
+        click(&ctx, screen, &mut error, "New property");
+        click(&ctx, screen, &mut error, "Save row");
+        paint_catalogue(&ctx, screen, &mut error, &directory.join(format!("catalogue-o50-error-{theme_name}.png")));
+
+        let mut readonly = ui::CatalogueEditor::open(&readonly_root);
+        click(&ctx, screen, &mut readonly, "Registries");
+        click(&ctx, screen, &mut readonly, "Thickness");
+        paint_catalogue(
+            &ctx,
+            screen,
+            &mut readonly,
+            &directory.join(format!("catalogue-o50-readonly-{theme_name}.png")),
+        );
+    }
+}
+
+/// Draws the O51 supplier quote and on-hand editor: preferred/stale rows, the add form, the remove
+/// confirmation and a read-only package, at 1400 and 720 px in both themes and languages.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o51-*.png"]
+fn the_catalogue_o51_prices_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    fn write_fixture(root: &Path, read_only: bool) {
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
+        let directory = if read_only {
+            r#"{"version":1,"packages":["starter"],"read_only":["starter"]}"#
+        } else {
+            r#"{"version":1,"packages":["starter"]}"#
+        };
+        std::fs::write(root.join("directory.json"), directory).expect("the list");
+        std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#)
+            .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": 2,
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]
+                }],
+                "properties": [
+                    {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                    {"code": 2, "slug": "price", "label": "Price", "type": "money"}
+                ],
+                "systems": [{"id": "erp", "label": "ERP"}, {"id": "dealer", "label": "Dealer"}]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        let price = catalog::Price::typed(
+            catalog::Money::from_minor(123_450),
+            catalog::Currency::new("RUB", 100).expect("a currency"),
+        );
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak board", "slug": "oak-board",
+                "props": {
+                    "thickness": {"type": "length", "value": 18000},
+                    "price": serde_json::to_value(catalog::PropertyValue::Money(price)).expect("a price")
+                }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        let overlays = package.join("overlays");
+        std::fs::write(
+            overlays.join("prices-erp.json"),
+            serde_json::json!({
+                "version": 1, "kind": "price", "source": "erp", "currency": "RUB",
+                "date": { "year": 2025, "month": 1, "day": 10 },
+                "rows": [{ "id": "1-1", "price_minor": 320_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the erp quote");
+        std::fs::write(
+            overlays.join("prices-dealer.json"),
+            serde_json::json!({
+                "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "price_minor": 350_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the dealer quote");
+        std::fs::write(
+            overlays.join("erp-stock.json"),
+            serde_json::json!({
+                "version": 1, "kind": "stock", "source": "erp",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "on_hand": 24 }]
+            })
+            .to_string(),
+        )
+        .expect("the stock count");
+    }
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o51");
+    write_fixture(&root, false);
+    let readonly_root = testkit::scratch_dir("ui-shots/catalogue-o51-readonly");
+    write_fixture(&readonly_root, true);
+    let today = catalog::Date::new(2026, 11, 20).expect("a date");
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let paint = |ctx: &egui::Context, editor: &mut ui::CatalogueEditor, state: &str, suffix: &str| {
+                    let mut jobs = Vec::new();
+                    for _ in 0..SETTLE_FRAMES {
+                        jobs = paint_frame(ctx, &render_state, screen, Vec::new(), |ui| {
+                            ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                            editor.show(ui);
+                        });
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                    }
+                    let pixels_per_point = ctx.pixels_per_point();
+                    let size = [
+                        (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                        (screen.height() * pixels_per_point).round().max(1.0) as u32,
+                    ];
+                    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue paints");
+                    let path =
+                        directory.join(format!("catalogue-o51-{state}-{code}-{width_name}-{theme_name}{suffix}.png"));
+                    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                    let picture = Picture { width: size[0], height: size[1], rgba };
+                    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                    println!("the O51 catalogue shot is in {}", path.display());
+                };
+                let click_editor = |ctx: &egui::Context, editor: &mut ui::CatalogueEditor, word: &str| {
+                    let apply_textures = |output: &mut egui::FullOutput| {
+                        let mut delta = std::mem::take(&mut output.textures_delta);
+                        {
+                            let mut renderer = render_state.renderer.write();
+                            for (id, images) in &delta.set {
+                                for image in images {
+                                    renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                                }
+                            }
+                            for id in &delta.free {
+                                renderer.free_texture(id);
+                            }
+                        }
+                        delta.clear();
+                    };
+                    let mut drawn = Vec::new();
+                    for _ in 0..SETTLE_FRAMES {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput { screen_rect: Some(screen), events: Vec::new(), ..Default::default() },
+                            |ui| {
+                                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                                editor.show(ui);
+                            },
+                        );
+                        drawn = crate::test_support::drawn_text_rects(&output.shapes);
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                        apply_textures(&mut output);
+                        output.drop_without_applying_deltas();
+                    }
+                    let at = drawn
+                        .iter()
+                        .find(|(_, text)| text == word)
+                        .map(|(rect, _)| rect.center())
+                        .unwrap_or_else(|| panic!("the O51 frame drew no `{word}`"));
+                    let mut moved = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events: vec![egui::Event::PointerMoved(at)],
+                            ..Default::default()
+                        },
+                        |ui| editor.show(ui),
+                    );
+                    apply_textures(&mut moved);
+                    moved.drop_without_applying_deltas();
+                    for pressed in [true, false] {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                events: vec![egui::Event::PointerButton {
+                                    pos: at,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                }],
+                                ..Default::default()
+                            },
+                            |ui| editor.show(ui),
+                        );
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                        apply_textures(&mut output);
+                        output.drop_without_applying_deltas();
+                    }
+                };
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, lang);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+
+                let mut list = ui::CatalogueEditor::open(&root);
+                list.set_price_aging(Some(today), Some(365));
+                list.set_preferred_source(Some("dealer".to_owned()));
+                list.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut list, "list", "");
+
+                let mut form = ui::CatalogueEditor::open(&root);
+                form.set_price_aging(Some(today), Some(365));
+                form.select(model::ItemId::new(1, 1).expect("an id"));
+                click_editor(&ctx, &mut form, ui::Message::CatalogueAddQuote.text(lang));
+                paint(&ctx, &mut form, "form", "");
+
+                let mut confirm = ui::CatalogueEditor::open(&root);
+                confirm.set_price_aging(Some(today), Some(365));
+                confirm.select(model::ItemId::new(1, 1).expect("an id"));
+                click_editor(&ctx, &mut confirm, ui::Message::CatalogueRemove.text(lang));
+                paint(&ctx, &mut confirm, "confirm", "");
+
+                let mut stale = ui::CatalogueEditor::open(&root);
+                stale.set_price_aging(Some(today), Some(365));
+                stale.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut stale, "stale", "");
+
+                let mut readonly = ui::CatalogueEditor::open(&readonly_root);
+                readonly.set_price_aging(Some(today), Some(365));
+                readonly.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut readonly, "readonly", "");
+            }
+        }
     }
 }
 
@@ -3117,6 +4467,53 @@ fn the_floor_at_full_and_at_forty_percent_shows_what_stands_under_it() {
 
 /// Draws the Settings › Scene factory material page in both themes (U225), with the longest real
 /// record names selected on the three rows.
+/// Draws the header's build marker and Settings › About in both themes (U234).
+///
+/// The rectangle tests prove the strings are drawn; these pictures prove the marker fits beside the
+/// wordmark and the full build line reads in the fixed Settings rectangle in both variants.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/build-header-{dark,light}.png and build-about-{dark,light}.png"]
+fn the_build_marker_and_about_page_are_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("build-info-{name}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let session = crate::scene_build::demo_session().expect("the sample session builds");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let write = |app: &mut App, suffix: &str| {
+            let jobs = run_frame(app, &ctx, &render_state, screen, Vec::new());
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+                (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+            let path = directory.join(format!("build-{suffix}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws pixels", path.display());
+            println!("the {name} {suffix} shot is in {}", path.display());
+        };
+        write(&mut app, "header");
+        app.settings_open = true;
+        app.settings_section = ui::settings::SettingsSection::About;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        write(&mut app, "about");
+        app.tabs.active_mut().release_target();
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/settings-scene-{dark,light}.png"]
 fn the_settings_scene_page_is_painted_offscreen_in_both_themes() {
@@ -3621,6 +5018,124 @@ fn the_material_window_is_painted_offscreen() {
     println!("the light textures tab is in {}", path.display());
 }
 
+/// Draws the Materials window with a revealed workspace record selected and highlighted in both
+/// themes (U244): the tree row scrolled into view, the record card on the right of it and the
+/// AssistantUi highlight ring over the selected row.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/material-show-*.png"]
+fn the_material_window_show_material_selection_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let workspace = testkit::scratch_dir("ui-shots/material-show").join("workspace.json");
+    let store = materials::Store::at(workspace.parent().expect("a folder").to_path_buf());
+    let oak = materials::Material::of_base(
+        material(17),
+        "Procedural Oak Demo",
+        materials::Base::matte([0.62, 0.42, 0.22]).expect("a board"),
+    )
+    .expect("a record")
+    .with_group("Wood/Veneer")
+    .expect("a folder");
+    store.write(&materials::Library::new([oak]).expect("one record")).expect("the workspace library writes");
+    let catalog = materials::Catalog::open(Some(&store)).expect("the catalog reads the workspace");
+    let project = testkit::sample_project();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (variant, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let shot = Shot {
+            preset: ThemePreset::GraphiteCopper,
+            variant,
+            opacity: DEFAULT_PANEL_OPACITY,
+            folded: false,
+            scale: 100,
+        };
+        let session = engine::Session::new(project.clone()).with_materials(catalog.clone());
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace.clone(), shot.settings(), session)
+            .expect("the shell builds");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let answer =
+            app.apply_ui_action(mcp::UiRequest::ShowMaterial { id: Some(17), name: None, materials_tab: None });
+        assert!(!answer.failed(), "show_material reveals the record: {:?}", answer.body());
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("material-show-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the selected material window is in {}", path.display());
+        app.tabs.active_mut().release_target();
+    }
+}
+
+/// Draws the transient assistant highlight on a registered UI target in both themes (U245): the
+/// accent ring and click marker wrap the header's assistant toggle, the same marker every
+/// generalized `ui_action` target action paints.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/ui-target-highlight-{dark,light}.png"]
+fn the_ui_target_highlight_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let shot = Shot {
+            preset: ThemePreset::GraphiteCopper,
+            variant,
+            opacity: DEFAULT_PANEL_OPACITY,
+            folded: false,
+            scale: 100,
+        };
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("ui-target-workspace-{name}.json"));
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, shot.settings(), session)
+            .expect("the shell builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let answer = app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header.assistant".to_owned() });
+        assert!(!answer.failed(), "the registered header control can be highlighted: {:?}", answer.body());
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("ui-target-highlight-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the UI target highlight is in {}", path.display());
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the corner parameter card over the scene, in both themes.
 ///
 /// U146: the inspector's corner row is one button, and the treatment list and its numbers live in a
@@ -3927,6 +5442,161 @@ fn the_render_place_draws_the_dragged_region_frame() {
     }
 }
 
+/// Draws the Render place in camera mode with Camera 1's 4500 x 3000 (3:2) frame: the full
+/// Render window draft and picture, then a live render pane, in both themes (Y61). The picture
+/// fills the 3:2 frame instead of the 16:9 window room.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-camera-frame-{dark,light}.png and render-camera-frame-pane-{dark,light}.png"]
+fn the_camera_frame_render_place_and_live_pane_are_painted_in_both_themes() {
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, suffix) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-camera-frame-{suffix}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera 1".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let size = CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_SIZE_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size parameters"),
+            )
+            .expect("the camera frame size is set");
+        session
+            .dispatch(
+                engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                    .expect("active camera parameters"),
+            )
+            .expect("the camera is active");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 100;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        app.tabs.active_mut().render_open = true;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        {
+            let document = app.tabs.active_mut();
+            let (render, _, _, _) = document.render_place.page_parts();
+            assert_eq!(
+                u64::from(render.width) * u64::from(size.height()),
+                u64::from(render.height) * u64::from(size.width()),
+                "the full Render place draft is Camera 1's 3:2: {}x{}",
+                render.width,
+                render.height
+            );
+            render.samples = 4;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+        }
+        app.start_render(&ctx);
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+        {
+            let document = app.tabs.active_mut();
+            let run = document.render_place.stage().run().expect("the full render finished").clone();
+            assert_eq!(
+                u64::from(run.width) * u64::from(size.height()),
+                u64::from(run.height) * u64::from(size.width()),
+                "the full Render picture is 3:2: {}x{}",
+                run.width,
+                run.height
+            );
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let shot_size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, shot_size, pixels_per_point).expect("the render place paints");
+        let path = directory.join(format!("render-camera-frame-{suffix}.png"));
+        testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera-mode render place is in {}", path.display());
+
+        // The live render pane in the same scene uses the same camera field and aspect.
+        app.tabs.active_mut().render_open = false;
+        app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+        let slot = {
+            let document = app.tabs.active_mut();
+            let slot = document.render_pane_slots()[0];
+            let (render, _, _, _) = document.render_slot_mut(slot).page_parts();
+            render.samples = 4;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            slot
+        };
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        {
+            let document = app.tabs.active_mut();
+            let (render, _, _, _) = document.render_slot_mut(slot).page_parts();
+            assert_eq!(
+                u64::from(render.width) * u64::from(size.height()),
+                u64::from(render.height) * u64::from(size.width()),
+                "the live pane draft is Camera 1's 3:2: {}x{}",
+                render.width,
+                render.height
+            );
+            // The first live-pane Interactive Preview starts on the frame the pane appears and is
+            // one sample at 320–480 px; wait for that draft to answer before reading its stage.
+            document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
+            let run = document.render_slot_mut(slot).stage().run().expect("the live pane render finished").clone();
+            assert_eq!(
+                u64::from(run.width) * u64::from(size.height()),
+                u64::from(run.height) * u64::from(size.width()),
+                "the live pane picture is 3:2: {}x{}",
+                run.width,
+                run.height
+            );
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let shot_size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, shot_size, pixels_per_point).expect("the live pane paints");
+        let path = directory.join(format!("render-camera-frame-pane-{suffix}.png"));
+        testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera-mode live pane is in {}", path.display());
+
+        app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
+        app.tabs.active_mut().render_place.release(&render_state);
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the Render place's environment card with a bundled standard HDRI map selected and its
 /// standard-map list open, in both themes (Y53).
 #[test]
@@ -4085,7 +5755,7 @@ fn the_live_render_shows_a_cheap_draft_and_then_the_settled_render() {
                 let (render, _, _, _) = document.render_place.page_parts();
                 render.width = 640;
                 render.height = 400;
-                render.samples = 16;
+                render.samples = 64;
                 render.auto_size = false;
                 render.global_light = true;
                 render.studio = 40.0;
@@ -4140,8 +5810,26 @@ fn the_live_render_shows_a_cheap_draft_and_then_the_settled_render() {
                 .render_place
                 .start(&ctx, Some(&render_state), frame, draft_camera, revision)
                 .expect("the settled full render starts");
+            assert!(document.render_place.picture().is_some(), "the draft stays visible when the full render starts");
+            let waited = Instant::now();
+            while document.render_place.is_running()
+                && document.render_place.is_draft_shown()
+                && waited.elapsed() < Duration::from_secs(10)
+            {
+                document.render_place.poll(&ctx, Some(&render_state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                document.render_place.is_running(),
+                "the 64-sample full run is still tracing when its first clean checkpoint arrives"
+            );
+            assert!(!document.render_place.is_draft_shown(), "the full checkpoint replaced the draft");
+        }
+        let _progressive = paint_and_write(&mut app, &format!("render-live-progressive{suffix}.png"));
+        {
+            let document = app.tabs.active_mut();
             document.render_place.wait(&ctx, Some(&render_state));
-            assert!(!document.render_place.is_draft_shown(), "the settled run replaces the draft");
+            assert!(!document.render_place.is_draft_shown(), "the settled run keeps the full picture");
         }
         let settled = paint_and_write(&mut app, &format!("render-live-settled{suffix}.png"));
         assert!(
@@ -4230,9 +5918,342 @@ fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
     println!("the camera view is in {}", path.display());
 }
 
-/// Draws the camera focus overlay — the aim reticle, draggable cube and readable distance — in
-/// camera view in both themes (U227). The card beside it stays on the same camera so the picture
-/// shows the control the overlay answers.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-dof-{on,off}-{dark,light}.png"]
+fn the_viewport_dof_preview_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-dof-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1000.0), DQuat::IDENTITY).expect("a placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("the camera creation parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(25),
+            testkit::millimetres(500),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens params");
+        session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &lens_params).expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let mut pictures = Vec::new();
+        for on in [false, true] {
+            app.tabs.active_mut().layout.set_active_dof_preview(on);
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera view paints");
+            let suffix = if on { "on" } else { "off" };
+            let path = directory.join(format!("camera-dof-{suffix}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the DoF preview is in {}", path.display());
+            pictures.push(picture);
+        }
+        assert!(
+            pictures[0].differing_pixels(&pictures[1]) > 100,
+            "the on preview visibly blurs the scene: {} pixels differ",
+            pictures[0].differing_pixels(&pictures[1])
+        );
+        // The U213 frame rectangle stays legitimate while the preview is on.
+        let frame = crate::scene_gizmo::camera_render_frame(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0)),
+            CameraSize::new(1920, 1080).expect("high definition"),
+        )
+        .expect("a film frame");
+        assert!((frame.min.y - 60.0).abs() < 1.0e-6);
+        app.tabs.active_mut().release_target();
+    }
+}
+
+/// Draws the Y73 quick-render camera badge and icon-only fast-render strip in both themes and both
+/// languages, at 1280 x 840, at the minimum 640 x 480 window and at 200 % UI scale.
+///
+/// The badge is a photo-camera button at the top centre (with a compact lock when pinned), idle
+/// has no duplicate text strip, running/kept states show 28 pt icon-only controls whose accessible
+/// names the shot test presses, and progress/badge/Out of date/failure remain text. The overlay
+/// keeps Y69's frame alignment, Hide/Show, Out of date, Clear/Cancel and no document mutation.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-fast-render-*-{dark,light}-{en,ru}.png including 640x480 and scale200"]
+fn the_fast_render_overlay_is_painted_in_both_themes_and_languages() {
+    use std::time::{Duration, Instant};
+
+    use model::CameraSize;
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let role = egui::accesskit::Role::Button;
+    for (variant, theme_name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let render_state = match render_state() {
+                Ok(render_state) => render_state,
+                Err(reason) => {
+                    println!("{reason}");
+                    return;
+                }
+            };
+            let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
+            let build = |name: &str, screen: egui::Rect, scale: u32| {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let workspace = testkit::scratch_dir("ui-shots")
+                    .join(format!("camera-fast-render-{name}-{theme_name}-{lang_name}.json"));
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests")
+                    .join("recipes")
+                    .join("studio")
+                    .join("studio-still-life.z3l");
+                let scene = project::SceneFile::read(&path).expect("the still life reads");
+                let project = scene.into_document();
+                let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+                let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+                let size = CameraSize::new(4500, 3000).expect("a 3:2 film");
+                session
+                    .dispatch(
+                        engine::scene_cmds::CAMERA_SIZE_SET_ID,
+                        &serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size params"),
+                    )
+                    .expect("the camera frame size is set");
+                session
+                    .dispatch(
+                        engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                        &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                            .expect("active camera parameters"),
+                    )
+                    .expect("the camera is active");
+                let mut settings = Settings::default();
+                settings.appearance.theme = variant;
+                settings.appearance.language = language;
+                settings.appearance.panel_opacity = 100;
+                settings.appearance.ui_scale = scale;
+                settings.panels.scene.visible = false;
+                settings.panels.inspector.visible = false;
+                let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                    .expect("the application builds");
+                {
+                    let document = app.tabs.active_mut();
+                    let active = document.layout.active();
+                    document
+                        .layout
+                        .leaf_mut(active)
+                        .expect("the active leaf exists")
+                        .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+                    let (render, _, _, _) = document.render_place.page_parts();
+                    render.samples = 4;
+                    render.bounces = 4;
+                    render.denoise = false;
+                    render.global_light = false;
+                }
+                (ctx, app, camera, screen)
+            };
+            // The base launch-size shots carry every state (idle, running, done, hidden, outdated,
+            // clear); the minimum window and 200 % scale get the layout/control states.
+            for (layout_name, screen, scale, full) in [
+                ("", egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW), 100_u32, true),
+                ("-640x480", egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)), 100, false),
+                ("-scale200", egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW), 200, false),
+            ] {
+                let (ctx, mut app, camera, screen) = build(layout_name.trim_start_matches('-'), screen, scale);
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                let write = |app: &mut App, state: &str, directory: &Path, screen: egui::Rect| {
+                    let jobs = settle(app, &ctx, &render_state, screen);
+                    let ppp = ctx.pixels_per_point();
+                    let shot_size = [
+                        (screen.width() * ppp).round().max(1.0) as u32,
+                        (screen.height() * ppp).round().max(1.0) as u32,
+                    ];
+                    let rgba = paint(&render_state, &jobs, shot_size, ppp).expect("the camera view paints");
+                    let name = format!("camera-fast-render-{state}{layout_name}-{theme_name}-{lang_name}.png");
+                    let path = directory.join(&name);
+                    testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+                    let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+                    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                    println!("{} is in {}", name, path.display());
+                };
+                assert!(app.tabs.active().render_overlay_rect().is_none(), "idle draws no text strip");
+                assert!(
+                    app_control(
+                        &mut app,
+                        &ctx,
+                        &render_state,
+                        screen,
+                        role,
+                        ui::Message::RenderOverlayQuick.text(lang),
+                    )
+                    .is_some(),
+                    "the quick-render camera badge is an accessible button"
+                );
+                assert!(
+                    crate::scene_gizmo::camera_render_frame(
+                        app.tabs.active().scene_rect().expect("a scene rect"),
+                        CameraSize::new(4500, 3000).expect("a 3:2 film"),
+                    )
+                    .is_some(),
+                    "the U213 dashed frame stays"
+                );
+                write(&mut app, "idle", &directory, screen);
+
+                if !full {
+                    // Placeholder running and out-of-date states for the narrow/200 % layout shots.
+                    app.tabs.active_mut().hold_test_render_overlay();
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    assert!(app.tabs.active().render_overlay.place().overlay_is_running());
+                    write(&mut app, "running", &directory, screen);
+                    let rename = serde_json::to_value(engine::NodeRename { node: camera, name: "Camera B".to_owned() })
+                        .expect("rename params");
+                    app.tabs
+                        .active_mut()
+                        .session
+                        .dispatch(engine::node_cmds::NODE_RENAME_ID, &rename)
+                        .expect("the camera renames");
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    assert!(app.tabs.active().render_overlay.is_outdated(), "a document edit marks it out of date");
+                    write(&mut app, "outdated", &directory, screen);
+                    app.tabs.active_mut().clear_render_overlay_with(Some(&render_state));
+                    app.tabs.active_mut().release_target();
+                    drop(app);
+                    continue;
+                }
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayQuick.text(lang));
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let mut finished = false;
+                while Instant::now() <= deadline {
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    let document = app.tabs.active();
+                    if document.render_overlay.error().is_some() {
+                        break;
+                    }
+                    if let Some(run) = document.render_overlay.place().overlay_run()
+                        && !document.render_overlay.place().overlay_is_running()
+                        && run.done >= 4
+                    {
+                        finished = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                {
+                    let document = app.tabs.active();
+                    assert!(
+                        document.render_overlay.error().is_none(),
+                        "the overlay preview ran: {:?}",
+                        document.render_overlay.error()
+                    );
+                    assert!(
+                        finished,
+                        "the overlay preview accumulated to its chosen 4 samples: run={:?} outdated={} running={}",
+                        document.render_overlay.place().overlay_run(),
+                        document.render_overlay.is_outdated(),
+                        document.render_overlay.place().overlay_is_running()
+                    );
+                    let picture = document.render_overlay.place().picture().expect("the overlay drew a picture");
+                    let aspect = picture.width as f64 / picture.height.max(1) as f64;
+                    assert!(
+                        (aspect - 1.5).abs() <= 0.01,
+                        "the overlay plate keeps the camera's 3:2 film aspect: {}x{} ({aspect})",
+                        picture.width,
+                        picture.height
+                    );
+                    assert_eq!(document.render_overlay.plate_badge(), Some(crate::render_overlay::PlateBadge::Ready));
+                }
+                write(&mut app, "done", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayHide.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().render_overlay.is_visible(), "Hide hides the plate");
+                write(&mut app, "hidden", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayShow.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
+
+                // A document change from another surface marks the kept plate out of date.
+                let rename = serde_json::to_value(engine::NodeRename { node: camera, name: "Camera B".to_owned() })
+                    .expect("rename params");
+                app.tabs
+                    .active_mut()
+                    .session
+                    .dispatch(engine::node_cmds::NODE_RENAME_ID, &rename)
+                    .expect("the camera renames");
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.is_outdated(), "a document edit marks the plate out of date");
+                write(&mut app, "outdated", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayClear.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().render_overlay.is_active(), "Clear render drops the overlay");
+                write(&mut app, "clear", &directory, screen);
+
+                // Pinned mode keeps a compact lock indicator beside the camera glyph on the badge.
+                app.tabs
+                    .active_mut()
+                    .apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: true });
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().quick_render_rects().is_empty(), "the pinned badge draws");
+                write(&mut app, "pinned", &directory, screen);
+                app.tabs
+                    .active_mut()
+                    .apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+
+                // Running state, drawn from the placeholder used by the raw frame tests.
+                app.tabs.active_mut().hold_test_render_overlay();
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.place().overlay_is_running());
+                write(&mut app, "running", &directory, screen);
+                app.tabs.active_mut().clear_render_overlay_with(Some(&render_state));
+                app.tabs.active_mut().release_target();
+                drop(app);
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-focus-{dark,light}.png"]
 fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
@@ -4294,6 +6315,33 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
             .expect("the active leaf exists")
             .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // Open the Lens section so the U238 focus-under-cursor button and hint are in the shot.
+        let mut output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        if let Some((rect, _)) =
+            crate::test_support::drawn_text_rects(&output.shapes).into_iter().find(|(_, text)| text == "Lens")
+        {
+            let at = rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(at)]);
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![press(true)]);
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![press(false)]);
+            output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        }
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            words.iter().any(|text| text == ui::Message::FocusCursor.text(text::Lang::En)),
+            "the camera card draws the focus-under-cursor button: {words:?}"
+        );
+        assert!(
+            words.iter().any(|text| text == ui::Message::FocusCursorHint.text(text::Lang::En)),
+            "the camera card draws the focus-under-cursor hint: {words:?}"
+        );
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
         let size = [
@@ -4315,6 +6363,354 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
             "the film frame exists beside the focus overlay"
         );
         println!("the camera focus overlay is in {}", path.display());
+
+        // U242: clearing the selection or selecting another node hides the look-through marker.
+        app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "an unselected look-through camera paints no focus marker: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the unselected camera view paints");
+        let unselected = directory.join(format!("camera-focus-unselected-{name}.png"));
+        testkit::write_png(&unselected, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the unselected camera view is in {}", unselected.display());
+        let other = app
+            .tabs
+            .active()
+            .session
+            .project()
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has another node");
+        app.tabs.active_mut().editor.select_nodes(vec![other]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "selecting another node hides the look-through focus marker: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the other-node camera view paints");
+        let other_node = directory.join(format!("camera-focus-other-node-{name}.png"));
+        testkit::write_png(&other_node, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the other-node camera view is in {}", other_node.display());
+    }
+}
+
+/// Draws the camera aim cube and focus ring after live drags in both themes (the U238 ring stays
+/// at the picked point after release), then leaves the camera view for the free view to show the
+/// selected camera figure and halo remain (U235).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-aim-{drag,ring,free}-{dark,light}.png"]
+fn the_camera_aim_drag_and_post_release_camera_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-aim-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(45),
+            testkit::millimetres(1_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_LENS_SET_ID,
+                &serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens parameters"),
+            )
+            .expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let centre = app.tabs.active().scene_rect().expect("a scene rectangle").center();
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let shot = |jobs: &[egui::ClippedPrimitive], kind: &str| {
+            let rgba = paint(&render_state, jobs, size, pixels_per_point).expect("the camera aim paints");
+            let path = directory.join(format!("camera-aim-{kind}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the camera aim shot is in {}", path.display());
+        };
+        // Drag the aim cube toward the panel so the new aim ray catches its focus, then paint the
+        // settled camera view.
+        let moved = centre + egui::vec2(24.0, 64.0);
+        let focus_before_aim = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(centre)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(centre, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(moved)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(moved, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.active_camera_mode(),
+            crate::view_layout::CameraMode::Authored(camera),
+            "the aim drag keeps the authored camera view"
+        );
+        assert_ne!(
+            app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+            focus_before_aim,
+            "the aim drag caught the surface under the reticle"
+        );
+        shot(&jobs, "drag");
+        // Drag the U232 focus ring onto a solid panel so the picked focus visibly changes.
+        let ring = centre + egui::vec2(0.0, 30.0);
+        let focus_before = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let panel_at = {
+            let document = app.tabs.active();
+            let project = document.session.project();
+            let panel = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+                .into_iter()
+                .next()
+                .expect("the sample scene has a panel");
+            let (min, max) = project.bounds_world(panel).expect("the panel has a world box");
+            let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+            let rect = document.scene_rect().expect("a scene rectangle");
+            crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5).expect("the panel is on screen")
+        };
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(ring)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(ring, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(panel_at)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(panel_at, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_ne!(
+            app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+            focus_before,
+            "the ring picked the panel's focus"
+        );
+        assert_eq!(
+            app.tabs.active().focus_gizmo.target_pointer(),
+            Some(panel_at),
+            "the ring stays at the picked screen point after release (U238)"
+        );
+        shot(&jobs, "ring");
+        // Leave for the free view: the selected camera figure and halo remain after the drags.
+        app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(app.tabs.active().editor.selected_nodes(), &[camera]);
+        shot(&jobs, "free");
+        app.tabs.active_mut().release_target();
+    }
+}
+
+/// Draws the free-view selected-camera aim marker, a live free-view cube drag and the camera
+/// look-through view with its single U235 overlay in both themes (U236).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-free-aim-{marker,drag,camera}-{dark,light}.png"]
+fn the_free_view_camera_aim_marker_and_drag_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-free-aim-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(45),
+            testkit::millimetres(1_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_LENS_SET_ID,
+                &serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens parameters"),
+            )
+            .expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let cube = {
+            let document = app.tabs.active();
+            let project = document.session.project();
+            let authored = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+            let aim = authored.eye() + authored.forward() * authored.focus();
+            let rect = document.scene_rect().expect("a scene rectangle");
+            crate::gizmo_math::screen_point(document.camera(), rect, aim).expect("the aim cube projects")
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let shot = |jobs: &[egui::ClippedPrimitive], kind: &str| {
+            let rgba = paint(&render_state, jobs, size, pixels_per_point).expect("the free aim paints");
+            let path = directory.join(format!("camera-free-aim-{kind}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the free-view camera aim shot is in {}", path.display());
+        };
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        shot(&jobs, "marker");
+        // U242: clearing selection or selecting another node hides the free-view marker too.
+        app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "an unselected free view paints no focus marker: {words:?}"
+        );
+        shot(&jobs, "unselected");
+        let other = app
+            .tabs
+            .active()
+            .session
+            .project()
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has another node");
+        app.tabs.active_mut().editor.select_nodes(vec![other]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "selecting another node hides the free-view focus marker: {words:?}"
+        );
+        shot(&jobs, "other-node");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // Drag the free-view aim cube to turn the selected camera and catch the aimed surface.
+        let moved = cube + egui::vec2(24.0, 0.0);
+        let before_forward = crate::scene_build::camera_by_id(app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .forward();
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(cube)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(cube, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(moved)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(moved, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let after_forward = crate::scene_build::camera_by_id(app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .forward();
+        assert!(
+            (after_forward - before_forward).length() > 1.0e-3,
+            "dragging the free-view aim cube turned the selected camera"
+        );
+        assert_eq!(
+            app.tabs.active().layout.active_camera_mode(),
+            crate::view_layout::CameraMode::Free,
+            "the free-view drag does not enter the camera view"
+        );
+        assert_eq!(app.tabs.active().editor.selected_nodes(), &[camera]);
+        let document = app.tabs.active();
+        let authored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        let cube_world = authored.eye() + authored.forward() * authored.focus();
+        let rect = document.scene_rect().expect("the settled frame gives a scene rectangle");
+        let projected = crate::gizmo_math::screen_point(document.camera(), rect, cube_world)
+            .expect("the dragged aim cube projects");
+        assert!(
+            projected.distance(moved) < 0.5,
+            "the dragged aim cube stays under the cursor at {moved:?}, got {projected:?}"
+        );
+        shot(&jobs, "drag");
+        // Look through the same camera: its existing U235 overlay is drawn once, without the free marker.
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        shot(&jobs, "camera");
+        app.tabs.active_mut().release_target();
     }
 }
 
@@ -4816,8 +7212,9 @@ fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/chat-{dark,light}.png"]
 fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
-    // J41: person, agent, tool/note and reasoning blocks are distinct in both themes and the
-    // multi-line input, chips and hint stay inside the panel.
+    // J41, U246, U247: Person, Agent, Tool, Note and a bounded expanded reasoning block are
+    // visibly distinct with role captions and gaps, and the framed input zone with its handle,
+    // field, hint and Send/Copy/Attach row stays visible in both themes.
     let render_state = match render_state() {
         Ok(render_state) => render_state,
         Err(reason) => {
@@ -4841,16 +7238,27 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         {
             let chat = app.chat_mut();
             chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
-            chat.conversation.push(mcp::Speaker::Reasoning, "Проверяю размеры и зазор двери.");
-            chat.conversation.push(
-                mcp::Speaker::Agent,
-                "Собрал корпус: боковины, полки и цоколь готовы.\nПроверьте полку по центру.",
-            );
+            let reasoning = ["Шаг 1: проверил зазор двери.", "Шаг 2: полка 764 мм влезает."].join("\n");
+            chat.conversation.push(mcp::Speaker::Reasoning, reasoning);
+            chat.expand_reasoning_for_test(1);
+            chat.conversation.push(mcp::Speaker::Agent, "Готово: корпус собран, полка по центру.");
             chat.conversation.push(mcp::Speaker::Tool, "· command_batch · panel.create");
             chat.conversation.push(mcp::Speaker::Note, "одна запись истории");
+            chat.conversation.push(
+                mcp::Speaker::Error,
+                "`https://api.example.com/v1` sent nothing for 180 s; the local idle timeout stopped the answer",
+            );
             chat.input = "Добавь ещё одну полку\nна высоте 900".to_owned();
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        // Give the conversation enough room to show every speaker at once: drag the assistant
+        // window's top edge up 170 pt before the settled frame is painted.
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let panel = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("assistant_panel")))
+            .expect("the assistant panel drew");
+        let from = egui::pos2(panel.center().x, panel.top() + 2.0);
+        drag_pointer(&mut app, &ctx, &render_state, screen, from, from + egui::vec2(0.0, -170.0));
         let _ = settle(&mut app, &ctx, &render_state, screen);
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
@@ -4864,5 +7272,336 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the chat shot is in {}", path.display());
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-findings-{dark,light}.png"]
+fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
+    // U243: the header button with severity counts opens a bounded scrollable list over a real
+    // conversation; the chat bodies and the pinned input stay readable in both themes.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    let node = model::Id::new(2).expect("a node id");
+    let mut findings = Vec::new();
+    for _ in 0..100 {
+        findings.push(engine::Finding {
+            code: engine::Code::ConnectionLost,
+            severity: engine::Severity::Error,
+            nodes: vec![node, model::Id::new(999).expect("id")],
+            message: text::Message::FindingConnectionLost,
+            args: vec!["7".to_owned(), "8".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for n in 0..15 {
+        findings.push(engine::Finding {
+            code: engine::Code::ShelfFit,
+            severity: engine::Severity::Warning,
+            nodes: vec![node, model::Id::new(1_000 + n).expect("id")],
+            message: text::Message::FindingShelfWide,
+            args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+            suggested_commands: if n == 0 {
+                vec![engine::SuggestedCommand {
+                    command: "panel.resize".to_owned(),
+                    params: serde_json::json!({"panel": node.get(), "size": {"length": 700000, "width": 599000}}),
+                }]
+            } else {
+                Vec::new()
+            },
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for n in 0..5 {
+        findings.push(engine::Finding {
+            code: engine::Code::EdgeBand,
+            severity: engine::Severity::Warning,
+            nodes: vec![node, model::Id::new(2_000 + n).expect("id")],
+            message: text::Message::FindingEdgeMissing,
+            args: vec!["Panel".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("chat-findings-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let revision = session.project().revision().get();
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.assistant_open = true;
+        {
+            let chat = app.chat_mut();
+            chat.conversation.push(mcp::Speaker::Person, "Проверь шкаф 800 × 400 × 1800");
+            chat.conversation
+                .push(mcp::Speaker::Agent, "Проверил корпус: полка не помещается в проём, снимите 1 мм с длины.");
+            chat.set_findings_for_test(findings.clone(), revision);
+            chat.open_findings_for_test();
+            chat.input = "Сделай полку по проёму".to_owned();
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the chat findings paint");
+        let path = directory.join(format!("chat-findings-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the chat findings shot is in {}", path.display());
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-small-{dark,light}.png"]
+fn the_chat_input_zone_stays_visible_at_the_small_size_in_both_themes() {
+    // U247: at a smaller window with a long checklist, consent card and attachments in Russian,
+    // the bounded auxiliary block scrolls and the framed input zone stays pinned at the bottom in
+    // both themes.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("chat-small-workspace-{name}.json"));
+        let image = workspace.with_file_name("chat-small-plan.png");
+        testkit::write_png(&image, 2, 2, &[0xcc; 16]).expect("the attachment fixture is written");
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.language = ui::settings::Language::Russian;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.assistant_open = true;
+        {
+            let chat = app.chat_mut();
+            chat.conversation.push(mcp::Speaker::Person, "Проверь шкаф 800 × 400 × 1800");
+            chat.conversation
+                .push(mcp::Speaker::Agent, "Проверил корпус: полка не помещается в проём, снимите 1 мм с длины.");
+            chat.set_checklist_for_test((0..24).map(|n| format!("пункт {n}: проверьте полку и зазор двери")).collect());
+            chat.request_consent("https://example.invalid/v1".to_owned());
+            chat.input = "Сделай полку по проёму".to_owned();
+        }
+        app.attach_chat_path(&image);
+        app.attach_chat_path(&image);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let panel = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("assistant_panel")))
+            .expect("the assistant panel drew");
+        let from = egui::pos2(panel.right() - 2.0, panel.bottom() - 2.0);
+        drag_pointer(&mut app, &ctx, &render_state, screen, from, from + egui::vec2(-60.0, -100.0));
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the small chat paints");
+        let path = directory.join(format!("chat-small-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the small chat shot is in {}", path.display());
+    }
+}
+
+/// Draws the studio still life with its authored camera selected in the free viewport, in both
+/// themes: the camera wireframe stays visible and takes the selection halo (U232).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/still-life-camera-{dark,light}.png"]
+fn the_still_life_camera_selection_halo_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("still-life-camera-workspace-{name}.json"));
+        let scene = project::SceneFile::read(&scene_path).expect("the still life reads");
+        let project = scene.into_document();
+        let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the still life paints");
+        let path = directory.join(format!("still-life-camera-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the still life camera shot is in {}", path.display());
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-sessions-{dark,light}-{en,ru}.png and settings-saved-chats-*.png"]
+fn the_saved_chats_list_and_settings_saved_chats_are_painted_offscreen_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for variant in VARIANTS {
+        let theme = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let lang =
+                if matches!(language, ui::settings::Language::Russian) { text::Lang::Ru } else { text::Lang::En };
+            let folder = testkit::scratch_dir(&format!("ui-shots-chat-sessions-{theme}-{lang_name}"));
+            let workspace = folder.join("settings.json");
+            let store = mcp::SessionStore::at(folder.join("assistant-sessions"));
+            let now = mcp::now_millis();
+            for (index, (title, project, pinned)) in [
+                ("Flush cabinet 800", Some("/tmp/Kitchen-800.z3l"), true),
+                ("Полочка в шкаф", Some("/tmp/Shelf.z3l"), false),
+                ("Проверка корпуса", None, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut meta = mcp::SessionMeta::new(
+                    format!("chat-shot-{index}"),
+                    title,
+                    mcp::ProjectBinding::from_path(project.map(std::path::Path::new)),
+                    mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+                    now.saturating_sub(u64::from(index as u32) * 3_600_000),
+                );
+                meta.pinned = pinned;
+                let mut writer = store.create(meta, Vec::new()).expect("a shot session is created");
+                writer
+                    .turn_start(
+                        1,
+                        now,
+                        mcp::TurnStart {
+                            text: title.into(),
+                            attachments: Vec::new(),
+                            backend: mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+                            project: mcp::ProjectBinding::from_path(project.map(std::path::Path::new)),
+                            revision: Some(7),
+                        },
+                    )
+                    .expect("a shot turn starts");
+                writer
+                    .record_captured(
+                        1,
+                        mcp::Captured::Stream {
+                            speaker: mcp::StoredSpeaker::Agent,
+                            text: "Готово: корпус собран, полка по центру.".to_owned(),
+                            at: now,
+                        },
+                    )
+                    .expect("a shot answer is recorded");
+                writer.turn_end(1, now, "done", 4200, 3, mcp::StoredUsage::default()).expect("a shot turn ends");
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let session = engine::Session::with_directory(
+                testkit::sample_project(),
+                catalog::default_catalogue().expect("catalogue"),
+            );
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            app.assistant_open = true;
+            {
+                let chat = app.chat_mut();
+                chat.apply_sessions(store);
+                chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
+                chat.conversation.push(mcp::Speaker::Agent, "Готово: корпус собран, полка по центру.");
+                chat.input = text::Message::AssistantPlaceholder.text(lang).to_owned();
+                chat.open_sessions_for_test();
+            }
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the saved chats list paints");
+            let path = directory.join(format!("chat-sessions-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the list picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws nothing", path.display());
+            println!("the chat sessions shot is in {}", path.display());
+
+            // Settings -> Assistant: fold the groups above Saved chats so the page shows it.
+            app.settings_open = true;
+            app.settings_section = ui::settings::SettingsSection::Assistant;
+            app.assistant_open = false;
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            for header in [
+                text::Message::AssistantByAddress.text(lang),
+                text::Message::AssistantByProcess.text(lang),
+                text::Message::AssistantLimitsHeading.text(lang),
+            ] {
+                click_text(&mut app, &ctx, &render_state, screen, header);
+            }
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the settings saved chats paint");
+            let path = directory.join(format!("settings-saved-chats-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the settings picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws nothing", path.display());
+            println!("the settings saved chats shot is in {}", path.display());
+            app.tabs.active_mut().release_target();
+        }
     }
 }

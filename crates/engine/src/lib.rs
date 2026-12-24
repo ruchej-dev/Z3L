@@ -27,6 +27,7 @@ mod drilling_cmds;
 mod family;
 mod guide;
 pub mod inspect;
+mod interference;
 mod loft_cmds;
 pub mod mesh_cmds;
 mod no_contact;
@@ -84,7 +85,7 @@ pub use drilling_cmds::{
 };
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
-pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
+pub use inspect::{Code, Finding, FindingLocation, FindingObject, Severity, SuggestedCommand, inspect, inspect_with};
 pub use loft_cmds::{
     LoftPathsError, LoftPathsPlan, OBJECT_LOFT_CREATE_ID, OBJECT_LOFT_CREATE_LABEL, OBJECT_LOFT_ENDS_SET_ID,
     OBJECT_LOFT_ENDS_SET_LABEL, OBJECT_LOFT_FROM_PATHS_ID, OBJECT_LOFT_FROM_PATHS_LABEL, OBJECT_LOFT_SECTION_ADD_ID,
@@ -150,10 +151,10 @@ pub use read::{
 };
 pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
-    CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_IES_SET_ID,
-    LIGHT_RIG_CREATE_ID, LightAimSet, LightCreate, LightIesSet, LightParamsSet, LightRigCreate, LightRigPreset,
-    RoomBounds, RoomOpening, RoomSide, SCENE_ENVIRONMENT_SET_ID, SCENE_ROOM_CREATE_ID, SceneActiveCameraSet,
-    SceneEnvironmentSet, SceneRoomCreate,
+    CameraAimSet, CameraCreate, CameraLensSet, CameraLookClear, CameraLookSet, CameraProjectionSet, CameraSizeSet,
+    LIGHT_IES_SET_ID, LIGHT_RIG_CREATE_ID, LightAimSet, LightCreate, LightIesSet, LightParamsSet, LightRigCreate,
+    LightRigPreset, RoomBounds, RoomOpening, RoomSide, SCENE_ENVIRONMENT_SET_ID, SCENE_ROOM_CREATE_ID,
+    SceneActiveCameraSet, SceneEnvironmentSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};
 pub use sweep_cmds::{

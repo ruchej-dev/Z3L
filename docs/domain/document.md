@@ -202,17 +202,65 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 `active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
-While a view looks through an authored camera, the viewport draws that camera's focus target on its
-aim axis with the readable distance, and the cube handle drags the focus distance; *Auto-focus*
-writes the nearest solid hit along the aim ray and *Pick focus* writes the depth of the solid under
-the next viewport click. All three write the same stored `CameraLens::focus` through
-`camera.lens.set`, so no focus target is stored and free view draws no overlay (U227).
+While a view looks through an authored camera and that camera is selected, the viewport draws its
+aim target on its aim axis — the reticle and the cube — with the readable distance and no guide above
+it. A free/ordinary view draws the same aim-target cube, a visible eye ray and live focus label only
+for a selected visible camera; the look-through view keeps its single overlay. Without a selected
+camera, with another node selected, with a hidden camera or with only the document active camera,
+neither view paints the marker or takes a click or drag on it; the U213 dashed render frame stays
+on the look-through view (U242). Dragging the
+cube keeps its target under the cursor 1:1 in the free view; in the look-through view the pointer
+travel is damped so a close surface turns gently. The view cursor ray meets the solid under the
+pointer, else the screen-parallel plane through the current target, and turns the camera about its
+eye through `camera.aim.set`, while the focus distance follows the target along the new aim ray
+through `camera.lens.set`, one edit scope and one undo entry per drag; an extreme or behind-view
+target is ignored, Escape rolls the drag back, and the view and selection stay. When that camera is
+selected a separate aim-target ring appears around the centre and focuses on the solid under the
+pointer without rotating the camera; after release the ring stays at the chosen screen point as
+view state until the camera or view changes or a reset runs. *Auto-focus* writes the nearest solid
+hit along the aim ray, *Pick focus* writes the depth of the solid under the next viewport click, and
+*Focus under cursor* (also the `F` key in the camera view, which keeps Frame all elsewhere) writes
+the depth of the solid under the pointer already over the view. All write the same stored
+`CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored
+(U227, U232, U235, U236, U237, U238, U242). Dragging the card's Focal length, F-stop, Sensor height or
+Focus field commits live through `camera.projection.set` or `camera.lens.set` inside one edit scope
+per gesture, so the viewport follows the drag (Escape restores the pre-gesture value with no undo
+entry; release leaves one undo entry), while the orthographic height, pixel frame and aim stay
+on-release (U239). The viewport camera card's Lens section carries a per-leaf `Depth-of-field preview`
+view switch (U240): off by default, active only while that leaf looks through an authored perspective
+camera with a non-pinhole lens, blurring the viewport image on the renderer's optional depth-of-field
+pass from the same document lens numbers while the U213 frame and the focus overlays stay sharp; the
+final render, the scene file and a split neighbour are untouched. The viewport omits an authored camera's own figure
+only when that view actually looks through it, by id, never by a coincident eye; changing the
+look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
+joins the same selection halo as other selected objects, and a free render orbit follows the
+document camera's projection and lens so a focus edit reaches the next render (U232, U235).
 
-The camera card's *Camera presets* section lists a built-in table of camera and phone lenses
-(`model::CAMERA_PRESETS`), each carrying its sensor height, focal length, f-stop, default focus and
-frame size as rounded public photographic facts; applying one dispatches projection, lens and frame
-in one edit scope and one undo entry, while the maker's own values stay editable and any mix that
-matches no row reads as *Custom* — no preset id is stored in the document (U228).
+The camera card's *Camera presets* row is an ordinary dropdown list of a built-in table of camera
+and phone lenses (`model::CAMERA_PRESETS`), with an optional search field inside the popup; each row
+carries its sensor height, focal length, f-stop, default focus and frame size as rounded public
+photographic facts. Applying one dispatches projection, lens and frame in one edit scope and one undo
+entry, while the maker's own values stay editable and any mix that matches no row reads as *Custom*
+— no preset id is stored in the document (U228, U232).
+
+Beside the optical fields a camera carries an optional physical look profile (`model::CameraLook`,
+schema 63). It is stored inline on the `CameraNode` and separated from projection, lens and frame:
+a linear 3×3 colour matrix (CFA/body bias), a five-point monotone tone curve, a radial vignette
+`{strength, radius, falloff}`, a lens transmission ratio `tau` in `(0, 1]` (T-stop is derived as
+`f / sqrt(tau)` and never changes depth of field), deterministic grain `{luminance, chroma, size}`
+and an optional provenance label. Absent or identity is the neutral picture, byte-for-byte the
+render before looks existed. `camera.look.set` and `camera.look.clear` each write one revision and
+one undo entry; hostile channels or a non-monotone curve are refused. The built-in profiles in
+`model::LOOK_PRESETS` are generic clean-room looks (natural, warm print, cool clear, high contrast,
+muted matte, monochrome), not manufacturer tables; applying one writes the values inline, so a
+saved scene renders the same picture everywhere and no profile id is a lookup key. The camera
+card draws one folded *Look* section with an off/generic combo, a `Current:` readout, a T-stop note
+when transmission is below one and a final-render-only hint; the Render place Adjust tab shows the
+active look read-only and Reset adjustments never clears it. The final render applies the look as
+a camera-owned base layer before the user's Adjust trims (matrix and transmission in linear light,
+tone curve after the filmic curve, vignette, then deterministic display-referred grain after
+denoise); the realtime viewport stays linear and untouched (`ADR 0406`). The Render metadata
+(version 3) records the effective look channels.
 
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
 view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
@@ -424,3 +472,22 @@ At minimum:
    document.
 2. How to synchronise the scene with a real database when the mock file is replaced by one.
 3. Whether the scene should store a snapshot of the material name for the card when the catalogue is unavailable.
+
+### 7.1. Interference findings and non-blocking command warnings
+
+The geometric interference pass measures the scene's panels, geometry bodies, resolved hardware
+instances and fastener model copies through the existing contact/shape port (no second collision
+engine, ADR 0410). A touch at or below the document's micrometre is contact and silent; a tool-marked
+body passes through; a hardware body inside a panel is permitted only where a declared cutout, groove,
+milling, derived bore or contact-cutline cutout removes that volume. A pair's finding carries the
+document ids, object descriptors (`id`, `name`, `class`, `kind`) and a world location (`min_mm`,
+`max_mm`, `center_mm`, `depth_mm`, `normal`, capped `points_mm` and `approximate` when a coarse box
+fallback answered). `hardware_inside_panel` and `hardware_overlap` join `body_overlap`.
+
+Manual edits (`node.placement.set`/`set_many`, `panel.resize`, `panel.create`, `catalogue.insert` and
+instance moves) do not refuse an overlap: they land once and report the overlap as a non-blocking
+Warning in the command outcome, batch report and MCP answer, with `effect: landed`, `failed: false`
+and one undo entry. Structural validation, class gates and impossible geometry still refuse. The
+visible **Check scene** action runs the same scene-wide pass, opens the Findings list and highlights
+the first finding's nodes; it writes nothing. Exact shared volume, installation kinematics and
+assembly-sequence checks are out of scope.

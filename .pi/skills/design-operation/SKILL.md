@@ -16,6 +16,10 @@ gesture costs. This is the procedure for one operation — a tool, its methods a
 takes the place in the inventory from the `place-capability` skill and the surface rules from
 `ui-design`; it owns the state machine between them.
 
+Before the brief, do steps 1 and 2 of the `ui-design` skill: the maker's task and what already
+exists. Then walk the operation as the maker: where the eyes are (usually on the model), what the
+left hand presses, what happens on a repeat (the tool keeps its last values).
+
 ## The five-line brief
 
 The design skill's decomposition is the form; fill every line in our words before code:

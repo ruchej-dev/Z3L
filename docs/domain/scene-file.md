@@ -146,7 +146,7 @@ The `scene.json` entry is the envelope:
 - selection, hover, open containers, viewport navigation, grid, shading, projection and the work
   plane;
 - window layout, panel sizes, the list of recently opened files;
-- credentials, endpoints, conversations and any assistant state. Chat image attachments live only
+- credentials, endpoints, conversations and any assistant state. Chat transcripts are local sidecars under the OS data directory (ADR 0402): one directory per session with `meta.json` and append-only `transcript.jsonl`, never inside a scene, the repository, settings or a log; image bytes are never stored. Chat image attachments live only
   in the turn and its request: the prompt allows up to four PNG, JPEG or WebP files of at most 8 MiB
   each and 4096 pixels a side, sent to an OpenAI-compatible endpoint as base64 `image_url` data URLs;
   the agent-process (ACP) backend refuses attachments plainly, and a model or endpoint that cannot

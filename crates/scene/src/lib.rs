@@ -35,7 +35,10 @@ use geom::{Aabb, DMat4, DQuat, DVec2, DVec3, DVec4, MeshData};
 use model::Id;
 use units::Length;
 
-use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope, ray_hit_product_envelope_edges};
+use crate::ray::{
+    ray_collect_drawable_hits, ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope,
+    ray_hit_product_envelope_edges,
+};
 
 pub mod band;
 pub mod camera;
@@ -46,7 +49,7 @@ pub mod ray;
 pub use band::{BandCoverage, NdcRect};
 pub use camera::{
     Camera, CameraError, DEFAULT_FOV_Y, MAX_DISTANCE_MM, MAX_PITCH, MIN_DISTANCE_MM, MIN_PITCH, POLE_TOLERANCE,
-    Projection, ProjectionToggle, canonical_up,
+    Projection, ProjectionToggle, canonical_up, circle_of_confusion, confusion_in_pixels, confusion_scale,
 };
 pub use decor::{
     Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, FibreAxis,
@@ -57,6 +60,9 @@ pub use environment::{
     MAX_HDRI_SIDE, Sky, SkyError, parse_hdr,
 };
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
+
+/// The most solid crossings a focus drag keeps from one aim ray (U232).
+pub const MAX_SOLID_HITS: usize = 64;
 
 /// Gamma-space colour of a selected line chain.
 ///
@@ -1892,6 +1898,29 @@ impl SceneFrame {
             }
         }
         nearest.is_finite().then_some(nearest)
+    }
+
+    /// Every distance along `ray` where it crosses a solid body, nearest first, deduplicated.
+    ///
+    /// A light's pane is a source and not a surface, exactly as in [`SceneFrame::solid_hit_distance`].
+    /// At most [`MAX_SOLID_HITS`] distances are returned, so a pathological mesh cannot make a
+    /// focus drag allocate without bound (U232).
+    pub fn solid_hit_depths(&self, ray: Ray) -> Vec<f64> {
+        let mut hits = Vec::new();
+        for drawable in &self.drawables {
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
+            ray_collect_drawable_hits(ray, drawable, &mut hits);
+            if hits.len() > MAX_SOLID_HITS * 4 {
+                hits.sort_by(f64::total_cmp);
+                hits.truncate(MAX_SOLID_HITS * 4);
+            }
+        }
+        hits.sort_by(f64::total_cmp);
+        hits.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-3);
+        hits.truncate(MAX_SOLID_HITS);
+        hits
     }
 
     /// A copy of the frame with every selected drawable and line chain highlighted for picking

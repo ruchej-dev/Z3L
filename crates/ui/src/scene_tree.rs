@@ -753,18 +753,37 @@ fn search_controls(
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let button = ui.add_enabled(can_find, egui::Button::new(Message::FindInTree.text(lang)));
-            let button = if can_find {
-                button.on_hover_text(Message::FindInTreeHint.text(lang))
+            let hint = if can_find {
+                Message::FindInTreeHint.text(lang).to_owned()
             } else {
-                button.on_disabled_hover_text(Message::SelectNodeInTree.text(lang))
+                Message::SelectNodeInTree.text(lang).to_owned()
             };
+            let button =
+                if can_find { button.on_hover_text(hint.clone()) } else { button.on_disabled_hover_text(hint.clone()) };
+            crate::targets::register_control(
+                ui.ctx(),
+                crate::targets::ids::CONTROL_FIND_IN_TREE,
+                Message::FindInTree.text(lang),
+                can_find,
+                Some(hint),
+                &button,
+            );
             find = button.clicked();
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut filter.search)
                         .id(egui::Id::unique(TREE_SEARCH_ID))
                         .hint_text(Message::TreeSearchHint.text(lang))
                         .desired_width(ui.available_width()),
+                );
+                crate::targets::register_field(
+                    ui.ctx(),
+                    crate::targets::ids::FIELD_TREE_FILTER,
+                    Message::TreeSearchHint.text(lang),
+                    filter.search.clone(),
+                    true,
+                    Some(Message::TreeSearchHint.text(lang).to_owned()),
+                    &search,
                 );
             });
         });
@@ -1284,6 +1303,7 @@ impl RowKey {
 /// scrolls sideways and every level keeps the column a maker reads (U157).
 fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFlags, toggles: bool) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(TOGGLE_GLYPH + 2.0);
+    let label_text = label.text().to_owned();
     let node = key.node();
     let hidden = node.is_some_and(|id| flags.is_hidden(id));
     let locked = node.is_some_and(|id| flags.is_locked(id));
@@ -1309,6 +1329,28 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
     let label_right = (rect.right() - reserved).max(rect.left());
     let label_rect = egui::Rect::from_min_max(rect.min, egui::pos2(label_right, rect.bottom()));
     let response = ui.interact(label_rect, row_id, Sense::click_and_drag());
+    let (target_id, value) = match key {
+        RowKey::Node(id) => {
+            let mut state = Vec::new();
+            if role.picked {
+                state.push("selected");
+            }
+            if hidden {
+                state.push("hidden");
+            }
+            if locked {
+                state.push("locked");
+            }
+            (format!("ui.tree.node.{}", id.get()), (!state.is_empty()).then(|| state.join(",")))
+        }
+        RowKey::Group(group) => (format!("ui.tree.group.{}", group.slot()), None),
+    };
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(target_id, label_text, crate::targets::TargetKind::Row)
+            .maybe_value(value)
+            .rect(rect.is_positive().then_some(rect)),
+    );
     let hovered = ui.rect_contains_pointer(rect);
     let visuals = ui.style().interact_selectable(&response, role.picked);
     // The wash covers the toggles' cells too, so a hovered row reads as one row rather than as a

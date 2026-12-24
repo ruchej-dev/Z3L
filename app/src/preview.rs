@@ -38,7 +38,7 @@ use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camer
 ///
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
-pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
     let configuration = egui_wgpu::WgpuConfiguration::default();
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
@@ -48,6 +48,37 @@ pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
         egui_wgpu::RendererOptions::PREDICTABLE,
     ))
     .map_err(|error| format!("this machine has no GPU adapter to draw a picture with: {error}"))
+}
+
+/// In tests the device and queue are shared by every GPU test in the binary (Y62): parallel tests
+/// each creating and tearing down an adapter/device crashed the driver. Each call still gets its
+/// own egui renderer so one test's texture ids cannot collide with another's.
+#[cfg(test)]
+pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
+    crate::gpu_lock::test_serial();
+    static SHARED: std::sync::OnceLock<Result<egui_wgpu::RenderState, String>> = std::sync::OnceLock::new();
+    let base = SHARED.get_or_init(create_render_state);
+    let base = base.as_ref().map_err(Clone::clone)?;
+    Ok(egui_wgpu::RenderState {
+        adapter: base.adapter.clone(),
+        available_adapters: base.available_adapters.clone(),
+        instance: base.instance.clone(),
+        device: base.device.clone(),
+        queue: base.queue.clone(),
+        target_format: base.target_format,
+        renderer: std::sync::Arc::new(eframe::egui::mutex::RwLock::new(egui_wgpu::Renderer::new(
+            &base.device,
+            base.target_format,
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        ))),
+    })
+}
+
+/// A fresh windowless device for the running program.
+#[cfg(not(test))]
+pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    create_render_state()
 }
 
 /// The shell's previewer: one windowless device, and whatever session it is handed.
@@ -199,6 +230,7 @@ mod tests {
         png.len() > 8 + 25 + 12 && png.windows(4).any(|chunk| chunk == b"IDAT")
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_picture_of_the_scene_has_the_size_the_tool_asked_for_and_draws_something() {
         let Some(state) = render_state().ok() else {
@@ -223,6 +255,7 @@ mod tests {
         }
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_preview_request_accepts_only_and_hide_and_refuses_an_unknown_id() {
         let session = match crate::scene_build::demo_session() {
@@ -272,6 +305,7 @@ mod tests {
         assert_ne!(shown.image(), hidden.image(), "isolating and hiding the same node draw two pictures");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_scene_the_kernel_cannot_build_is_the_sentence_the_tool_returns() {
         // The port answers a refusal, never a panic: a session is handed over and the draw decides.
@@ -377,6 +411,7 @@ mod tests {
         total.map(|sum| sum / count.max(1.0))
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_materials_decor_picture_reaches_the_offscreen_preview() {
         // X165: the preview evaluated its frame with no picture source, so a record whose colour is
@@ -407,6 +442,7 @@ mod tests {
         assert!(red > green + 40.0 && red > blue + 40.0, "the red scan colours the preview: {red}, {green}, {blue}");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_viewport_preview_and_the_final_render_agree_on_one_matte_board() {
         // X165: the two renderers share one light scale and one film curve. A matte board under a
@@ -461,7 +497,7 @@ mod tests {
             r#final::Input {
                 frame: &frame,
                 camera,
-                revision: session.project().revision().get(),
+                revisions: r#final::Revisions::at(session.project().revision().get()),
                 light_ids: &r#final::LightIds::default(),
             },
             &settings,
@@ -512,6 +548,7 @@ mod tests {
         (session, size)
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_headless_frame_with_a_device_saves_the_active_cameras_picture_and_leaves_the_document_alone() {
         // U180: the shell's *Save viewport picture* action draws the active tab's viewport picture

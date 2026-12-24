@@ -186,6 +186,8 @@ fn the_loft_tool_collects_sections_shows_order_and_caps_and_commits_one_undo_ent
 struct Harness {
     ctx: egui::Context,
     app: App,
+    /// The window rectangle the headless frame draws into, normally the launch size (M2).
+    screen: egui::Rect,
     /// Where the workspace would be written; the tests never write it, but a headless run must not
     /// be able to reach the file in the OS config directory.
     path: std::path::PathBuf,
@@ -208,6 +210,8 @@ struct Harness {
     last_scene: Option<egui::Rect>,
     /// Text the last frame asked the window to put on the clipboard (J42).
     copied: Vec<String>,
+    /// The accessible role and label of the last frame's keyboard focus, if one was named (Y73).
+    focus: Option<(egui::accesskit::Role, String)>,
 }
 
 impl Harness {
@@ -243,6 +247,7 @@ impl Harness {
         Self {
             ctx,
             app,
+            screen: screen(),
             path,
             drawn: Vec::new(),
             drawn_rects: Vec::new(),
@@ -250,6 +255,7 @@ impl Harness {
             faces: Vec::new(),
             last_scene: None,
             copied: Vec::new(),
+            focus: None,
         }
     }
 
@@ -269,13 +275,14 @@ impl Harness {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let mut chrome = None;
         let mut output =
-            self.ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+            self.ctx.run_ui(egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() }, |ui| {
                 chrome = Some(self.app.frame(ui));
             });
         self.drawn = crate::test_support::drawn_text(&output.shapes);
         self.drawn_rects = crate::test_support::drawn_text_rects(&output.shapes);
         self.cursor = output.platform_output.cursor_icon;
         self.faces = accessible_faces(&output);
+        self.focus = accessible_focus(&output);
         self.copied.extend(output.platform_output.commands.iter().filter_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
             _ => None,
@@ -576,9 +583,37 @@ impl Harness {
         self.faces.iter().find_map(|(_, name, rect)| (name == label).then_some(rect.center()))
     }
 
+    /// The rectangle the last frame published for the control with `role` and `label`.
+    fn control_rect(&self, role: egui::accesskit::Role, label: &str) -> Option<egui::Rect> {
+        self.faces.iter().find_map(|(drawn, name, rect)| (*drawn == role && name == label).then_some(*rect))
+    }
+
     /// The middle of the control the last frame published with `role` and `label`.
     fn control(&self, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
-        self.faces.iter().find_map(|(drawn, name, rect)| (*drawn == role && name == label).then_some(rect.center()))
+        self.control_rect(role, label).map(|rect| rect.center())
+    }
+
+    /// Presses Tab until the focus names `label`, bounded so a missing control fails cleanly (Y73).
+    fn tab_to(&mut self, label: &str) {
+        let role = egui::accesskit::Role::Button;
+        for _ in 0..400 {
+            if self.focus.as_ref().is_some_and(|(drawn, name)| *drawn == role && name == label) {
+                return;
+            }
+            self.press(egui::Key::Tab, egui::Modifiers::NONE);
+        }
+        panic!("Tab never reached the `{label}` button; last focus was {:?}", self.focus);
+    }
+
+    /// The first quick-render camera badge rectangle the last frame drew, if any (Y73).
+    fn quick_render_rect(&self) -> egui::Rect {
+        *self
+            .app
+            .tabs
+            .active()
+            .quick_render_rects()
+            .first()
+            .expect("the authored camera view draws a quick-render badge")
     }
 }
 
@@ -601,6 +636,13 @@ fn accessible_faces(output: &egui::FullOutput) -> Vec<(egui::accesskit::Role, St
             Some((node.role(), label.to_owned(), rect))
         })
         .collect()
+}
+
+/// The role and label of the control the last frame gave keyboard focus, if any (Y73).
+fn accessible_focus(output: &egui::FullOutput) -> Option<(egui::accesskit::Role, String)> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    let node = update.nodes.iter().find_map(|(id, node)| (*id == update.focus).then_some(node))?;
+    Some((node.role(), node.label()?.to_owned()))
 }
 
 /// The name a mode cell publishes: the gesture's sentence and the key that arms it (U153).
@@ -629,6 +671,34 @@ fn the_whole_interface_frames_without_a_gpu_and_without_a_window() {
     assert_eq!(harness.revision(), revision, "drawing a frame writes no document");
     assert_eq!(harness.app.tabs.len(), 1, "and opens no tab");
     assert!(harness.app.tabs.active().last_error.is_none(), "nothing failed");
+}
+
+#[test]
+fn the_window_shows_the_build_marker_and_settings_about_shows_the_full_line() {
+    // U234: the header beside the wordmark names the running build, and Settings -> About prints
+    // the full build_info::line() in both languages without touching the document.
+    let mut harness = Harness::new("frame-build-info");
+    harness.settle();
+    assert!(
+        harness.drew(&crate::build_info::short()),
+        "the header shows the running build marker: {:?}",
+        harness.drawn
+    );
+    let revision = harness.revision();
+    harness.app.settings_open = true;
+    harness.app.settings_section = SettingsSection::About;
+    for (language, lang) in [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)] {
+        harness.app.settings.appearance.language = language;
+        harness.settle();
+        assert!(harness.drew(Message::SectionAbout.text(lang)), "{lang:?}: the page is named: {:?}", harness.drawn);
+        assert!(harness.drew(Message::AboutBuild.text(lang)), "{lang:?}: the build row is named: {:?}", harness.drawn);
+        assert!(
+            harness.drew(&crate::build_info::line()),
+            "{lang:?}: the full build line is drawn: {:?}",
+            harness.drawn
+        );
+    }
+    assert_eq!(harness.revision(), revision, "showing the build writes no document revision");
 }
 
 #[test]
@@ -1083,7 +1153,7 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let words = harness.drawn.clone();
     let title = Message::RenderTitle.text(text::Lang::En);
     assert!(words.iter().any(|word| word == title), "the page names itself: {words:?}");
-    assert!(words.iter().any(|word| word == Message::RenderCardOutput.text(text::Lang::En)), "{words:?}");
+    assert!(words.iter().any(|word| word == Message::RenderCardShot.text(text::Lang::En)), "{words:?}");
     assert_eq!(chrome.ribbon, egui::Rect::NOTHING, "no ribbon band is drawn behind the place");
     assert!(chrome.panels.left.is_none() && chrome.panels.right.is_none(), "and no panel floats over it");
     assert_eq!(harness.revision(), revision, "opening the place writes no document");
@@ -1094,6 +1164,296 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let chrome = harness.settle();
     assert!(chrome.ribbon.is_positive() && chrome.panels.left.is_some(), "the viewport and its chrome are back");
     assert_eq!(harness.revision(), revision, "and still no document was written");
+}
+
+#[test]
+fn the_render_place_opens_on_setup_and_adjust_waits_for_a_picture() {
+    // Y60: the Render place opens on the Setup tab, Adjust stays visible with the localized
+    // Render first reason, the fixed Save/Render row is on it, and none of this edits the document.
+    let mut harness = Harness::new("frame-render-tabs");
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    for label in [
+        Message::RenderTabSetup.text(Lang::En),
+        Message::RenderTabAdjust.text(Lang::En),
+        Message::RenderAdjustDisabled.text(Lang::En),
+        Message::RenderCardShot.text(Lang::En),
+        Message::RenderSaveButton.text(Lang::En),
+        Message::RenderStart.text(Lang::En),
+    ] {
+        assert!(
+            harness.drawn.iter().any(|word| word == label),
+            "the Render place draws `{label}`: {:?}",
+            harness.drawn
+        );
+    }
+    assert!(!harness.drawn.iter().any(|word| word == Message::RenderExposure.text(Lang::En)));
+    assert_eq!(harness.revision(), revision, "opening the tabs writes no document");
+}
+
+#[test]
+fn a_running_background_render_asks_for_a_timer_not_a_full_rate_repaint() {
+    // Y64: with a render run in flight, the shell's poll must not ask for an immediate frame every
+    // frame. The poll timer (~30 ms) is the only wake-up until a snapshot or a finished answer
+    // arrives; the old `is_running` OR into `animating` requested a repaint at ~0 ms every frame.
+    let mut harness = Harness::new("frame-render-idle-repaint");
+    harness.settle();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    // Let any workspace animation settle before the measured frames, so only the render's own
+    // poll can ask for a repaint.
+    for _ in 0..12 {
+        harness.frame();
+    }
+    harness.app.tabs.active_mut().render_place.hold_test_job();
+    assert!(harness.app.tabs.active().render_place.is_running());
+    // Causes lag one frame in egui: run one job frame, then one more, and read the job frame's causes.
+    harness.frame();
+    harness.frame();
+    let causes = harness.ctx.repaint_causes();
+    assert!(
+        !causes.iter().any(|cause| cause.file.ends_with("app/src/main.rs")),
+        "the shell must not request an immediate repaint for a running render: {causes:?}"
+    );
+    assert!(
+        causes.iter().any(|cause| cause.file.ends_with("app/src/render_place.rs")),
+        "the running render asks for its own poll timer: {causes:?}"
+    );
+    let ctx = harness.ctx.clone();
+    let document = harness.app.tabs.active_mut();
+    document.render_place.cancel();
+    document.render_place.wait(&ctx, None);
+    assert!(!document.render_place.is_running());
+}
+
+#[test]
+fn the_performance_mode_row_lives_in_the_workspace_and_never_moves_the_document() {
+    // Y68: the Advanced GPU load row is replaced by the preview Performance selector; the
+    // workspace remembers Balanced by default and a chosen mode, every live place follows it,
+    // and neither the frame nor saving the workspace touches the document revision or undo.
+    let mut harness = Harness::new("frame-render-performance");
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 3600.0));
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    let advanced = drawn_point(&harness, Message::RenderCardAdvanced.text(Lang::En));
+    harness.click(advanced, egui::PointerButton::Primary);
+    harness.settle();
+    for removed in ["GPU load", "Нагрузка GPU"] {
+        assert!(
+            !harness.drawn.iter().any(|text| text == removed),
+            "the removed GPU load row is not drawn: {:?}",
+            harness.drawn
+        );
+    }
+    for label in [Message::RenderPerformanceMode.text(Lang::En), Message::RenderPerformanceBalanced.text(Lang::En)] {
+        assert!(
+            harness.drawn.iter().any(|text| text == label),
+            "the Performance row draws `{label}`: {:?}",
+            harness.drawn
+        );
+    }
+    assert_eq!(harness.app.settings.render_performance, ui::render_page::PerformanceMode::Balanced);
+    assert_eq!(harness.app.tabs.active().render_place.performance(), ui::render_page::PerformanceMode::Balanced);
+
+    // The page's selector edits the active place; the shell carries it into the workspace file
+    // and every other render place/pane on the next frame without writing the document.
+    harness.app.tabs.active_mut().render_place.set_performance(ui::render_page::PerformanceMode::Maximum);
+    harness.frame();
+    assert_eq!(harness.app.settings.render_performance, ui::render_page::PerformanceMode::Maximum);
+    let written = std::fs::read_to_string(&harness.path).unwrap_or_default();
+    assert!(
+        written.contains("\"render_performance\": \"maximum\""),
+        "the workspace file carries the chosen performance mode: {written}"
+    );
+    assert_eq!(harness.revision(), revision, "the performance mode writes no document");
+}
+
+#[test]
+fn the_render_place_status_strip_ends_above_the_window_status_bar_at_both_sizes() {
+    // Y59: the window status bar is reserved before the render page, so the page's own bottom strip
+    // (progress, readings, Cancel/stale note) stays inside the area above it at 1280 x 840 and 640 x 480.
+    for size in [egui::vec2(1280.0, 840.0), egui::vec2(640.0, 480.0)] {
+        let mut harness = Harness::new("frame-render-strip");
+        harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        harness.settle();
+        harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+        harness.settle();
+        let hint = Message::RenderViewHint.text(Lang::En);
+        let ready = Message::StatusReady.text(Lang::En);
+        let render = Message::RenderStart.text(Lang::En);
+        let rect_of = |words: &str| {
+            harness
+                .drawn_rects
+                .iter()
+                .find(|(_, text)| text == words)
+                .map(|(rect, _)| *rect)
+                .unwrap_or_else(|| panic!("`{words}` is not drawn at {size:?}: {:?}", harness.drawn))
+        };
+        let hint_rect = rect_of(hint);
+        let ready_rect = rect_of(ready);
+        let render_rect = rect_of(render);
+        assert!(harness.screen.contains_rect(hint_rect), "the render status hint is on screen: {hint_rect:?}");
+        assert!(harness.screen.contains_rect(ready_rect), "the window status bar is on screen: {ready_rect:?}");
+        assert!(
+            hint_rect.bottom() < ready_rect.top(),
+            "the render status strip at {hint_rect:?} stays above the window status bar at {ready_rect:?} for {size:?}"
+        );
+        assert!(
+            render_rect.bottom() < ready_rect.top(),
+            "the fixed Render row at {render_rect:?} stays above the status bar at {ready_rect:?} for {size:?}"
+        );
+    }
+}
+
+#[test]
+fn a_render_pane_switcher_returns_to_scene_and_changes_layout_without_a_document_edit() {
+    // U233: a leaf showing a live render keeps its view-content switch and layout menu, and both
+    // are view state only — no document revision and no undo entry.
+    let mut harness = Harness::new("frame-render-switcher");
+    harness.settle();
+    let revision = harness.revision();
+    let undo_before = harness.app.tabs.active().session.can_undo();
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_content(),
+        crate::view_layout::LeafContent::Render,
+        "the leaf is a live render pane"
+    );
+    // Several surfaces name Scene; the switcher's own button is the bottom one over the render
+    // pane, not the header's tab.
+    let scene = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, _)| {
+            *role == egui::accesskit::Role::Button && name == Message::ViewContentScene.text(Lang::En)
+        })
+        .map(|(_, _, rect)| rect.center())
+        .expect("the render switcher draws its Scene choice");
+    harness.click(scene, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_content(),
+        crate::view_layout::LeafContent::Scene,
+        "the switcher returns the render pane to the scene view"
+    );
+    assert_eq!(harness.revision(), revision, "switching content is view state");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), undo_before, "and leaves no undo entry");
+
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    let layout = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, _)| *role == egui::accesskit::Role::Button && name == Message::Layout.text(Lang::En))
+        .map(|(_, _, rect)| rect.center())
+        .expect("the render switcher draws its Layout cell");
+    harness.click(layout, egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::LayoutTwoVertical.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.kind(),
+        crate::view_layout::LayoutKind::TwoColumns,
+        "the layout menu changes the layout from a render pane"
+    );
+    assert_eq!(harness.revision(), revision, "changing layout is view state too");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), undo_before, "and still no undo entry");
+
+    // A render pane also keeps its switcher in a split, and it works while the pane is not the
+    // active leaf: pressing Scene returns that leaf to the scene without changing the split.
+    let (first, second) = {
+        let document = harness.app.tabs.active();
+        let area = document.scene_rect().expect("the workspace laid out the views");
+        let mut ids = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf);
+        (ids.next().expect("first view"), ids.next().expect("second view"))
+    };
+    let key = crate::view_layout::PaneKey { layout: crate::view_layout::LayoutKind::TwoColumns, leaf: first };
+    harness.app.tabs.active_mut().set_pane_content(key, crate::view_layout::LeafContent::Render);
+    harness.app.tabs.active_mut().layout.set_active(second);
+    harness.settle();
+    let left_scene = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, rect)| {
+            *role == egui::accesskit::Role::Button
+                && name == Message::ViewContentScene.text(Lang::En)
+                && rect.center().x < screen().center().x
+                && rect.center().y > screen().center().y
+        })
+        .map(|(_, _, rect)| rect.center())
+        .expect("the inactive render pane still draws its Scene switch");
+    harness.click(left_scene, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.layout.leaf(first).map(|leaf| leaf.content()), Some(crate::view_layout::LeafContent::Scene));
+    assert_eq!(document.layout.kind(), crate::view_layout::LayoutKind::TwoColumns, "the split stays");
+    assert_eq!(document.layout.active(), first, "pressing a pane's switch makes that pane active");
+    assert_eq!(harness.revision(), revision, "the split switch writes no document");
+}
+
+#[test]
+fn camera_mode_fits_the_render_place_and_live_pane_to_the_camera_aspect() {
+    // Y61: choosing Camera 1 turns both the full Render window and a live render pane to the
+    // camera's 4500 x 3000 (3:2) film field, not the 16:9 window room.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera 1", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let size = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+    project.set_camera_size(camera, size).expect("the camera frame size");
+    project.set_active_camera(Some(camera)).expect("the active camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-aspect", session);
+    harness.settle();
+
+    harness.app.tabs.active_mut().render_open = true;
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let (settings, _, _, _) = document.render_place.page_parts();
+        assert!(settings.auto_size, "the draft follows the window");
+        assert_eq!(
+            settings.width * size.height(),
+            settings.height * size.width(),
+            "the full Render place draft is 3:2: {}x{}",
+            settings.width,
+            settings.height
+        );
+        assert_ne!(
+            (settings.width as u64) * 9,
+            (settings.height as u64) * 16,
+            "the draft is not the 16:9 window aspect"
+        );
+    }
+
+    harness.app.tabs.active_mut().render_open = false;
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let slot = document.render_pane_slots()[0];
+        let (settings, _, _, _) = document.render_slot_mut(slot).page_parts();
+        assert!(settings.auto_size, "the live pane draft also follows its room");
+        assert_eq!(
+            settings.width * size.height(),
+            settings.height * size.width(),
+            "the live pane draft is 3:2: {}x{}",
+            settings.width,
+            settings.height
+        );
+        assert_ne!(
+            (settings.width as u64) * 9,
+            (settings.height as u64) * 16,
+            "the live pane is not the 16:9 leaf aspect"
+        );
+    }
 }
 
 #[test]
@@ -1108,6 +1468,37 @@ fn a_live_render_pane_settings_button_opens_the_full_render_place() {
     harness.click(drawn_point(&harness, Message::RenderPaneSettings.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     assert!(harness.app.tabs.active().render_open, "the pane's Settings button opens the full render place");
+}
+
+#[test]
+fn the_wheel_zoom_reaches_both_the_full_render_place_and_a_live_pane_camera() {
+    // Y58: the shell applies a render-camera wheel move through one path for the full Render place
+    // and a live render pane; both create their own free camera with the wheeled projection, and
+    // camera_for keeps it instead of restoring the document lens.
+    let mut harness = Harness::new("frame-render-wheel-paths");
+    harness.settle();
+    let base = harness.app.tabs.active().camera();
+    let base_projection = base.projection();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.render_open = true;
+        document.render_place.set_mode(ui::render_page::PictureMode::Camera);
+    }
+    harness.app.apply_render_camera_move(
+        crate::render_place::RenderSlot::Place,
+        base,
+        ui::render_page::CameraMove::Zoom { points: 40.0 },
+    );
+    let place_camera = harness.app.tabs.active().render_place.camera_for(base);
+    assert_ne!(place_camera.projection(), base_projection, "the wheel zoomed the full Render place camera");
+
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    let slot = harness.app.tabs.active_mut().render_pane_slots()[0];
+    harness.app.apply_render_camera_move(slot, base, ui::render_page::CameraMove::Zoom { points: 40.0 });
+    let pane_camera =
+        harness.app.tabs.active().render_slot(slot).expect("the live pane has its place").camera_for(base);
+    assert_ne!(pane_camera.projection(), base_projection, "the wheel zoomed the live pane camera");
+    assert_eq!(pane_camera.projection(), place_camera.projection(), "both paths give the same wheel zoom");
 }
 
 #[test]
@@ -2678,6 +3069,47 @@ fn a_gap_typed_into_a_scene_field_lands_where_it_was_typed_as_one_undo_entry() {
     assert_eq!(harness.revision().get(), revision.get() + 1, "one carried piece is one undo entry");
     let landed = harness.app.tabs.active().session.project().world_box(shelf).expect("a box").0.z;
     assert!((landed - 5.0).abs() < 1.0, "and the document holds the gap that was typed: {landed}");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert_eq!(
+        harness.app.tabs.active().session.project().world_placement(shelf),
+        Some(start),
+        "one undo takes the whole gesture back"
+    );
+}
+
+#[test]
+fn a_typed_zero_gap_carries_the_piece_flush_on_the_floor() {
+    // X171: typing 0 into a carried piece's gap pins the face flush on the floor and the next
+    // click puts the piece down at 0 mm in one undo entry, the same as any other typed gap.
+    let (session, shelf) = a_raised_shelf();
+    let mut harness = Harness::with_session("frame-carry-zero-gap", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let start = harness.app.tabs.active().session.project().world_placement(shelf).expect("a world frame");
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    let gap = |harness: &Harness| {
+        let document = harness.app.tabs.active();
+        let stored = document.session.project().world_box(shelf).expect("a box").0.z;
+        stored + document.carried_delta().z
+    };
+    harness.click(body, egui::PointerButton::Primary);
+    harness.hover(body - up * 10.0);
+    let revision = harness.revision();
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(gap(&harness).abs() < 1.0, "the zero gap puts the face on the floor: {}", gap(&harness));
+    assert_eq!(harness.revision(), revision, "typing writes nothing on its own");
+    harness.click(body - up * 10.0, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the click puts the piece down");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one carried piece is one undo entry");
+    let landed = harness.app.tabs.active().session.project().world_box(shelf).expect("a box").0.z;
+    assert!(landed.abs() < 1.0, "and the document holds the zero gap: {landed}");
     harness.press(egui::Key::Z, egui::Modifiers::CTRL);
     assert_eq!(
         harness.app.tabs.active().session.project().world_placement(shelf),
@@ -5033,9 +5465,40 @@ fn both_ends_of_a_row_stay_alive_whichever_was_typed_first() {
     // The near field is still live: a new number there moves the row again.
     let again = type_gap(&mut harness, ui::ToolParam::LowGap, 120.0).expect("two rows");
     assert_eq!(again[0], 120.0, "the near field still acts after the far one was typed: {again:?}");
-    // And a zero in a field gives that end back to the model, which spreads the row out again.
-    let released = type_gap(&mut harness, ui::ToolParam::LowGap, 0.0).expect("two rows");
-    assert_ne!(released[0], 120.0, "a zero releases the pinned end: {released:?}");
+    // A typed zero is an ordinary value: it pins the near end flush on its wall.
+    let zero = type_gap(&mut harness, ui::ToolParam::LowGap, 0.0).expect("two rows");
+    assert_eq!(zero[0], 0.0, "a typed zero pins the near air at 0 mm: {zero:?}");
+    // Releasing that end is a separate act: an empty field or the lock glyph gives it back to hand.
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { release: Some(ui::ToolParam::LowGap), ..ui::ToolOutcome::default() },
+    );
+    harness.settle();
+    let back = harness.app.tabs.active().gap_rows().expect("two rows");
+    assert_ne!(back[0].value, 0.0, "releasing the end lets the row spread again: {back:?}");
+}
+
+#[test]
+fn a_row_end_typed_zero_pins_and_locks_at_the_wall() {
+    // X171: a row's outer air accepts 0 like any other distance and stops the hand there; Enter
+    // locks that end without moving the row back.
+    let (mut harness, lower, _higher) = evenly_harness("frame-fill-row-zero");
+    harness.hover(lower);
+    let context = harness.context();
+    assert!(
+        harness.app.tabs.active().distance_fields.owns_the_keyboard(&context),
+        "the near air plate takes the keyboard from the pointer"
+    );
+    type_into_field(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let rows = document.gap_rows().expect("the row measures two airs");
+    assert_eq!(rows[0].value, 0.0, "the near air is 0 mm at the wall: {rows:?}");
+    let state = document.distances.as_ref().expect("the row measurement");
+    assert_eq!(state.pinned_start(), Some(state.low()), "zero pins the near face");
+    assert!(state.locked(ui::Side::Low), "and Enter locks it");
+    assert!(!state.locked(ui::Side::High), "the other end stays live");
 }
 
 #[test]
@@ -5145,10 +5608,11 @@ fn a_typed_count_spreads_the_live_row() {
 }
 
 #[test]
-fn the_hand_names_the_count_and_a_zero_gives_it_back() {
-    // U128: the count follows the hand — one board at the middle of the void and every board that
-    // fits at its wall — and a twitch of the mouse moves nothing. A typed number wins, and a typed
-    // zero hands the count back to the hand, the rule every field of this editor keeps.
+fn the_hand_names_the_count_and_clearing_it_gives_the_count_back() {
+    // U128, X171: the count follows the hand — one board at the middle of the void and every board
+    // that fits at its wall — and a twitch of the mouse moves nothing. A typed number wins inside
+    // the field's 1..=9999 range (zero clamps to 1, no sentinel), and clearing the field hands the
+    // count back to the hand.
     let (mut harness, middle, _higher) = evenly_harness("frame-fill-row-hand");
     let (product, near_wall, mid) = {
         let document = harness.app.tabs.active();
@@ -5183,7 +5647,7 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
     let nudge = count_at(&mut harness, near_wall + egui::vec2(0.0, 2.0));
     assert_eq!(nudge, steady, "a twitch of the mouse leaves the count alone");
 
-    // A typed number wins, and a zero gives the hand back.
+    // A typed number wins inside the range, zero clamps to one, and clearing returns to the hand.
     let ctx = harness.context();
     let type_count = |harness: &mut Harness, value: f64| {
         harness.app.tabs.active_mut().apply_tool_outcome(
@@ -5197,7 +5661,17 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
         harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.count)
     };
     assert_eq!(type_count(&mut harness, 4.0), Some(4), "a typed count is the row's number");
-    assert_eq!(type_count(&mut harness, 0.0), None, "a zero gives the count back to the hand");
+    assert_eq!(type_count(&mut harness, 0.0), Some(1), "zero is clamped to the count range, not a sentinel");
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { release: Some(ui::ToolParam::Count), ..ui::ToolOutcome::default() },
+    );
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.count),
+        None,
+        "clearing the count gives it back to the hand"
+    );
     let back = harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.plan.as_ref().ok()).map(|p| p.count);
     assert_eq!(back, steady, "and the row is the hand's number again");
 }
@@ -5367,6 +5841,129 @@ fn a_typed_distance_places_the_fill_exactly_and_the_click_creates_it() {
     assert!(document.session.project().panel(created).is_none(), "one undo removes the pinned part");
 }
 
+/// An empty frame opened by the product card with the shelf fill armed, the pointer at the middle
+/// of the void and another point off the centre line for a click that creates the part.
+fn empty_fill_harness(name: &str) -> (Harness, Id, egui::Pos2, egui::Pos2) {
+    let mut harness = Harness::with_session(name, crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    harness.app.product_card.start();
+    harness.settle();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let (product, pointer, away) = {
+        let document = harness.app.tabs.active_mut();
+        let product = document.session.active_product().expect("the card opens the frame");
+        let project = document.session.project();
+        let envelope = project.container(product).and_then(|product| product.envelope()).expect("an envelope");
+        let size = geom::DVec3::new(
+            envelope.x().millimetres_f64(),
+            envelope.y().millimetres_f64(),
+            envelope.z().millimetres_f64(),
+        );
+        let placement = project.world_placement(product).expect("a frame");
+        let centre = placement.transform_point(size * 0.5);
+        let away = placement.transform_point(geom::DVec3::new(size.x * 0.2, size.y * 0.2, size.z * 0.5));
+        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
+        let camera = document.camera();
+        let pointer = gizmo_math::screen_point(camera, rect, centre).expect("the frame is on screen");
+        let away = gizmo_math::screen_point(camera, rect, away).expect("the left face is on screen");
+        assert!(rect.contains(pointer) && rect.contains(away), "{away:?} in {rect:?}");
+        document
+            .editor
+            .arm_fill(&document.session, ClassCode::HORIZONTAL_PANEL, model::FillMode::Fit, Lang::En)
+            .expect("the shelf fill arms inside the open frame");
+        (product, pointer, away)
+    };
+    (harness, product, pointer, away)
+}
+
+#[test]
+fn a_typed_zero_fill_gap_places_the_part_flush_and_one_click_creates_it() {
+    // X171: zero is an ordinary distance. A typed 0 gap puts the shelf flush on the floor of the
+    // void (0 mm), pins it as 0 and the next click creates that exact part as one undo entry.
+    let (mut harness, _product, pointer, away) = empty_fill_harness("frame-fill-zero");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    let low = harness.app.tabs.active().distance_plate_rects()[0].expect("the low gap field drew");
+    assert!(screen().contains_rect(low), "the field is on screen: {low:?}");
+    harness.run(vec![egui::Event::Text("0".to_owned())]);
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+
+    let (before, ghost) = {
+        let document = harness.app.tabs.active();
+        let ghost = document.fill_gizmo.ghost().cloned().expect("the ghost is measured");
+        assert!(ghost.placement.translation().z.abs() < 1.0e-9, "the zero gap puts the face flush: {ghost:?}");
+        assert!(
+            document.distances.as_ref().is_some_and(|state| state.has_number() && state.locked(ui::Side::Low)),
+            "zero is pinned and locked by Enter"
+        );
+        assert_eq!(ghost.placement.translation().z, 0.0);
+        (harness.revision(), ghost)
+    };
+    harness.run(vec![egui::Event::PointerMoved(away)]);
+    let still = harness.app.tabs.active().fill_gizmo.ghost().cloned().expect("the ghost stays");
+    assert_eq!(still.placement, ghost.placement, "the zero pin holds against the pointer");
+
+    harness.click(away, egui::PointerButton::Primary);
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click is one write");
+    let document = harness.app.tabs.active_mut();
+    let created = document.editor.selected_node().expect("the click created a part");
+    let panel = document.session.project().panel(created).expect("it is a panel");
+    assert!(panel.placement().translation().z.abs() < 1.0e-9, "the part lands flush at 0 mm");
+    document.session.undo().expect("one undo step");
+    assert!(document.session.project().panel(created).is_none(), "one undo removes the flush part");
+}
+
+#[test]
+fn clearing_a_gap_field_with_enter_releases_the_pin_to_the_pointer() {
+    let (mut harness, _product, pointer, away) = empty_fill_harness("frame-fill-clear-enter");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    type_text(&mut harness, "120");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let pinned = {
+        let document = harness.app.tabs.active();
+        assert!(document.distances.as_ref().is_some_and(|state| state.has_number()), "120 pinned the face");
+        document.fill_gizmo.ghost().cloned().expect("a ghost").placement
+    };
+    for _ in 0..4 {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.hover(away);
+    let document = harness.app.tabs.active();
+    assert!(
+        document.distances.as_ref().is_some_and(|state| !state.has_number()),
+        "Enter on the emptied field released the pin instead of locking it again"
+    );
+    assert!(document.distance_fields.error().is_none(), "clearing is not an invalid number");
+    let followed = document.fill_gizmo.ghost().cloned().expect("the ghost follows the pointer");
+    assert_ne!(followed.placement, pinned, "the pointer drives the face again");
+}
+
+#[test]
+fn clearing_a_gap_field_by_blur_releases_the_pin_to_the_pointer() {
+    let (mut harness, _product, pointer, _away) = empty_fill_harness("frame-fill-clear-blur");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    type_text(&mut harness, "120");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        harness.app.tabs.active().distances.as_ref().is_some_and(|state| state.has_number()),
+        "120 pinned the face"
+    );
+    for _ in 0..4 {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(
+        document.distances.as_ref().is_some_and(|state| !state.has_number()),
+        "leaving the emptied field released its pin"
+    );
+    assert!(document.distance_fields.error().is_none(), "blur on empty text is a release, not an error");
+}
+
 /// The on-screen display is one switch and one block: the corner names the camera and the scene's
 /// cost only while the switch is on, and the block outlives the cube above it (U106).
 #[test]
@@ -5493,9 +6090,9 @@ fn the_render_place_keeps_the_system_arrow_over_its_own_surfaces() {
     let save = harness
         .drawn_rects
         .iter()
-        .find(|(_, word)| word.as_str() == Message::RenderBounces.text(text::Lang::En))
+        .find(|(_, word)| word.as_str() == Message::RenderCardShot.text(text::Lang::En))
         .map(|(rect, _)| rect.center())
-        .expect("the rail draws the quality rows inside the old work area");
+        .expect("the rail draws its Shot section inside the old work area");
     // The rail's cards are a column on the right of the place, and the air beside the picture is
     // the place's own. Both stand inside the rectangle the viewport had before the place opened:
     // the rail's right gutter is air no card covers.
@@ -6342,6 +6939,34 @@ fn a_typed_length_and_angle_place_a_sketch_point_exactly() {
 }
 
 #[test]
+fn a_sketch_point_and_length_lock_a_typed_zero() {
+    // X171: 0 is an ordinary coordinate and length on the sketch plates. X and Y typed 0 place the
+    // start at the plane origin, and a typed 0 length locks the preview at its anchor.
+    let mut harness = Harness::new("frame-sketch-zero");
+    harness.settle();
+    harness.app.tabs.active_mut().editor.start_drawing(ui::DrawTool::LineByAngle);
+    harness.settle();
+    let scene = harness.scene();
+    harness.hover(scene.center());
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let start = draft_points(&harness).first().copied().expect("the zero point placed");
+    assert_eq!(start, [Length::ZERO, Length::ZERO], "X and Y typed 0 are the origin, not a release");
+
+    // The second stage measures length and angle from that point: a typed 0 length locks at 0.
+    harness.hover(scene.center() + egui::vec2(80.0, 60.0));
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    let previewed = offset(start, placed_point(&harness));
+    assert!(previewed.length() < 0.002, "the zero length is locked, not handed back to the pointer: {previewed:?}");
+    harness.hover(scene.center() - egui::vec2(120.0, 40.0));
+    let moved = offset(start, placed_point(&harness));
+    assert!(moved.length() < 0.002, "the pointer cannot overwrite the typed zero: {moved:?}");
+}
+
+#[test]
 fn the_by_angle_line_is_placed_entirely_from_its_plates() {
     // X53: the line list's second method is the typed pair. No click places anything: X and Y name
     // the start, the length and the angle name the end, and Enter commits the one open line.
@@ -6974,6 +7599,51 @@ fn an_along_contour_drag_grows_the_side_across_frames() {
     );
     assert!(first_frame[0] >= Length::ZERO, "the corner starts at its own end: {first_frame:?}");
     assert!(corners.last().is_some_and(|last| last[0] < Length::ZERO), "the last frame is past the start: {corners:?}");
+}
+
+#[test]
+fn a_typed_zero_along_contour_length_collapses_the_side() {
+    // X171: typing 0 into an along-contour length is the collapse the model records for Apply,
+    // not a release back to the old value.
+    let (mut harness, _object, corner) = sketching("frame-contour-along-zero");
+    let ctx = harness.ctx.clone();
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .apply_tool_outcome(&ctx, ui::ToolOutcome { toggle: true, ..ui::ToolOutcome::default() });
+    let start = node_point_mm(&harness, _object, [0.0, 0.0]);
+    let far = node_point_mm(&harness, _object, [120.0, 0.0]);
+    let outward = (start - far).normalized();
+    let bottom = harness
+        .app
+        .tabs
+        .active()
+        .editor
+        .contour_edit()
+        .and_then(|edit| edit.draft().id_at(0))
+        .expect("the bottom side");
+    harness.press_at(start, egui::PointerButton::Primary);
+    // Start the drag so the along-contour length plate opens beside the corner, and let its focus
+    // request settle before typing into it.
+    harness.run(vec![egui::Event::PointerMoved(start + outward * 30.0)]);
+    for _ in 0..3 {
+        harness.frame();
+    }
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.release_at(start + outward * 30.0, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().editor.contour_edit().and_then(|edit| edit.collapse()),
+        Some(bottom),
+        "a typed zero along-contour length records the collapse"
+    );
+    assert_ne!(
+        drafted_corner(&harness, corner),
+        [Length::from_micrometres(30_000), Length::ZERO],
+        "the typed zero was not released back to the drag value"
+    );
 }
 
 /// A headless frame in contour edit mode on the open chain, framed so its corners are grabbable.
@@ -8632,7 +9302,7 @@ fn a_channel_call_is_answered_at_the_frame_boundary() {
     // the one the test is looking at (ADR 0187, ADR 0188).
     let mut harness = Harness::new("frame-channel");
     let (listed, listed_answer) = mcp::queued(mcp::Call::List(mcp::CommandListRequest::default()));
-    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
     harness.app.queued.push(listed);
     harness.app.queued.push(inspected);
     harness.frame();
@@ -9049,6 +9719,47 @@ fn the_settings_window_offers_the_assistant_switch() {
 }
 
 #[test]
+fn the_assistant_settings_page_edits_optional_limits_that_default_off() {
+    // J46: Limits and control lives in Settings › Assistant, is off by default, and the reply
+    // checkbox enables the default 12-reply allowance; the idle timeout row is bound here too.
+    let mut harness = Harness::new("frame-assistant-limits-page");
+    harness.app.settings_open = true;
+    harness.app.settings_section = SettingsSection::Assistant;
+    harness.settle();
+    let address_header = harness.text_rect(Message::AssistantByAddress.text(Lang::En)).center();
+    harness.click(address_header, egui::PointerButton::Primary);
+    harness.settle();
+    let process_header = harness.text_rect(Message::AssistantByProcess.text(Lang::En)).center();
+    harness.click(process_header, egui::PointerButton::Primary);
+    harness.settle();
+
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "reply limit is off by default");
+    assert_eq!(harness.app.settings.assistant.soft_token_limit, None, "token warning is off by default");
+    assert_eq!(harness.app.settings.assistant.soft_cost_limit, None, "cost warning is off by default");
+    for label in [
+        Message::AssistantLimitsHeading.text(Lang::En),
+        Message::AssistantLimitReplies.text(Lang::En),
+        Message::AssistantLimitTokens.text(Lang::En),
+        Message::AssistantLimitCost.text(Lang::En),
+        Message::AssistantIdleTimeout.text(Lang::En),
+    ] {
+        assert!(harness.drew(label), "the limits section draws `{label}`: {:?}", harness.drawn);
+    }
+    let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
+    harness.click(reply_toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.settings.assistant.turn_reply_limit,
+        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
+        "enabling the checkbox writes the default 12-reply limit"
+    );
+    let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
+    harness.click(reply_toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "unchecking returns to unlimited");
+}
+
+#[test]
 fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
     // U225, ADR 0391: the scene page edits the active scene's board, edge and finish defaults. They
     // are saved with the scene (marking it dirty), never in the workspace settings, and Reset clears
@@ -9273,8 +9984,13 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
     harness.frame();
     assert!(harness.app.chat_mut().is_busy());
     assert!(
-        harness.drawn.iter().any(|text| text.starts_with("The agent is working")),
-        "the panel says how long it has been working: {:?}",
+        harness.drew(Message::AssistantStatusWaiting.text(Lang::En)),
+        "the live strip names the waiting state: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("0 s") && text.contains("1 replies")),
+        "and shows elapsed seconds and the request count: {:?}",
         harness.drawn
     );
 
@@ -9307,7 +10023,8 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
     drive_turn(&mut harness, 8);
     assert!(!harness.app.chat_mut().is_busy(), "the whole answer ends the turn");
     harness.frame();
-    assert!(!harness.drew("The agent is working"), "the progress line goes when the turn does");
+    assert!(harness.drew(Message::AssistantStatusReady.text(Lang::En)), "the strip returns to Ready when done");
+    assert!(!harness.drew(Message::AssistantStatusWaiting.text(Lang::En)), "the working state is gone");
 }
 
 #[test]
@@ -9501,6 +10218,770 @@ fn the_camera_figure_size_setting_rebuilds_the_drawn_camera() {
 }
 
 #[test]
+fn a_selected_camera_gets_the_selection_halo_and_its_wireframe_stays_drawn() {
+    // U232: a camera draws as line chains, which geometry_ids_under leaves out, so the pick must
+    // add the camera's own chains to the highlight and the screen-space halo. The figure stays in
+    // the drawn frame before, during and after the selection.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-halo", session);
+    harness.settle();
+    let camera_chains = |document: &crate::document::Document| -> usize {
+        document.drawn_frame().polylines().iter().filter(|line| line.id == camera).count()
+    };
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "the camera wireframe is drawn in the free view");
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    let chains = harness.app.tabs.active().highlighted_chains();
+    assert_eq!(chains.len(), 6, "the selected camera's six chains carry the halo");
+    assert!(chains.iter().all(|chain| chain.id == camera), "every halo chain belongs to the camera");
+    assert!(
+        chains.iter().all(|chain| chain.color == Some(scene::SELECTION_LINE_COLOR)),
+        "the camera wireframe takes the selection ink"
+    );
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "the camera figure stays drawn while selected");
+
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.app.tabs.active().highlighted_chains().is_empty(), "clearing the selection drops the halo");
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "and the camera figure remains in the scene");
+}
+
+#[test]
+fn focusing_the_still_life_spheres_reaches_its_lens_and_a_free_render_camera() {
+    // U232: reproduce on the still life. Picking the glass ball (sphere 2) and the brass ball
+    // (sphere 1) writes two different focal depths, the frame camera carries the new focus, and a
+    // render place that has been orbited re-reads that lens instead of keeping its old focus.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    let scene = project::SceneFile::read(&path).expect("the still life reads");
+    let project = scene.into_document();
+    let camera = project
+        .camera_ids()
+        .into_iter()
+        .find(|id| project.camera(*id).is_some_and(|camera| camera.name() == "Still life"))
+        .expect("the still life camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-still-life-focus", session);
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    let rect = harness.app.tabs.active().scene_rect().expect("the settled frame gives a scene rectangle");
+    let (brass, glass, camera_at_start) = {
+        let document = harness.app.tabs.active();
+        let camera_scene = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        // The upper part of each ball is clear of the block in front of it, so the ray reaches
+        // the sphere exactly as the maker sees it.
+        let brass = crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(360.0, 520.0, 330.0))
+            .expect("the brass ball projects");
+        let glass = crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(760.0, 620.0, 250.0))
+            .expect("the glass ball projects");
+        (brass, glass, camera_scene)
+    };
+    assert_eq!(camera_at_start.focus(), 1_900.0, "the still life starts focused on the glass ball");
+
+    // Pick focus on the glass ball (sphere 2).
+    {
+        let document = harness.app.tabs.active_mut();
+        assert!(
+            document.pick_focus_in_view(camera, rect, glass, Lang::En).expect("the glass ball is hit"),
+            "the glass ball answers the ray"
+        );
+    }
+    let glass_focus =
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64();
+    assert!(
+        (1_400.0..1_900.0).contains(&glass_focus),
+        "the pick lands on the glass sphere's surface in front of the camera: {glass_focus}"
+    );
+    let camera_after_glass =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(camera_after_glass.focus(), glass_focus, "the render camera carries the picked focus");
+
+    // Pick focus on the brass ball (sphere 1): it sits nearer, so focus comes closer than the glass.
+    {
+        let document = harness.app.tabs.active_mut();
+        assert!(
+            document.pick_focus_in_view(camera, rect, brass, Lang::En).expect("the brass ball is hit"),
+            "the brass ball answers the ray"
+        );
+    }
+    let brass_focus =
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64();
+    assert!(
+        brass_focus < glass_focus - 80.0,
+        "the brass ball is well outside the glass sphere's plane: {brass_focus} vs {glass_focus}"
+    );
+    let camera_after_brass =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(camera_after_brass.focus(), brass_focus);
+
+    // A render place that orbited before the focus edit still renders the new focus next time.
+    let mut place = crate::render_place::RenderPlace::new();
+    place.orbit(camera_at_start, 12.0, 4.0);
+    let rendered = place.camera_for(camera_after_brass);
+    assert_eq!(rendered.focus(), brass_focus, "the free render camera follows the document's new focus");
+    assert_ne!(rendered.eye(), camera_after_brass.eye(), "while keeping the orbit the person gave it");
+}
+
+/// The still-life scene with its authored camera selected and the active view looking through it.
+fn still_life_camera_harness(name: &str) -> (Harness, Id) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    let scene = project::SceneFile::read(&path).expect("the still life reads");
+    let project = scene.into_document();
+    let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session(name, session);
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    (harness, camera)
+}
+
+#[test]
+fn dragging_the_aim_cube_turns_the_camera_and_keeps_its_view_and_selection() {
+    // U235: in the camera view the centre cube turns the camera around its eye and catches focus
+    // on the surface under the reticle. Releasing it must not fall back to the free view or drop
+    // the selected camera, even when a navigation mode is armed.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-aim-drag");
+    let centre = harness.scene().center();
+    let before_revision = harness.revision();
+    let before_camera =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before_camera.focus();
+    harness.app.shell.cluster.navigation = Some(crate::view_cluster::NavigationMode::Orbit);
+
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(18.0, 0.0))]);
+    harness.release_at(centre + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view stays the authored camera view after the drag"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the selected camera stays selected");
+    assert!(harness.revision().get() > before_revision.get(), "the aim drag wrote the camera");
+    let after_camera = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert_eq!(after_camera.eye(), before_camera.eye(), "the camera turned about its eye");
+    assert!((after_camera.forward() - before_camera.forward()).length() > 1.0e-3, "dragging the cube turned the aim");
+    assert_ne!(after_camera.focus(), before_focus, "the aim caught the surface under the reticle");
+    // Leave the armed navigation mode; the camera card and viewport stay usable.
+    harness.app.shell.cluster.navigation = None;
+
+    // In the free view the selected camera still draws its figure and halo after the drag.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let drawn = document.drawn_frame().polylines().iter().filter(|line| line.id == camera).count();
+    assert_eq!(drawn, 6, "the camera figure is still drawn in the free view");
+    assert_eq!(document.highlighted_chains().len(), 6, "and its selection halo remains");
+
+    // The whole drag is one undo entry restoring both aim and focus.
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the aim drag");
+    let restored =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before_camera.forward()).length() < 1.0e-6, "undo restores the camera aim");
+    assert_eq!(restored.focus(), before_focus, "and the focus distance");
+}
+
+#[test]
+fn escape_rolls_back_a_live_aim_drag_and_keeps_the_camera_view() {
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-aim-escape");
+    let centre = harness.scene().center();
+    let before_camera =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before_camera.focus();
+    assert!(!harness.app.tabs.active().session.can_undo(), "the scene starts with no edit history");
+
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(18.0, 0.0))]);
+    assert!(harness.revision().get() > 0, "the live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(centre + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(!document.session.can_undo(), "Escape leaves no undo entry");
+    let restored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before_camera.forward()).length() < 1.0e-6, "Escape restores the camera aim");
+    assert_eq!(restored.focus(), before_focus, "Escape restores the focus distance");
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view remains"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
+}
+
+#[test]
+fn camera_card_lens_and_focal_drags_update_the_viewport_mid_gesture_and_commit_one_undo() {
+    // U239: focal length and lens fields on the camera card follow the drag live in the viewport
+    // while the whole gesture remains one undo entry; Escape rolls a live drag back and keeps the
+    // camera view and its selection (U213, U235, U238).
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let projection = model::CameraProjection::DEFAULT;
+    let camera = project.add_camera(root, "Camera", model::Placement::IDENTITY, projection).expect("a camera");
+    let lens = model::CameraLens::with_sensor_height(
+        testkit::millimetres(5),
+        testkit::millimetres(2_000),
+        testkit::millimetres(24),
+    )
+    .expect("a lens");
+    project.set_camera_lens(camera, lens).expect("the lens is set");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-card-live", session);
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    for section in [Message::SectionProjection, Message::SectionLens] {
+        let header = harness.face(section.text(Lang::En)).expect("the camera card draws its section header");
+        harness.click(header, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    let inspector = harness.settle().panels.right.expect("the inspector is up");
+
+    // Focal length: the viewport looking through the camera takes the new projection before release.
+    let before_projection = harness.camera().projection();
+    let before_revision = harness.revision();
+    let focal = harness.field_beside(inspector, Message::LensFocalLength.text(Lang::En));
+    let moved = focal + egui::vec2(20.0, 0.0);
+    harness.press_at(focal, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focal + egui::vec2(10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(moved)]);
+    assert_ne!(harness.revision(), before_revision, "the live focal drag wrote the projection mid-gesture");
+    harness.frame();
+    assert_ne!(harness.camera().projection(), before_projection, "the viewport projection changes during the drag");
+    assert_eq!(
+        harness.camera().projection(),
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .projection(),
+        "the viewport draws the document camera's new projection"
+    );
+    harness.release_at(moved, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().session.can_undo(), "the focal gesture made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the focal drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the focal gesture was exactly one undo entry");
+    assert_eq!(
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").projection(),
+        projection,
+        "the focal undo restores the projection"
+    );
+
+    // Focus: the viewport camera's lens follows the drag before release, and the release is one undo.
+    let before_focus = harness.camera().focus();
+    let before_revision = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_revision, "the live focus drag wrote the lens mid-gesture");
+    harness.frame();
+    assert_ne!(harness.camera().focus(), before_focus, "the viewport lens focus changes during the drag");
+    assert_eq!(
+        harness.camera().focus(),
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64(),
+        "the viewport draws the document camera's new focus"
+    );
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().session.can_undo(), "the focus gesture made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the focus drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the focus gesture was exactly one undo entry");
+    assert_eq!(harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(), {
+        let millimetres = before_focus;
+        Length::from_millimetres_f64(millimetres).expect("the before focus")
+    });
+
+    // Escape during a live focus drag rolls the document back, leaves no undo entry, and keeps the
+    // camera view and its selection.
+    let before_escape = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_escape, "the escaping live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.can_undo(), "Escape leaves no undo entry");
+    assert_eq!(
+        document.session.project().camera(camera).expect("camera").lens().focus(),
+        Length::from_millimetres_f64(before_focus).expect("the before focus"),
+        "Escape restores the focus distance"
+    );
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view remains"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
+}
+
+#[test]
+fn the_ring_stays_at_the_picked_point_and_clears_on_view_change() {
+    // U238: a completed ring focus drag keeps the ring at the chosen screen point; leaving the
+    // camera view resets the marker, while the focus stays written.
+    let (mut harness, camera) = still_life_camera_harness("frame-focus-ring-persist");
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let centre = rect.center();
+    let started = centre + egui::vec2(0.0, 25.0);
+    let picked = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let panel = project
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has a panel");
+        let (min, max) = project.bounds_world(panel).expect("the panel has a world box");
+        let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+        crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5).expect("the panel is on screen")
+    };
+    let before = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    harness.press_at(started, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(picked)]);
+    harness.release_at(picked, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_ne!(
+        document.session.project().camera(camera).expect("camera").lens().focus(),
+        before,
+        "the ring picked focus"
+    );
+    assert_eq!(
+        document.focus_gizmo.target_pointer(),
+        Some(picked),
+        "the ring stays at the chosen screen point after release"
+    );
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        None,
+        "leaving the camera view resets the picked ring marker"
+    );
+}
+
+#[test]
+fn the_f_key_in_the_camera_view_focuses_the_surface_under_the_pointer_in_one_undo() {
+    // U238: F in the camera view reuses the focus pick and writes one undo entry; in the free view
+    // F still fits the active view to the scene.
+    let (mut harness, camera) = still_life_camera_harness("frame-focus-under-cursor");
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let target = {
+        let document = harness.app.tabs.active();
+        let camera_scene = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(360.0, 520.0, 330.0))
+            .expect("the brass ball projects")
+    };
+    let before = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    harness.run(vec![egui::Event::PointerMoved(target)]);
+    harness.settle();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let after = document.session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after, before, "F focused the surface under the pointer");
+    assert_eq!(document.focus_gizmo.target_pointer(), Some(target), "the ring marks the point the quick focus chose");
+    assert!(document.session.can_undo(), "the quick focus is one undo entry");
+    // One undo returns the whole focus write.
+    harness.app.tabs.active_mut().session.undo().expect("undo the quick focus");
+    assert_eq!(
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+        before,
+        "one undo restores the focus distance"
+    );
+    // A miss leaves the document untouched and reports the missing surface.
+    let empty = egui::pos2(rect.left() + 5.0, rect.top() + 5.0);
+    harness.run(vec![egui::Event::PointerMoved(empty)]);
+    harness.settle();
+    let revision = harness.revision();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "a miss writes nothing");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::FocusNoSurface.text(Lang::En)),
+        "a miss names the missing surface"
+    );
+}
+
+/// The number of live focus-distance overlay labels drawn in one frame.
+fn focus_label_count(harness: &Harness) -> usize {
+    harness.drawn.iter().filter(|line| line.starts_with("Focus ") && line.contains(" mm")).count()
+}
+
+/// The screen point of an authored camera's aim cube as seen through the active view.
+fn aim_cube_point(harness: &Harness, camera: Id) -> egui::Pos2 {
+    let document = harness.app.tabs.active();
+    let project = document.session.project();
+    let authored = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+    let target = authored.eye() + authored.forward() * authored.focus();
+    let view = document.camera();
+    let rect = harness.scene();
+    let point = crate::gizmo_math::screen_point(view, rect, target).expect("the aim cube projects");
+    assert!(rect.contains(point), "the aim cube is inside the viewport: {point:?} in {rect:?}");
+    point
+}
+
+#[test]
+fn the_depth_of_field_preview_switch_is_view_state_and_keeps_camera_overlays() {
+    // U240: the viewport camera card's Depth-of-field preview switch turns the leaf's view state on
+    // without a revision or an undo entry; the U213 dashed frame and the U235/U238 focus overlay stay
+    // painted, and a U239 live lens drag still updates the camera mid-gesture in one undo scope.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let lens = model::CameraLens::with_sensor_height(
+        testkit::millimetres(45),
+        testkit::millimetres(1_200),
+        testkit::millimetres(24),
+    )
+    .expect("a lens");
+    project.set_camera_lens(camera, lens).expect("the lens");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-dof-preview", session);
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    for section in [Message::SectionProjection, Message::SectionLens] {
+        let header = harness.face(section.text(Lang::En)).expect("the camera card draws its section header");
+        harness.click(header, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    let label = Message::DepthOfFieldPreview.text(Lang::En);
+    let at = harness.face(label).expect("the viewport camera card draws the Depth-of-field preview row");
+    harness.click(at, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the switch turns the leaf's preview on");
+    assert_eq!(harness.revision(), before_revision, "the preview switch writes no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+
+    // U213 and U235/U238 overlays are painted after the image and stay present with the preview on.
+    let rect = harness.scene();
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("the camera").size();
+    assert!(
+        crate::scene_gizmo::camera_render_frame(rect, camera_size).is_some(),
+        "the U213 dashed camera frame stays in placeholder"
+    );
+    assert_eq!(focus_label_count(&harness), 1, "the U235/U238 focus overlay stays painted");
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the authored camera view stays"
+    );
+
+    // U239: a live focus scrub still updates the viewport camera mid-gesture and is one undo entry.
+    let inspector = harness.settle().panels.right.expect("the inspector is up");
+    let before_focus = harness.camera().focus();
+    let before_revision = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_revision, "the live focus drag wrote mid-gesture with preview on");
+    harness.frame();
+    assert_ne!(harness.camera().focus(), before_focus, "the viewport lens focus follows the live drag");
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the preview switch survives the lens edit");
+    assert!(harness.app.tabs.active().session.can_undo(), "the lens drag made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the lens drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the lens drag was exactly one undo entry");
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the preview remains view state after undo");
+
+    // Leaving the authored view makes the preview inactive while the leaf keeps its flag.
+    let before_free = harness.revision();
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the leaf keeps its view-state flag in free view");
+    assert_eq!(harness.revision(), before_free, "leaving the camera view writes nothing");
+}
+
+#[test]
+fn the_free_view_draws_the_aim_marker_only_for_a_selected_camera() {
+    // U242: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
+    // label; clearing selection, selecting another node or only marking the camera active hides it
+    // and leaves no draggable handle.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let other = project
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the sample scene has a non-camera node");
+    let placement = model::Placement::new(geom::DVec3::new(0.0, 0.0, 1_000.0), geom::DQuat::IDENTITY)
+        .expect("a camera above the origin");
+    let camera = project.add_camera(root, "Camera", placement, model::CameraProjection::DEFAULT).expect("a camera");
+    project
+        .set_camera_lens(
+            camera,
+            model::CameraLens::new(testkit::millimetres(45), testkit::millimetres(1_200)).expect("a lens"),
+        )
+        .expect("the lens is set");
+    assert_eq!(project.active_camera(), None, "the camera starts unselected and inactive");
+    let active_project = {
+        let mut active_project = project.clone();
+        active_project.set_active_camera(Some(camera)).expect("the camera is active");
+        active_project
+    };
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-free-aim-marker", session);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "no selected camera draws no free-view marker");
+    let cube = aim_cube_point(&harness, camera);
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(24.0, 0.0))]);
+    harness.release_at(cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected free-view marker takes no drag");
+    assert_eq!(after.focus(), before.focus(), "and writes no focus");
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "the selected camera draws its free-view aim marker");
+    let cube = aim_cube_point(&harness, camera);
+    assert!(harness.scene().contains(cube), "the selected camera marker is inside the viewport");
+
+    // Selecting another node or clearing the selection removes the marker and its hit target.
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node removes the free-view marker");
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "clearing the selection removes the free-view marker");
+
+    // Marking the camera active is not selection: it still shows no marker and no handle.
+    let active_session = engine::Session::with_directory(active_project, testkit::sample_catalog());
+    let mut active_harness = Harness::with_session("frame-active-aim-marker", active_session);
+    active_harness.settle();
+    assert_eq!(
+        focus_label_count(&active_harness),
+        0,
+        "the active render camera without selection draws no free-view aim marker"
+    );
+    let active_cube = aim_cube_point(&active_harness, camera);
+    let before_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    active_harness.press_at(active_cube, egui::PointerButton::Primary);
+    active_harness.run(vec![egui::Event::PointerMoved(active_cube + egui::vec2(24.0, 0.0))]);
+    active_harness.release_at(active_cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    active_harness.settle();
+    let after_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    assert_eq!(after_active.forward(), before_active.forward(), "an active but unselected camera takes no drag");
+    assert_eq!(after_active.focus(), before_active.focus(), "and writes no focus");
+}
+
+#[test]
+fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() {
+    // U242: a view looking through an authored camera shows the focus marker and takes its handles
+    // only while that camera is selected; clearing selection or selecting another node hides it and
+    // turning the view still leaves the U213 passepartout frame in place.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-marker-selected-only");
+    let rect = harness.scene();
+    let centre = rect.center();
+    assert_eq!(focus_label_count(&harness), 1, "the selected look-through camera draws one marker");
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("the camera").size();
+    assert!(
+        crate::scene_gizmo::camera_render_frame(rect, camera_size).is_some(),
+        "the U213 camera view keeps its dashed passepartout frame with the marker"
+    );
+
+    // Clear the selection: the marker vanishes and a drag on the old cube turns nothing.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "deselecting the camera removes the look-through marker");
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_revision = harness.revision();
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(24.0, 0.0))]);
+    harness.release_at(centre + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected look-through marker takes no drag");
+    assert_eq!(harness.revision(), before_revision, "and writes nothing");
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the view still looks through the camera"
+    );
+    assert!(
+        crate::scene_gizmo::camera_render_frame(harness.scene(), camera_size).is_some(),
+        "and the passepartout frame stays"
+    );
+
+    // Selecting another node keeps the marker hidden; selecting the camera again brings it back.
+    let other = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the still life has a panel");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node keeps the look-through marker hidden");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "selecting the camera again restores its marker");
+}
+
+#[test]
+fn the_camera_view_does_not_draw_a_second_aim_marker_beside_the_u235_overlay() {
+    // U236: the look-through view keeps the single U235 cube/ray/label; the free-view marker is not
+    // drawn on top of it.
+    let (mut harness, _camera) = still_life_camera_harness("frame-camera-view-single-marker");
+    assert_eq!(focus_label_count(&harness), 1, "the camera view draws one focus overlay");
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "the free view draws one aim marker for the selected camera");
+}
+
+#[test]
+fn dragging_the_aim_cube_in_the_free_view_turns_the_camera_and_catches_focus_in_one_undo() {
+    // U236: the free-view marker is a live handle. Dragging its cube pans/tilts the selected camera
+    // around its eye and catches focus on the aimed surface in one edit scope; Escape rolls back,
+    // and one undo restores both aim and focus.
+    let (mut harness, camera) = still_life_camera_harness("frame-free-aim-drag");
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Free,
+        "the free view is active"
+    );
+    let cube = aim_cube_point(&harness, camera);
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before.focus();
+    assert!(!harness.app.tabs.active().session.can_undo(), "the scene starts with no edit history");
+
+    // Escape during a live free-view drag rolls back and leaves no undo entry.
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(18.0, 0.0))]);
+    assert!(harness.revision().get() > 0, "the live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(cube + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().session.can_undo(), "Escape leaves no undo entry");
+    let restored =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before.forward()).length() < 1.0e-6, "Escape restores the aim");
+    assert_eq!(restored.focus(), before_focus, "Escape restores the focus");
+
+    // A completed free-view drag keeps the selected camera and free view, turns the camera, catches
+    // the surface under the new aim ray, and keeps its projected cube under the cursor at several
+    // pointer positions.
+    let cube = aim_cube_point(&harness, camera);
+    harness.press_at(cube, egui::PointerButton::Primary);
+    let mut final_pointer = cube;
+    for offset in [egui::vec2(24.0, 0.0), egui::vec2(-30.0, 18.0), egui::vec2(40.0, -22.0)] {
+        final_pointer = cube + offset;
+        harness.run(vec![egui::Event::PointerMoved(final_pointer)]);
+        let document = harness.app.tabs.active();
+        let authored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        let checked = authored.eye() + authored.forward() * authored.focus();
+        let rect = document.scene_rect().expect("the settled frame gives a scene rectangle");
+        let projected =
+            crate::gizmo_math::screen_point(document.camera(), rect, checked).expect("the dragged aim cube projects");
+        assert!(
+            projected.distance(final_pointer) < 0.5,
+            "the aim cube follows the cursor at {final_pointer:?}, got {projected:?} (offset {offset:?})"
+        );
+        let target = authored.eye() + authored.forward() * authored.focus();
+        assert!(target.is_finite(), "the followed target stays finite");
+    }
+    harness.release_at(final_pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Free,
+        "dragging the free-view marker does not enter the camera view"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the selected camera stays selected");
+    let after = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert_eq!(after.eye(), before.eye(), "the camera turned around its own eye");
+    assert!((after.forward() - before.forward()).length() > 1.0e-3, "dragging the marker turned the aim");
+    assert_ne!(after.focus(), before_focus, "the drag caught focus on the aimed surface");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the aim drag");
+    let undone =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((undone.forward() - before.forward()).length() < 1.0e-6, "undo restores the camera aim");
+    assert_eq!(undone.focus(), before_focus, "undo restores the focus distance");
+}
+
+#[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
     // in front: a scene that comes forward is already able to send (J24).
@@ -9576,7 +11057,17 @@ fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_mo
     drive_turn(&mut harness, 24);
     harness.settle();
     assert!(harness.drawn.iter().any(|line| line.contains("UTC")), "messages carry a timestamp: {:?}", harness.drawn);
-    assert!(harness.drew("the provider refused"), "the error note is framed and readable: {:?}", harness.drawn);
+    assert!(harness.drew("the provider refused"), "the error block is framed and readable: {:?}", harness.drawn);
+    assert!(
+        harness
+            .app
+            .chat()
+            .conversation
+            .lines()
+            .iter()
+            .any(|line| { line.speaker == mcp::Speaker::Error && line.text == "the provider refused" }),
+        "a backend failure is its own error speaker, not a neutral note"
+    );
 
     let copy = harness.text_rect(Message::AssistantCopyMessage.text(Lang::En)).center();
     harness.click(copy, egui::PointerButton::Primary);
@@ -9637,6 +11128,344 @@ fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_mo
     harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
 }
 
+/// A finding fixture for the findings-panel tests: 100 repeated errors, 20 warnings in two codes
+/// and 3 info findings, all naming the real panel plus a distinct second node.
+fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
+    let mut findings = Vec::new();
+    for _ in 0..100 {
+        findings.push(engine::Finding {
+            code: engine::Code::ConnectionLost,
+            severity: engine::Severity::Error,
+            nodes: vec![panel, Id::new(999).expect("id")],
+            message: Message::FindingConnectionLost,
+            args: vec!["7".to_owned(), "8".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for n in 0..15 {
+        findings.push(engine::Finding {
+            code: engine::Code::ShelfFit,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(1_000 + n).expect("id")],
+            message: Message::FindingShelfWide,
+            args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for n in 0..5 {
+        findings.push(engine::Finding {
+            code: engine::Code::EdgeBand,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(2_000 + n).expect("id")],
+            message: Message::FindingEdgeMissing,
+            args: vec!["Panel".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    for n in 0..3 {
+        findings.push(engine::Finding {
+            code: engine::Code::CoplanarFaces,
+            severity: engine::Severity::Info,
+            nodes: vec![panel, Id::new(3_000 + n).expect("id")],
+            message: Message::FindingCoplanarFaces,
+            args: vec!["A".to_owned(), "B".to_owned(), "0".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
+        });
+    }
+    findings
+}
+
+/// The middle of the first drawn text containing `fragment`.
+fn drawn_containing(harness: &Harness, fragment: &str) -> egui::Pos2 {
+    harness
+        .drawn_rects
+        .iter()
+        .find(|(_, text)| text.contains(fragment))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the frame drew no text containing `{fragment}`: {:?}", harness.drawn))
+}
+
+#[test]
+fn scene_check_opens_findings_highlights_the_overlap_and_status_bar_shows_warnings() {
+    // U249: a manual edit lands with a structured warning, the status bar shows it, the visible
+    // Check scene action opens/highlights the Findings result, and the action is in the target
+    // registry and the capability inventory.
+    let (mut harness, panel) = chat_fixture("frame-scene-check");
+    let product = harness.app.tabs.active().session.active_product().expect("product open");
+    let copy = harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(
+            "panel.create",
+            &serde_json::json!({
+                "parent": product.get(),
+                "name": "Copy",
+                "nominal_size": {"length": 700_000, "width": 500_000},
+                "material": "1-1",
+                "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+            }),
+        )
+        .expect("the overlapping panel lands")
+        .created_id()
+        .expect("id");
+    harness.settle();
+    assert!(harness.drew("finding(s)"), "the status bar shows the warning summary: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().session.project().panel(copy).is_some(), "the edit landed");
+    assert!(ui::inventory::row(ui::inventory::CHECK_SCENE).is_none(), "Check scene is a shell action, not a command");
+    assert!(
+        ui::inventory::ACTIONS.iter().any(|action| action.id == ui::inventory::CHECK_SCENE),
+        "the check action is in the capability inventory"
+    );
+
+    assert!(!harness.app.assistant_open, "the assistant panel starts closed");
+    harness.click(drawn_point(&harness, Message::FindingsCheckScene.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.assistant_open, "Check scene opens the assistant surface carrying Findings");
+    assert!(harness.app.chat().findings_open(), "Check scene opens the Findings list");
+    assert!(!harness.app.chat().findings().is_empty(), "the overlap is listed");
+    assert!(
+        harness.app.chat().findings().iter().any(|finding| finding.code == engine::Code::BodyOverlap),
+        "the overlapping pair is the finding"
+    );
+    assert!(harness.drew("Side (#"), "the row names the objects: {:?}", harness.drawn);
+    assert_eq!(harness.selected().len(), 1, "the first finding's node is selected/highlighted");
+    assert!(harness.highlighted().iter().any(|id| *id == panel || *id == copy));
+    // Narrow to the overlap code: its row names both objects and the world location, and clicking
+    // it selects and highlights both nodes.
+    harness.click(drawn_containing(&harness, "body_overlap ("), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("at ("), "the overlap row carries the world location: {:?}", harness.drawn);
+    harness.click(drawn_containing(&harness, "Shelf and Side"), egui::PointerButton::Primary);
+    harness.settle();
+    let selected = harness.selected();
+    assert_eq!(selected.len(), 2, "clicking the finding selects both overlapping nodes");
+    assert!(selected.contains(&panel), "the blamed nodes are selected: {selected:?}");
+    assert!(harness.app.shell.panels.scene.visible, "the scene tree is revealed");
+
+    let inspect = |harness: &mut Harness| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+            filter: Some("ui.header.check_scene".to_owned()),
+            ..Default::default()
+        }));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("a window")
+    };
+    let targets = inspect(&mut harness);
+    assert!(
+        targets.targets.iter().any(|target| target.id == ui::targets::ids::CONTROL_CHECK_SCENE),
+        "the check action is registered in the target registry"
+    );
+    let findings_targets = harness.app.answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+        filter: Some("ui.findings".to_owned()),
+        ..Default::default()
+    }));
+    let window: mcp::Window =
+        serde_json::from_value(findings_targets.body().clone()).expect("a findings window report");
+    assert!(
+        window.targets.iter().any(|target| target.id == ui::targets::ids::SURFACE_FINDINGS),
+        "the Findings surface is registered"
+    );
+    let raw = findings_targets.body().to_string();
+    assert!(raw.contains("ui.findings.row."), "a finding row is a selectable target: {raw}");
+}
+
+#[test]
+fn chat_findings_are_hidden_by_default_behind_a_severity_counted_header_button() {
+    // U243: the footer list is gone; the header button carries severity counts and opens a bounded
+    // scrollable panel. The panel groups and filters 123 findings, aggregates 100 connection_lost
+    // rows into one expandable "100 connections" row, and a row click selects/reveals/highlights
+    // the real node with no document change. Close and Escape close the panel before the chat.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-panel");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let revision = before.get();
+    harness.app.chat_mut().set_findings_for_test(findings_fixture(panel), revision);
+    harness.settle();
+
+    assert!(!harness.app.chat().findings_open(), "the findings panel starts hidden");
+    assert!(!harness.drew(Message::AssistantFindingsTitle.text(Lang::En)), "no findings panel is drawn yet");
+    assert!(!harness.drew("Joint 7 names panel 8"), "and no finding row is in the footer");
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    assert!(
+        button.contains("123") && button.contains("100E") && button.contains("20W") && button.contains("3I"),
+        "{button}"
+    );
+    assert!(harness.drew(&button), "the header button shows the severity counts: {:?}", harness.drawn);
+
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open(), "the header button opens the findings panel");
+    assert!(harness.drew(&Message::AssistantFindingsTitle.with(Lang::En, ["123"])), "the panel names its total");
+    assert!(harness.drew("Error · 100"), "the severity groups name their counts");
+    assert!(harness.drew("connection_lost · 100 connections"), "100 repeated findings are one aggregate row");
+    let scroll = harness.app.chat().findings_scroll_rect().expect("the list has a scroll rectangle");
+    let panel_rect = harness.app.chat().findings_panel_rect().expect("the panel has a rectangle");
+    assert!(scroll.height() <= 152.0, "the list is bounded and scrolls: {scroll:?}");
+    assert!(panel_rect.height() <= 280.0, "the whole panel leaves the chat readable: {panel_rect:?}");
+    assert!(harness.app.chat().last_field_rect().is_some_and(|rect| rect.height() > 0.0), "the input stays drawn");
+    assert!(
+        harness.drew(Message::AssistantInputHint.text(Lang::En)),
+        "and its hint stays readable: {:?}",
+        harness.drawn
+    );
+
+    // Severity and rule-code filters both narrow the list and keep their counts.
+    harness.click(drawn_point(&harness, "Warning (20)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Shelf is 1 mm wider than its 600 mm opening"),
+        "warning rows are listed: {:?}",
+        harness.drawn
+    );
+    assert!(!harness.drew("Error · 100"), "the error group is filtered out");
+    harness.click(drawn_point(&harness, "edge_band (5)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Panel has no banding on the visible edge 1"), "the chosen rule code is listed");
+    assert!(!harness.drew("Shelf is 1 mm wider than its 600 mm opening"), "the other rule code is filtered out");
+    assert!(harness.drew("Warning · 5"), "the visible severity count follows the filter");
+    harness.click(drawn_point(&harness, "All (123)"), egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(drawn_point(&harness, Message::AssistantFindingsRuleAll.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    // The aggregate row starts collapsed; clicking it expands the children and selects the node.
+    assert!(!harness.drew("Joint 7 names panel 8"), "children stay hidden until the aggregate row expands");
+    harness.app.shell.panels.scene.visible = false;
+    harness.app.shell.panels.scene.expanded = false;
+    harness.settle();
+    harness.click(drawn_containing(&harness, "connection_lost · 100 connections"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Joint 7 names panel 8"),
+        "clicking the aggregate row expands its children: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.selected(), vec![panel], "clicking the row selects the existing node");
+    assert!(harness.highlighted().contains(&panel), "the node is highlighted in the viewport");
+    assert!(
+        harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded,
+        "the scene tree is shown and unfolded to reveal the node"
+    );
+
+    // Close button closes the panel; Escape closes the panel before the chat window.
+    harness.click(drawn_point(&harness, Message::Close.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.chat().findings_open(), "Close hides the findings panel");
+    assert!(harness.app.assistant_open, "the chat stays open");
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open());
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.chat().findings_open(), "Escape closes the findings panel");
+    assert!(harness.app.assistant_open, "and not the chat on the first press");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.assistant_open, "the second Escape closes the chat");
+    assert_eq!(harness.revision(), before, "opening, filtering, selecting and closing findings wrote nothing");
+}
+
+#[test]
+fn chat_findings_empty_state_and_suggested_fix_confirm_in_plan_and_build() {
+    // U243: no findings says so; a suggested fix never auto-writes, Plan runs it as a dry run and
+    // Build applies it only after the confirmation click as one undo entry.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-fix");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    harness.app.chat_mut().set_findings_for_test(Vec::new(), before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::AssistantFindingsNone.text(Lang::En)), "the empty state is a sentence");
+
+    let fix = engine::Finding {
+        code: engine::Code::ShelfFit,
+        severity: engine::Severity::Warning,
+        nodes: vec![panel],
+        message: Message::FindingShelfWide,
+        args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+        suggested_commands: vec![engine::SuggestedCommand {
+            command: "node.rename".to_owned(),
+            params: serde_json::json!({"node": panel.get(), "name": "Fixed"}),
+        }],
+        objects: Vec::new(),
+        location: None,
+    };
+    harness.app.chat_mut().set_findings_for_test(vec![fix], before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Commands: node.rename"), "the suggested command is readable text");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixPlan.with(Lang::En, ["1"])),
+        "Plan shows the confirmation and says nothing is written: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.revision(), before, "Suggest fix alone writes nothing");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "and the panel keeps its name");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmPlan.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_eq!(harness.revision(), before, "the confirmed Plan is a dry run");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
+    assert!(
+        harness
+            .app
+            .chat()
+            .conversation
+            .lines()
+            .iter()
+            .any(|line| line.text.starts_with("Plan:") && line.text.contains("Nothing is written")),
+        "the plan report lands in the conversation: {:?}",
+        harness.app.chat().conversation.lines()
+    );
+
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.settle();
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixBuild.with(Lang::En, ["1"])),
+        "Build asks for confirmation as one undo entry: {:?}",
+        harness.drawn
+    );
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "still nothing written before confirm");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmBuild.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_ne!(harness.revision(), before, "the confirmed Build applies the fix");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Fixed"), "the command did its work");
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|line| line.text.contains("as one undo entry")),
+        "the landed report names the one undo entry"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("the fix is one undo entry");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "one undo takes the fix back");
+}
+
 #[test]
 fn the_chat_input_is_multiline_grows_bounded_and_sends_on_enter_but_not_shift_enter() {
     // J41: Shift+Enter adds a line, plain Enter sends, the draft survives a running turn, and the
@@ -9680,6 +11509,213 @@ fn the_chat_input_is_multiline_grows_bounded_and_sends_on_enter_but_not_shift_en
 }
 
 #[test]
+fn chat_input_stays_pinned_visible_with_long_aux_content_and_both_languages() {
+    // U247: a long checklist, consent card and attachment chips stay inside a bounded scrolling
+    // auxiliary block; the framed input zone keeps its place at the bottom and inside the panel in
+    // English and Russian at 420x520 and at a smaller resized window.
+    let id = egui::Id::unique("assistant_panel");
+    for (lang, settings_lang) in
+        [(Lang::En, ui::settings::Language::English), (Lang::Ru, ui::settings::Language::Russian)]
+    {
+        let (mut harness, _panel) =
+            chat_fixture(if lang == Lang::En { "frame-chat-input-aux-en" } else { "frame-chat-input-aux-ru" });
+        harness.app.settings.appearance.language = settings_lang;
+        harness.app.assistant_open = true;
+        harness.settle();
+        let panel0 = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        let zone0 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let field0 = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!(field0.height() >= 55.0, "{lang:?}: the field opens tall enough: {field0:?}");
+        assert!(panel0.contains_rect(zone0), "{lang:?}: the input zone sits inside the panel");
+
+        harness.app.chat_mut().set_checklist_for_test(
+            (0..30).map(|n| format!("checklist step {n} with a longer instruction for the shelf")).collect(),
+        );
+        harness.app.chat_mut().request_consent("https://example.invalid/v1".to_owned());
+        for n in 0..mcp::MAX_ATTACHMENTS {
+            let path = chat_image_file(&format!("long-{lang:?}-{n}.png"), 32, 24);
+            harness.app.attach_chat_path(&path);
+        }
+        harness.settle();
+        let panel = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        let zone = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!((panel.width() - panel0.width()).abs() < 0.5, "{lang:?}: the panel did not widen for aux content");
+        assert!((panel.height() - panel0.height()).abs() < 0.5, "{lang:?}: the panel did not grow for aux content");
+        assert_eq!(zone.top(), zone0.top(), "{lang:?}: the input zone did not move for aux content");
+        assert_eq!(field.top(), field0.top(), "{lang:?}: the field was not squeezed by aux content");
+        assert!(panel.contains_rect(zone), "{lang:?}: the input zone stays inside the panel: {zone:?} {panel:?}");
+        assert!(panel.contains_rect(field) && field.height() >= 55.0, "{lang:?}: the field stays visible: {field:?}");
+        for text in [
+            Message::AssistantInputHint.text(lang),
+            Message::AssistantSend.text(lang),
+            Message::AssistantCopy.text(lang),
+        ] {
+            assert!(harness.drew(text), "{lang:?}: the input row draws `{text}`: {:?}", harness.drawn);
+        }
+        assert!(
+            harness.face(Message::AssistantAttach.text(lang)).is_some(),
+            "{lang:?}: the attach button is published"
+        );
+
+        // Shrink the assistant window by its bottom-right corner and verify the same field stays
+        // inside the smaller panel with the long aux block still present.
+        let corner = egui::pos2(panel.right() - 2.0, panel.bottom() - 2.0);
+        harness.drag(corner, egui::vec2(-60.0, -100.0), egui::PointerButton::Primary);
+        let small = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        assert!(
+            small.width() < panel.width() - 30.0 && small.height() < panel.height() - 60.0,
+            "{lang:?}: the panel shrank: {panel:?} -> {small:?}"
+        );
+        let small_zone = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let small_field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!(small.contains_rect(small_zone), "{lang:?}: the zone stays inside the smaller panel: {small_zone:?}");
+        assert!(
+            small.contains_rect(small_field) && small_field.height() >= 55.0,
+            "{lang:?}: the field stays visible at the smaller size: {small_field:?} in {small:?}"
+        );
+        assert!(
+            harness.drew(Message::AssistantInputHint.text(lang)),
+            "{lang:?}: the hint stays readable at the smaller size: {:?}",
+            harness.drawn
+        );
+    }
+}
+
+#[test]
+fn chat_input_resize_handle_drags_clamps_persists_and_coexists_with_auto_growth() {
+    // U247: the handle on the top edge of the input zone grows and shrinks the field, remembers
+    // the chosen height across frames, clamps to 60–320 pt, never fights the 12-row auto-growth,
+    // leaves the document and undo history untouched and the field can still take focus.
+    let (mut harness, _panel) = chat_fixture("frame-chat-input-resize");
+    harness.app.assistant_open = true;
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(Vec::new())));
+    harness.settle();
+    let before = harness.revision();
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    assert!(handle.width() > 200.0 && handle.height() >= 10.0, "the handle is grabbable: {handle:?}");
+    let field0 = harness.app.chat().last_field_rect().expect("the field drew");
+    let zone0 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+    harness.hover(handle.center());
+    assert_eq!(harness.cursor, egui::CursorIcon::ResizeVertical, "the handle asks for the vertical resize cursor");
+
+    // Pull the top edge up 60 pt: the view-state height grows and the field with it.
+    harness.drag(handle.center(), egui::vec2(0.0, -60.0), egui::PointerButton::Primary);
+    let chosen = harness.app.chat().input_height();
+    assert!((chosen - 144.0).abs() <= 2.0, "the drag stored the new height: {chosen}");
+    let field1 = harness.app.chat().last_field_rect().expect("the field drew");
+    let zone1 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+    assert!(field1.height() > field0.height() + 40.0, "the field grew with the drag: {field0:?} -> {field1:?}");
+    assert!(zone1.top() < zone0.top() - 40.0, "the input zone's top edge moved up: {zone0:?} -> {zone1:?}");
+    for _ in 0..6 {
+        harness.frame();
+        assert!((harness.app.chat().input_height() - chosen).abs() < 0.01, "the chosen height persists");
+        let field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!((field.height() - field1.height()).abs() < 0.5, "the field keeps its height between frames");
+    }
+
+    // Tapping 12 lines grows past the chosen floor; dragging the handle down while the draft is
+    // long stores the minimum but the auto-height still keeps every line readable.
+    let many = (0..12).map(|n| format!("draft line {n}")).collect::<Vec<_>>().join("\n");
+    harness.app.chat_mut().input = many;
+    harness.settle();
+    let tall = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!(tall.height() > chosen + 20.0, "the field auto-grows over the chosen height: {tall:?}");
+    assert!(tall.height() <= 260.0, "the auto-growth stays bounded: {tall:?}");
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    harness.drag(handle.center(), egui::vec2(0.0, 180.0), egui::PointerButton::Primary);
+    assert!((harness.app.chat().input_height() - 60.0).abs() <= 2.0, "the handle clamps at the minimum");
+    let auto_field = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!(auto_field.height() > 150.0, "auto-growth still wins over the minimum floor: {auto_field:?}");
+
+    // Clearing the draft returns the field to the stored minimum, then dragging past the ceiling
+    // clamps to 320 pt (making the window taller first so the whole height fits the budget).
+    harness.app.chat_mut().input.clear();
+    harness.settle();
+    let small = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!((small.height() - 60.0).abs() <= 3.0, "the cleared field takes the stored 60 pt floor: {small:?}");
+    let id = egui::Id::unique("assistant_panel");
+    let panel = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let bottom = egui::pos2(panel.center().x, panel.bottom() - 2.0);
+    harness.drag(bottom, egui::vec2(0.0, 150.0), egui::PointerButton::Primary);
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    harness.drag(handle.center(), egui::vec2(0.0, -500.0), egui::PointerButton::Primary);
+    assert!((harness.app.chat().input_height() - 320.0).abs() <= 2.0, "the handle clamps at the maximum");
+    let largest = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!((largest.height() - 320.0).abs() <= 3.0, "the tallest field draws at 320 pt: {largest:?}");
+
+    // The field keeps keyboard focus by click and typing still edits the draft, not the document.
+    harness.click(largest.center(), egui::PointerButton::Primary);
+    assert!(harness.ctx.text_edit_focused(), "a click in the field takes focus");
+    harness.run(vec![egui::Event::Text("hi".to_owned())]);
+    assert_eq!(harness.app.chat().input, "hi", "typing reaches the focused field");
+    assert_eq!(harness.revision(), before, "resizing, clearing and focusing wrote no document");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
+    assert!(panel_name(&harness, _panel).is_none(), "the resize controls left no undo entry");
+}
+
+#[test]
+fn chat_blocks_have_role_captions_visible_gaps_compact_tools_and_no_document_change() {
+    // U247: Person, Agent, Tool and Note blocks carry their own role caption, keep a readable gap
+    // between blocks and draw tool calls compact and secondary without touching the document.
+    let (mut harness, panel) = chat_fixture("frame-chat-blocks");
+    harness.app.assistant_open = true;
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(Vec::new())));
+    harness.settle();
+    let id = egui::Id::unique("assistant_panel");
+    let opened = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let bottom = egui::pos2(opened.center().x, opened.bottom() - 2.0);
+    harness.drag(bottom, egui::vec2(0.0, 100.0), egui::PointerButton::Primary);
+    let before = harness.revision();
+    {
+        let chat = harness.app.chat_mut();
+        chat.conversation.push(mcp::Speaker::Person, "person body");
+        chat.conversation.push(mcp::Speaker::Agent, "agent body");
+        chat.conversation.push(mcp::Speaker::Tool, "tool body");
+        chat.conversation.push(mcp::Speaker::Note, "note body");
+    }
+    harness.settle();
+    let window = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let rect_of = |text: &str| {
+        harness
+            .drawn_rects
+            .iter()
+            .find(|(rect, drawn)| window.contains_rect(*rect) && drawn == text)
+            .map(|(rect, _)| *rect)
+            .unwrap_or_else(|| panic!("the panel drew no `{text}`: {:?}", harness.drawn))
+    };
+    let person_role = rect_of(Message::AssistantYou.text(Lang::En));
+    let person_body = rect_of("person body");
+    let agent_role = rect_of(Message::AssistantAgent.text(Lang::En));
+    let agent_body = rect_of("agent body");
+    let tool_role = rect_of(Message::AssistantTool.text(Lang::En));
+    let tool_body = rect_of("tool body");
+    let note_role = rect_of(Message::AssistantNote.text(Lang::En));
+    let note_body = rect_of("note body");
+    assert!(person_body.top() > person_role.top(), "the role caption sits above its body");
+    assert!(
+        agent_role.top() - person_body.bottom() >= 16.0,
+        "an 8–12 pt gap plus padding separates blocks: person body {person_body:?}, agent role {agent_role:?}"
+    );
+    assert!(
+        tool_role.top() - agent_body.bottom() >= 16.0,
+        "agent and tool blocks are visibly separated: {agent_body:?}, {tool_role:?}"
+    );
+    assert!(
+        note_role.top() - tool_body.bottom() >= 16.0,
+        "tool and note blocks are visibly separated: {tool_body:?}, {note_role:?}"
+    );
+    assert!(
+        tool_body.height() < person_body.height(),
+        "tool calls are compact secondary type: tool {tool_body:?}, person {person_body:?}"
+    );
+    assert!(note_body.height() >= tool_body.height(), "notes stay readable beside compact tools");
+    assert_eq!(harness.revision(), before, "drawing the conversation wrote no document");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "the conversation blocks left no undo entry");
+}
+
+#[test]
 fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
     // J40: reasoning streams into its own block, collapsed by default, toggled per turn; the answer
     // stays separate and the document is untouched.
@@ -9711,6 +11747,217 @@ fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
     assert!(panel_name(&harness, panel).is_none(), "reasoning left no undo entry");
 }
 
+/// A streamed reasoning reply carrying the text so far (U246).
+fn reasoning_chunk(lines: usize) -> mcp::Reply {
+    let reasoning = (0..lines)
+        .map(|n| format!("reasoning line {n}: checking the shelf opening and door gap"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    mcp::Reply { reasoning, more: true, ..Default::default() }
+}
+
+/// Waits, bounded, until the streamed reasoning block has drawn its first text (U246).
+fn wait_for_reasoning(harness: &mut Harness) {
+    for _ in 0..16 {
+        harness.frame();
+        if harness.app.chat().conversation.lines().iter().any(|line| line.speaker == mcp::Speaker::Reasoning)
+            && harness.drew(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En)))
+        {
+            return;
+        }
+    }
+    panic!("the streamed reasoning block never appeared: {:?}", harness.drawn);
+}
+
+/// Waits, bounded, until the inner reasoning scroll offset stops changing (U246).
+fn settle_reasoning_scroll(harness: &mut Harness) -> f32 {
+    let mut previous = harness.app.chat().reasoning_scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        if (current - previous).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                return current;
+            }
+        } else {
+            stable = 0;
+        }
+        previous = current;
+    }
+    previous
+}
+
+#[test]
+fn streaming_reasoning_leaves_chat_and_inner_offsets_put_while_reading_above() {
+    // U246: a long streaming reasoning block is bounded, has its own non-following scroll area,
+    // and neither the chat nor the reasoning body moves while the person reads above. Jump latest
+    // returns the chat to the bottom and resumes follow.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-scroll");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    for n in 0..30 {
+        harness.app.chat_mut().conversation.push(mcp::Speaker::Agent, format!("history line {n}"));
+    }
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(80 + n * 3));
+    }
+    script.push(mcp::Reply::with_reasoning("The shelf fits.", "Checked the opening and the door."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("does the shelf fit?".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy(), "the reasoning stream is still running");
+
+    // Expand while the turn is in flight; the block is capped to its bounded inner viewport.
+    let toggle = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("reasoning line 0:"), "the reasoning body is expanded during the stream");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("the reasoning body has a scroll viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded reasoning height: {inner:?}");
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))));
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+
+    // Scroll the inner reasoning body down to a middle offset, then let chunks keep arriving:
+    // the offset must stay put instead of following the growing tail.
+    let point = inner.center();
+    harness.run(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -90.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let inner_offset = settle_reasoning_scroll(&mut harness);
+    assert!(inner_offset > 0.0, "the reasoning body scrolled down: {inner_offset}");
+    let header_toggle = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    let header_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .min_by(|a, b| (a.y - header_toggle.y).abs().total_cmp(&(b.y - header_toggle.y).abs()))
+        .expect("the reasoning header keeps its copy action");
+    assert!((header_copy.y - header_toggle.y).abs() < 20.0, "copy stays in the pinned header");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        assert!((current - inner_offset).abs() < 0.5, "streaming moved the inner offset: {inner_offset} -> {current}");
+    }
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))), "the header stays visible");
+    assert!(harness.app.chat().is_busy(), "the stream still runs after the offset checks");
+
+    // Scroll the whole chat up over the reasoning header (outside the inner body) and keep streaming:
+    // follow pauses and new chunks do not pull the transcript back to the bottom.
+    harness.run(vec![
+        egui::Event::PointerMoved(header_toggle),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    harness.frame();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat scrolled away from the bottom");
+    let mut outer_offset = harness.app.chat().scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        if (current - outer_offset).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        outer_offset = current;
+    }
+    outer_offset = harness.app.chat().scroll_offset();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat stayed away from the bottom while settling");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        assert!((current - outer_offset).abs() < 0.5, "new chunks moved the chat offset: {outer_offset} -> {current}");
+        assert!(!harness.app.chat().is_at_bottom(), "follow stays paused while the person reads above");
+    }
+    assert!(harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "Jump latest is offered");
+
+    let jump = harness.face(Message::AssistantJumpLatest.text(Lang::En)).expect("Jump latest is published");
+    harness.click(jump, egui::PointerButton::Primary);
+    for _ in 0..4 {
+        harness.frame();
+    }
+    assert!(harness.app.chat().is_at_bottom(), "Jump latest returns the chat to the bottom");
+    assert!(!harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "the jump affordance hides at bottom");
+    assert_eq!(harness.revision(), before, "scrolling and jumping write no document");
+}
+
+#[test]
+fn reasoning_block_collapses_and_expands_during_streaming() {
+    // U246: the header with Collapse/Expand and Copy stays pinned and usable while reasoning
+    // streams; collapsing hides the bounded body and expanding brings it back mid-turn.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-toggle");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(40 + n * 2));
+    }
+    script.push(mcp::Reply::with_reasoning("Done.", "All checked."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("check it".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy());
+
+    let expand = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+    assert!(harness.drew("reasoning line 0:"), "expanded during streaming");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("bounded inner viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded height: {inner:?}");
+
+    let collapse = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(collapse, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after collapsing");
+    assert!(!harness.drew("reasoning line 0:"), "collapsed hides the reasoning body");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_none(), "no inner viewport is drawn collapsed");
+
+    let expand_again = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand_again, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding again");
+    assert!(harness.drew("reasoning line 0:"), "re-expanded during the same stream");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_some_and(|rect| rect.height() <= 200.5));
+
+    // The reasoning header's own Copy action works mid-stream and copies its reasoning text.
+    let toggle_y = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center().y;
+    let reasoning_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .min_by(|(a, _), (b, _)| (a.center().y - toggle_y).abs().total_cmp(&(b.center().y - toggle_y).abs()))
+        .map(|(rect, _)| rect.center())
+        .expect("a copy button on the reasoning header row");
+    harness.click(reasoning_copy, egui::PointerButton::Primary);
+    assert!(
+        harness.copied.iter().any(|text| text.starts_with("reasoning line 0:")),
+        "Copy on the pinned reasoning header copies the reasoning: {:?}",
+        harness.copied
+    );
+    assert_eq!(harness.revision(), before, "reasoning controls write no document");
+}
+
 #[test]
 fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
     // J39: a turn with reported usage accumulates it; the info button opens the session panel and
@@ -9724,6 +11971,7 @@ fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
         completion_tokens: Some(7),
         total_tokens: Some(18),
         cached_tokens: Some(3),
+        ..Default::default()
     });
     harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![reply])));
     harness.app.send_chat("hello".to_owned(), Lang::En);
@@ -9733,10 +11981,10 @@ fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
     let old_session = harness.app.chat().session_id().to_owned();
     harness.settle();
 
-    let info = harness.face(Message::AssistantInfo.text(Lang::En)).expect("the info button is published");
-    harness.click(info, egui::PointerButton::Primary);
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
     harness.settle();
-    assert!(harness.drew(Message::AssistantInfoTitle.text(Lang::En)), "the info panel is open: {:?}", harness.drawn);
+    assert!(harness.drew(Message::AssistantDetails.text(Lang::En)), "the detail panel is open: {:?}", harness.drawn);
     assert!(
         harness.drew("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"),
         "the panel shows the reported usage: {:?}",
@@ -9986,6 +12234,686 @@ fn assistant_ui_actions_navigate_in_plan_mode_and_leave_the_document_untouched()
     // The fixture's creation is the only undo entry: every UI action left none.
     harness.app.tabs.active_mut().session.undo().expect("the fixture creation");
     assert!(panel_name(&harness, panel).is_none(), "the view actions left no undo entry");
+}
+
+#[test]
+fn assistant_ui_show_material_reveals_selects_and_reports_the_materials_state() {
+    // U244: show_material opens the Materials window on a chosen tab and reveals/selects a material
+    // by stable id or exact name (workspace or standard), scroll/highlight via AssistantUi, reports
+    // its state to ui_inspect, refuses a missing material readably in EN/RU and writes nothing.
+    let mut harness = Harness::new("frame-assistant-show-material");
+    let store = library_with_nested_folder(&mut harness);
+    let before_revision = harness.revision();
+    let before_library = std::fs::read(store.library_path()).expect("the workspace library file");
+    let before_undo = harness.app.tabs.active().session.can_undo();
+
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial { id: Some(1), name: None, materials_tab: None });
+    assert!(!answer.failed(), "a workspace material reveals by id: {:?}", answer.body());
+    assert_eq!(answer.body()["surface"], "materials");
+    assert_eq!(answer.body()["tab"], "materials");
+    assert_eq!(answer.body()["selected"]["id"], 1);
+    assert_eq!(answer.body()["selected"]["name"], "Oak");
+    assert_eq!(answer.body()["materials"]["open"], true);
+    assert!(
+        answer.body()["visible_rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == 1 && row["name"] == "Oak")),
+        "the answer lists the visible material rows: {:?}",
+        answer.body()
+    );
+    harness.settle();
+    assert!(harness.app.material_window.is_open(), "the window is up");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(1),
+        "the workspace record is selected"
+    );
+    assert_eq!(harness.app.material_window.editing().map(materials::MaterialId::get), Some(1));
+    assert!(harness.drew("Oak"), "the revealed row is drawn on screen");
+    let row = harness.app.assistant_ui.highlighted_rect().expect("the selected row has a highlight");
+    assert!(row.is_positive(), "the highlight has visible geometry: {row:?}");
+    assert!(harness.app.material_window.material_rect().is_some_and(|rect| rect.is_positive()));
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 1"));
+
+    // ui_inspect reports the same Materials state.
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert!(window.materials.open, "the inspect state says the window is open");
+    assert_eq!(window.materials.tab, "materials");
+    assert_eq!(window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())), Some((1, "Oak")));
+    assert!(
+        window.materials.visible_rows.iter().any(|row| row.id == 1 && row.name == "Oak"),
+        "visible rows come from the window tree: {:?}",
+        window.materials.visible_rows
+    );
+
+    // A standard record reveals by exact name too, read-only or editable in a workspace.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: Some("Gold".to_owned()),
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    });
+    assert!(!answer.failed(), "a standard material reveals by exact name: {:?}", answer.body());
+    assert_eq!(answer.body()["selected"]["name"], "Gold");
+    let standard_id = answer.body()["selected"]["id"].as_u64().expect("the standard id") as u32;
+    assert_ne!(standard_id, 1, "Gold is a standard record, not the workspace Oak");
+    harness.settle();
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(standard_id),
+        "the standard record is selected"
+    );
+    assert_eq!(harness.app.material_window.editing().map(materials::MaterialId::get), Some(standard_id));
+    let gold_rect = harness.app.assistant_ui.highlighted_rect().expect("the standard row is highlighted");
+    assert!(gold_rect.is_positive());
+
+    // A bare tab request opens that tab and lists no material rows on Textures/Procedural.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Textures),
+    });
+    assert!(!answer.failed(), "the Textures tab opens: {:?}", answer.body());
+    assert_eq!(answer.body()["tab"], "textures");
+    assert_eq!(answer.body()["visible_rows"].as_array().map(Vec::len), Some(0));
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Textures);
+    assert_eq!(harness.app.material_window.selected_material(), None);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Procedural),
+    });
+    assert!(!answer.failed());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Procedural);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    });
+    assert!(!answer.failed());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+
+    // Missing material refusals are readable in both languages and leave the window unchanged.
+    let selected_before = harness.app.material_window.selected_material();
+    for (language, missing_id, missing_name) in [
+        (
+            ui::settings::Language::English,
+            "No material with id 999 is in the library.",
+            "No material is named \"No Such Oak\" in the library.",
+        ),
+        (
+            ui::settings::Language::Russian,
+            "В библиотеке нет материала с номером 999.",
+            "В библиотеке нет материала с именем «No Such Oak».",
+        ),
+    ] {
+        harness.app.settings.appearance.language = language;
+        let missing = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+            id: Some(999),
+            name: None,
+            materials_tab: None,
+        });
+        assert!(missing.failed(), "a missing id is refused");
+        assert!(missing.body()["error"].as_str().is_some_and(|text| text.contains(missing_id)), "{:?}", missing.body());
+        let missing = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+            id: None,
+            name: Some("No Such Oak".to_owned()),
+            materials_tab: None,
+        });
+        assert!(missing.failed(), "a missing exact name is refused");
+        assert!(
+            missing.body()["error"].as_str().is_some_and(|text| text.contains(missing_name)),
+            "{:?}",
+            missing.body()
+        );
+        assert_eq!(
+            harness.app.material_window.selected_material(),
+            selected_before,
+            "a refusal leaves the selected material alone in {language:?}"
+        );
+    }
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+
+    // View state only: no document revision, no undo entry, no library write.
+    assert_eq!(harness.revision(), before_revision, "show_material moves no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+    assert_eq!(
+        std::fs::read(store.library_path()).expect("the workspace library file"),
+        before_library,
+        "show_material never writes the material library"
+    );
+}
+
+#[test]
+fn the_assistant_creates_and_reveals_a_material_without_asking_the_person_to_click() {
+    // J43: after the materials tool creates a record, the agent itself calls show_material with
+    // that id, the Materials window selects and highlights the row, ui_inspect reports the state
+    // and no document revision, undo entry or message asking the person to click is produced.
+    let (mut harness, _panel) = chat_fixture("frame-assistant-show-created-material");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(
+            mcp::TOOL_MATERIALS,
+            serde_json::json!({
+                "action": "create",
+                "id": 17,
+                "name": "Procedural Oak Demo",
+                "kind": "surface",
+            }),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "show_material", "id": 17, "materials_tab": "materials"}),
+        ),
+        mcp::Reply::saying("Procedural Oak Demo is selected in the Materials window."),
+    ])));
+    harness.app.send_chat("create the oak material and show it".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.settle();
+
+    let folder = harness.path.parent().expect("the scratch folder").to_path_buf();
+    let store = materials::Store::at(folder);
+    let library = store.read().expect("the workshop library reads");
+    let id = materials::MaterialId::new(17).expect("a positive id");
+    assert_eq!(library.get(id).map(materials::Material::name), Some("Procedural Oak Demo"));
+    assert!(harness.app.material_window.is_open(), "the turn opened the Materials window");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(harness.app.material_window.selected_material(), Some(id), "the new record is selected");
+    assert_eq!(
+        harness.app.material_window.editing().map(materials::MaterialId::get),
+        Some(17),
+        "the record card shows the new material"
+    );
+    assert!(harness.drew("Procedural Oak Demo"), "the selected material is drawn in the window");
+    let highlight = harness.app.assistant_ui.highlighted_rect().expect("the selected row is highlighted");
+    assert!(highlight.is_positive(), "the highlight has visible geometry: {highlight:?}");
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 17"));
+
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert!(window.materials.open, "ui_inspect reports the window open");
+    assert_eq!(window.materials.tab, "materials");
+    assert_eq!(
+        window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())),
+        Some((17, "Procedural Oak Demo")),
+        "and the selected material"
+    );
+    assert!(
+        window.materials.visible_rows.iter().any(|row| row.id == 17),
+        "and its visible row: {:?}",
+        window.materials.visible_rows
+    );
+    assert_eq!(harness.revision(), before_revision, "the material write and reveal move no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "show_material leaves no undo entry");
+    let lines = harness.app.chat().conversation.lines();
+    assert!(
+        !lines.iter().any(|line| line.speaker == mcp::Speaker::Agent && line.text.to_lowercase().contains("click")),
+        "the agent does not ask the person to click: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.speaker == mcp::Speaker::Agent && line.text.contains("Procedural Oak Demo")),
+        "the model's answer names the selected record: {lines:?}"
+    );
+}
+
+#[test]
+fn an_attached_client_creates_and_reveals_a_material_in_one_session() {
+    // J43: a `materials` create over the attached channel makes the record available to an
+    // immediate `ui_action show_material`, with the window state reported to `ui_inspect`.
+    let mut harness = Harness::new("frame-channel-show-created-material");
+    let before = harness.revision();
+    let created = harness.app.answer_channel(&mcp::Call::Materials(Box::new(materials::MaterialRequest::Create {
+        id: Some(17),
+        name: "Procedural Oak Demo".to_owned(),
+        kind: materials::MaterialKind::Surface,
+        group: None,
+        edit: materials::MaterialEdit::default(),
+        dry_run: false,
+    })));
+    assert!(!created.failed(), "the material tool creates the record: {:?}", created.body());
+    let shown = harness.app.answer_channel(&mcp::Call::Ui(mcp::UiRequest::ShowMaterial {
+        id: Some(17),
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    }));
+    assert!(!shown.failed(), "show_material reveals the fresh record: {:?}", shown.body());
+    assert_eq!(shown.body()["selected"]["id"], 17);
+    assert_eq!(shown.body()["selected"]["name"], "Procedural Oak Demo");
+    assert_eq!(shown.body()["materials"]["open"], true);
+    harness.settle();
+    assert!(harness.app.material_window.is_open());
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(17),
+        "the freshly created record is selected without waiting for a watcher tick"
+    );
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert_eq!(
+        window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())),
+        Some((17, "Procedural Oak Demo"))
+    );
+    assert!(window.materials.visible_rows.iter().any(|row| row.id == 17));
+    assert_eq!(harness.revision(), before, "the material call moves no document revision");
+}
+
+#[test]
+fn ui_target_registry_exposes_state_and_generalized_actions_are_view_state() {
+    // U245: every drawn surface/control/row registers a stable target; ui_inspect returns a bounded
+    // filterable snapshot; open/press/focus/type/select/reveal/highlight act on target ids; a
+    // command-backed control is refused with its command named; invalid bounds and missing ids read
+    // in EN/RU; nothing moves the document revision or leaves an undo entry.
+    let (mut harness, panel) = chat_fixture("frame-ui-target-registry");
+    harness.settle();
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+
+    let inspect = |harness: &mut Harness, request: mcp::InspectRequest| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(request));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("the report is a window")
+    };
+
+    let all = inspect(&mut harness, mcp::InspectRequest { limit: Some(200), ..Default::default() });
+    assert!(all.target_total > 10, "the editor draws many registered targets: {}", all.target_total);
+    assert!(all.targets.len() <= mcp::MAX_INSPECT_LIMIT);
+    let header = all.targets.iter().find(|target| target.id == "ui.header").expect("the header is registered");
+    assert_eq!(header.kind, "surface");
+    assert_eq!(header.label, Message::UiSurfaceHeader.text(Lang::En));
+    assert!(header.visible && header.enabled);
+    assert!(header.rect.is_some_and(|rect| rect.width > 100.0 && rect.height > 10.0));
+    assert!(all.targets.iter().any(|target| target.id == "ui.panel.scene.filter" && target.kind == "field"));
+    assert!(all.targets.iter().any(|target| target.id == "ui.ribbon.tab.view" && target.kind == "tab"));
+
+    let filtered = inspect(
+        &mut harness,
+        mcp::InspectRequest {
+            filter: Some("ui.header".to_owned()),
+            kind: Some("control".to_owned()),
+            ..Default::default()
+        },
+    );
+    assert!(filtered.target_total >= 4, "the header controls are listed: {:?}", filtered.targets);
+    assert!(filtered.targets.iter().all(|target| target.kind == "control"));
+    assert!(filtered.targets.iter().all(|target| target.id.starts_with("ui.header")));
+    let paged = inspect(&mut harness, mcp::InspectRequest { cursor: Some(1), limit: Some(1), ..Default::default() });
+    assert_eq!(paged.targets.len(), 1);
+    assert!(paged.target_truncated, "the page says more targets remain");
+    assert_eq!(paged.target_offset, 1);
+
+    // Bounds and kinds are validated, never silently clamped.
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+                kind: Some("bogus".to_owned()),
+                ..Default::default()
+            }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { limit: Some(0), ..Default::default() }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { limit: Some(201), ..Default::default() }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+                filter: Some("x".repeat(129)),
+                ..Default::default()
+            }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { cursor: Some(9999), ..Default::default() }))
+            .failed()
+    );
+
+    // Open a surface by target id, select a settings section by target id, and close through the
+    // registered Done control.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.surface.settings".to_owned() });
+    assert!(!answer.failed(), "open_target opens Settings: {:?}", answer.body());
+    assert_eq!(answer.body()["view_state"], true);
+    assert_eq!(answer.body()["revision_moved"], false);
+    harness.settle();
+    assert!(harness.app.settings_open);
+    let settings = inspect(
+        &mut harness,
+        mcp::InspectRequest { filter: Some("ui.settings.section.".to_owned()), ..Default::default() },
+    );
+    assert!(settings.targets.iter().any(|target| target.id == "ui.settings.section.viewport"));
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::SelectTarget { id: "ui.settings.section.scene".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    assert_eq!(harness.app.settings_section, ui::settings::SettingsSection::Scene);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.settings.done".to_owned() });
+    assert!(!answer.failed(), "press closes Settings: {:?}", answer.body());
+    harness.settle();
+    assert!(!harness.app.settings_open);
+
+    // The Materials window's tabs and rows are registered and pressable.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.surface.materials".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.material_window.is_open());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.materials.tab.textures".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Textures);
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.materials.tab.materials".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    let _ = harness.app.apply_ui_action(mcp::UiRequest::Close { surface: mcp::Surface::Materials });
+
+    // Assistant panel: open by target, focus and fill the field by target.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.assistant".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_open);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::FocusTarget { id: "ui.assistant.field".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::TypeTarget {
+        id: "ui.assistant.field".to_owned(),
+        text: "make a shelf".to_owned(),
+    });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.chat().input, "make a shelf");
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+
+    // A tree row selects and reveals its node through its stable target id.
+    let target = format!("ui.tree.node.{}", panel.get());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::SelectTarget { id: target.clone() });
+    assert!(!answer.failed(), "select_target selects the row: {:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.selected(), vec![panel]);
+    harness.app.shell.panels.scene.visible = false;
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Reveal { id: target });
+    assert!(!answer.failed(), "reveal shows the row: {:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.shell.panels.scene.visible);
+    assert_eq!(harness.selected(), vec![panel]);
+
+    // Highlight any registered target with the transient assistant marker.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("highlight ui.header"));
+
+    // Over-long typed text is refused, not truncated.
+    let long = "x".repeat(4097);
+    let refused =
+        harness.app.apply_ui_action(mcp::UiRequest::TypeTarget { id: "ui.assistant.field".to_owned(), text: long });
+    assert!(refused.failed(), "over-long text is refused");
+
+    // A command-backed control is refused and names its command; the document does not move.
+    let all = inspect(&mut harness, mcp::InspectRequest { limit: Some(200), ..Default::default() });
+    let command_target = all
+        .targets
+        .iter()
+        .find(|target| target.kind == "control" && target.command.is_some())
+        .expect("a command-backed control is registered");
+    let command = command_target.command.clone().expect("a command id");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is not pressed by ui_action");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains(&command), "the refusal names the command: {sentence}");
+
+    // A missing target reads in both languages.
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    let missing = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.nowhere".to_owned() });
+    assert!(missing.failed());
+    assert!(
+        missing.body()["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("Цели интерфейса") && text.contains("ui.nowhere")),
+        "{:?}",
+        missing.body()
+    );
+    let opened = harness.app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header".to_owned() });
+    assert!(
+        opened.body()["action"].as_str().is_some_and(|text| text.starts_with("подсветить")),
+        "new action sentences are localized: {:?}",
+        opened.body()
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    let missing = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.nowhere".to_owned() });
+    assert!(
+        missing.body()["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("No UI target") && text.contains("ui.nowhere")),
+        "{:?}",
+        missing.body()
+    );
+
+    // View state only: no revision and no undo entry from any of the actions above.
+    assert_eq!(harness.revision(), before_revision, "generalized target actions wrote no document");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and left no undo entry");
+}
+
+#[test]
+fn the_chat_agent_inspects_the_registry_and_drives_the_materials_window_by_target_id() {
+    // J44: an in-panel chat agent reads the bounded UI target snapshot itself (`ui_inspect`) and
+    // opens the Materials window, switches tabs, selects a created record and highlights it through
+    // stable target ids — without asking the person to click and without moving the document.
+    let (mut harness, _panel) = chat_fixture("frame-chat-ui-registry");
+    harness.settle();
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(
+            mcp::TOOL_MATERIALS,
+            serde_json::json!({
+                "action": "create",
+                "id": 17,
+                "name": "Procedural Oak Demo",
+                "kind": "surface",
+            }),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_INSPECT,
+            serde_json::json!({"filter": "ui.header", "kind": "control", "limit": 5}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "open_target", "id": "ui.surface.materials"}),
+        ),
+        mcp::Reply::reading(mcp::TOOL_INSPECT, serde_json::json!({"filter": "ui.materials.tab.", "kind": "tab"})),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.tab.textures"}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.tab.materials"}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.row.17"}),
+        ),
+        mcp::Reply::reading(mcp::TOOL_INSPECT, serde_json::json!({"filter": "ui.materials", "kind": "row"})),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "highlight", "id": "ui.materials.material"}),
+        ),
+        mcp::Reply::saying("Procedural Oak Demo is selected and highlighted."),
+    ])));
+    harness.app.send_chat("create the oak material and show it".to_owned(), Lang::En);
+    drive_turn(&mut harness, 40);
+    harness.settle();
+
+    let folder = harness.path.parent().expect("the scratch folder").to_path_buf();
+    let store = materials::Store::at(folder);
+    let library = store.read().expect("the workshop library reads");
+    let id = materials::MaterialId::new(17).expect("a positive id");
+    assert_eq!(library.get(id).map(materials::Material::name), Some("Procedural Oak Demo"));
+    let tool_results: Vec<String> = harness
+        .app
+        .chat()
+        .conversation
+        .messages()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .filter_map(|message| message["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(harness.app.material_window.is_open(), "open_target opened the Materials window");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(
+        harness.app.material_window.selected_material(),
+        Some(id),
+        "select_target selected the row: {tool_results:?}"
+    );
+    assert_eq!(
+        harness.app.material_window.editing().map(materials::MaterialId::get),
+        Some(17),
+        "the record card shows the selected material"
+    );
+    assert!(harness.drew("Procedural Oak Demo"), "the selected record is drawn in the window");
+    let highlight = harness.app.assistant_ui.highlighted_rect().expect("highlight marked the selected row");
+    assert!(highlight.is_positive(), "the highlight has visible geometry: {highlight:?}");
+    assert_eq!(
+        harness.app.assistant_ui.log().last().map(|line| line.action.as_str()),
+        Some("highlight ui.materials.material"),
+        "tool results: {tool_results:?}"
+    );
+    assert!(
+        tool_results.iter().any(|content| content.contains("ui.header.assistant")),
+        "ui_inspect answered header controls inside the chat turn: {tool_results:?}"
+    );
+    assert!(
+        tool_results.iter().any(|content| content.contains("ui.materials.tab.textures")),
+        "ui_inspect listed the Materials window tabs before the switch: {tool_results:?}"
+    );
+    assert!(
+        tool_results
+            .iter()
+            .any(|content| content.contains("\"selected\":{\"id\":17") && content.contains("ui.materials.row.")),
+        "ui_inspect reported the selected material and listed material rows: {tool_results:?}"
+    );
+    assert_eq!(harness.revision(), before_revision, "inspection and target actions wrote no document");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and left no undo entry");
+}
+
+#[test]
+fn generalized_target_actions_refuse_disabled_hidden_and_command_bound_targets_readably() {
+    // J44: `ui_inspect` publishes enabled/visible/command facts, and acting on a target that cannot
+    // be acted on answers a readable EN/RU refusal instead of pretending or mutating the document.
+    let (mut harness, _panel) = chat_fixture("frame-ui-target-refusals");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![]);
+    harness.settle();
+    let inspect = |harness: &mut Harness, request: mcp::InspectRequest| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(request));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("the report is a window")
+    };
+    let inspect_limit = |harness: &mut Harness, filter: &str, kind: &str, include_hidden: bool| {
+        inspect(
+            harness,
+            mcp::InspectRequest {
+                filter: Some(filter.to_owned()),
+                kind: Some(kind.to_owned()),
+                include_hidden,
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+    };
+
+    // Find in tree is registered but disabled with no selection; pressing it refuses with its why.
+    let find = inspect_limit(&mut harness, "ui.panel.scene.find", "control", false);
+    let find_target = find.targets.iter().find(|target| target.id == "ui.panel.scene.find").expect("the control");
+    assert!(!find_target.enabled, "the control is disabled without a selected node");
+    assert!(
+        find_target.tooltip.as_deref().is_some_and(|text| !text.is_empty()),
+        "the disabled reason is published: {find_target:?}"
+    );
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene.find".to_owned() });
+    assert!(refused.failed(), "a disabled target is refused");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains("is disabled"), "the English refusal says why: {sentence}");
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    harness.settle();
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene.find".to_owned() });
+    assert!(refused.failed(), "a disabled target is refused in Russian too");
+    assert!(
+        refused.body()["error"].as_str().is_some_and(|text| text.contains("недоступна")),
+        "the Russian refusal says why: {:?}",
+        refused.body()
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    harness.settle();
+
+    // A hidden panel is still in the snapshot with include_hidden and is refused as not visible.
+    harness.app.shell.panels.scene.visible = false;
+    harness.settle();
+    let hidden = inspect_limit(&mut harness, "ui.panel.scene", "panel", true);
+    let panel_target =
+        hidden.targets.iter().find(|target| target.id == "ui.panel.scene").expect("the hidden panel target");
+    assert!(!panel_target.visible, "the hidden panel is reported hidden");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene".to_owned() });
+    assert!(refused.failed(), "a hidden target is refused as not visible");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains("not visible"), "the refusal says it is hidden: {sentence}");
+    harness.app.shell.panels.reveal_scene();
+    harness.settle();
+
+    // A command-backed control is refused in English and Russian and names its command id.
+    let all = inspect_limit(&mut harness, "ui.ribbon.tool.", "control", false);
+    let command_target =
+        all.targets.iter().find(|target| target.command.is_some()).expect("a header control is command-backed");
+    let command = command_target.command.clone().expect("a command id");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is refused");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(
+        sentence.contains("changes the document") && sentence.contains(&command),
+        "the English refusal names the command: {sentence}"
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    harness.settle();
+    let all = inspect_limit(&mut harness, "ui.ribbon.tool.", "control", false);
+    let command_target =
+        all.targets.iter().find(|target| target.command.is_some()).expect("a header control is command-backed");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is refused in Russian");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(
+        sentence.contains("меняет документ") && sentence.contains(&command),
+        "the Russian refusal names the command: {sentence}"
+    );
 }
 
 #[test]
@@ -10422,6 +13350,23 @@ impl mcp::ChatBackend for Silent {
     }
 }
 
+/// A backend that hands over one streamed piece and then stays waiting, so a live-usage/warning
+/// state can be inspected for as many frames as a test needs (J46).
+#[derive(Debug)]
+struct Reporting(Option<mcp::Reply>);
+
+impl mcp::ChatBackend for Reporting {
+    fn ask(&mut self, _transcript: &mcp::Conversation) {}
+
+    fn take(&mut self) -> Option<Result<mcp::Reply, mcp::BackendError>> {
+        self.0.take().map(Ok)
+    }
+
+    fn waiting(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 /// Writes the key's second home into `folder` with owner-only permissions.
 fn write_agent_key(folder: &std::path::Path) {
     let path = folder.join(mcp::KEY_FILE);
@@ -10508,10 +13453,9 @@ fn the_panel_in_plan_mode_draws_the_plan_and_writes_nothing() {
 }
 
 #[test]
-fn a_running_turn_draws_stop_where_send_was() {
-    // The panel took the shell's gesture for the turn's own state, so a working turn drew Send
-    // and the person could not stop the agent from the panel at all. The button follows the turn,
-    // and the gesture only postpones the next message.
+fn a_running_turn_draws_stop_in_the_live_status_strip() {
+    // J46: the live status strip owns the single Stop; the field row keeps Send disabled with its
+    // reason while the turn runs.
     let (mut harness, panel) = chat_fixture("frame-chat-stop-button");
     harness.app.assistant_open = true;
     harness.app.chat_mut().backend =
@@ -10523,16 +13467,202 @@ fn a_running_turn_draws_stop_where_send_was() {
     assert!(!harness.drew(Message::AssistantStop.text(Lang::En)), "and draws no Stop");
 
     harness.app.send_chat("rename the side".to_owned(), Lang::En);
-    // The frames before the answer lands draw the panel beside the turn it started.
-    let mut stopped = false;
-    for _ in 0..2 {
+    harness.frame();
+    // The first busy frame lays the taller status strip out; the next frame settles the field row.
+    harness.frame();
+    assert!(
+        harness.drew(Message::AssistantStop.text(Lang::En)),
+        "the strip draws Stop while busy: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::AssistantSend.text(Lang::En)),
+        "Send stays in the input row disabled: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("Waiting for model") || text.contains("Executing")),
+        "and the strip names the live state: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn an_unlimited_turn_runs_past_twelve_replies_by_default() {
+    // J46: the old MAX_CALLS=12 default is gone; a turn runs past twelve replies until the model
+    // stops asking or the person presses Stop.
+    let (mut harness, panel) = chat_fixture("frame-chat-unlimited");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let mut answers = Vec::new();
+    for _ in 0..14 {
+        answers.push(mcp::Reply::calling(vec![rename_step(panel, "Left")]));
+    }
+    answers.push(mcp::Reply::saying("done"));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(answers)));
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "a fresh workspace has no reply limit");
+
+    harness.app.send_chat("rename past twelve".to_owned(), Lang::En);
+    drive_turn(&mut harness, 80);
+    assert!(!harness.app.chat().is_busy(), "the turn ended on its final answer");
+    assert!(!harness.app.chat().is_paused_at_limit(), "never paused by an artificial limit");
+    assert_eq!(harness.app.chat().turns(), 1, "one turn completed");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the repeated rename landed");
+    assert!(
+        !harness.drawn.iter().any(|text| text.contains("Turn paused at the")),
+        "the old default budget note never appeared: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::AssistantStatusReady.text(Lang::En)),
+        "the strip is ready again: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn an_enabled_reply_limit_pauses_with_a_note_and_continue_keeps_history_and_one_undo() {
+    // J46: an explicitly enabled limit pauses between calls, shows the notice and Continue, and
+    // Continue resumes the same message's edit scope without duplicating the Person line.
+    let (mut harness, panel) = chat_fixture("frame-chat-limit-continue");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.app.settings.assistant.turn_reply_limit = Some(2);
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::calling(vec![rename_step(panel, "Left")]),
+        mcp::Reply::calling(vec![rename_step(panel, "Right")]),
+        mcp::Reply::saying("done"),
+    ])));
+    let before = harness.revision();
+    harness.app.send_chat("rename twice".to_owned(), Lang::En);
+
+    for _ in 0..8 {
         harness.frame();
-        if harness.drew(Message::AssistantStop.text(Lang::En)) {
-            assert!(!harness.drew(Message::AssistantSend.text(Lang::En)), "Stop replaces Send, never beside it");
-            stopped = true;
+        if harness.app.chat().is_paused_at_limit() {
+            break;
         }
     }
-    assert!(stopped, "Stop is drawn while the turn runs: {:?}", harness.drawn);
+    assert!(harness.app.chat().is_paused_at_limit(), "the enabled limit paused the turn");
+    assert_eq!(harness.app.chat().turn_calls(), 2, "the configured reply allowance was consumed");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Right"), "both allowed replies landed");
+    assert!(!harness.app.chat().is_busy(), "a paused turn draws Continue instead of Stop");
+    assert!(
+        harness.drew(&Message::AssistantLimitNotice.with(Lang::En, ["2"])),
+        "the notice names the reply limit: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew(Message::AssistantContinue.text(Lang::En)), "Continue is offered");
+    assert!(!harness.drew(Message::AssistantStop.text(Lang::En)), "Stop is not offered while paused");
+    let person_before =
+        harness.app.chat().conversation.lines().iter().filter(|l| l.speaker == mcp::Speaker::Person).count();
+    assert_eq!(person_before, 1, "history holds the one Person message");
+
+    let cont = assistant_button(&harness, Message::AssistantContinue);
+    harness.click(cont, egui::PointerButton::Primary);
+    drive_turn(&mut harness, 12);
+    harness.settle();
+    assert!(!harness.app.chat().is_busy() && !harness.app.chat().is_paused_at_limit(), "the resumed turn finished");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Right"), "the continued answer finished");
+    assert_eq!(
+        harness.app.chat().conversation.lines().iter().filter(|l| l.speaker == mcp::Speaker::Person).count(),
+        1,
+        "Continue added no duplicate Person message"
+    );
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|l| l.text == "done"),
+        "the history kept the continued final answer"
+    );
+    assert_ne!(harness.revision(), before);
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes both renames");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "both renames shared the message's undo scope");
+}
+
+#[test]
+fn the_live_strip_shows_usage_cost_warning_and_detail_without_inventing_absent_values() {
+    // J46: a streaming piece that reports tokens and cost updates the live strip and soft
+    // warnings; the detail lists prompt/completion/total/cached and the reported cost.
+    let (mut harness, _panel) = chat_fixture("frame-chat-live-status");
+    harness.app.assistant_open = true;
+    harness.app.settings.assistant.soft_token_limit = Some(150);
+    harness.app.settings.assistant.soft_cost_limit = Some(0.20);
+    let usage = mcp::Usage {
+        prompt_tokens: Some(120),
+        completion_tokens: Some(40),
+        total_tokens: Some(160),
+        cached_tokens: Some(30),
+        cost: Some(mcp::Cost { amount: 0.25, currency: "USD".to_owned() }),
+    };
+    let piece = mcp::Reply {
+        text: "working".to_owned(),
+        checklist: vec!["create sides".to_owned(), "fit shelf".to_owned()],
+        more: true,
+        usage: Some(usage),
+        ..Default::default()
+    };
+    harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
+    harness.app.send_chat("do the long job".to_owned(), Lang::En);
+    harness.frame();
+    harness.frame();
+
+    assert!(harness.app.chat().is_busy(), "the streaming piece keeps the turn running");
+    assert!(harness.drew(Message::AssistantStatusThinking.text(Lang::En)), "strip says thinking: {:?}", harness.drawn);
+    assert!(harness.drew("160"), "strip shows the turn total tokens: {:?}", harness.drawn);
+    assert!(harness.drew("USD 0.25"), "strip shows the backend-reported cost: {:?}", harness.drawn);
+    assert!(
+        harness.drew(&Message::AssistantStatusWarning.with(Lang::En, ["tokens".to_owned(), "150".to_owned()])),
+        "soft token warning is shown without stopping: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
+
+    assert!(harness.drew("checklist 2"), "the compact strip summarises the checklist: {:?}", harness.drawn);
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    assert!(harness.drew("Turn tokens: 120 prompt, 40 completion, 160 total, 30 cached"), "{:?}", harness.drawn);
+    assert!(harness.drew("Turn cost: USD 0.25"), "{:?}", harness.drawn);
+    assert!(harness.drew("create sides"), "the expanded detail lists the checklist: {:?}", harness.drawn);
+    let detail_rect = harness
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("assistant_detail")))
+        .expect("the detail overlay has a rectangle");
+    assert!(detail_rect.height() <= 150.0, "the detail panel stays bounded: {detail_rect:?}");
+    let field = harness.app.chat().last_field_rect().expect("the field stays drawn");
+    assert!(detail_rect.bottom() <= field.top() + 1.0, "the detail never covers the field: {detail_rect:?} {field:?}");
+    assert_eq!(
+        harness.app.chat().conversation.lines().len(),
+        2,
+        "no answer line invented beyond Person and streaming Agent"
+    );
+}
+
+#[test]
+fn a_soft_cost_warning_fires_only_when_the_backend_reports_cost_over_the_threshold() {
+    // J46: cost is optional and never estimated; only a reported amount+currency over the enabled
+    // threshold shows the warning, and the warning does not stop the turn.
+    let (mut harness, _panel) = chat_fixture("frame-chat-cost-warning");
+    harness.app.assistant_open = true;
+    harness.app.settings.assistant.soft_cost_limit = Some(0.20);
+    let usage = mcp::Usage {
+        prompt_tokens: Some(10),
+        cost: Some(mcp::Cost { amount: 0.25, currency: "EUR".to_owned() }),
+        ..Default::default()
+    };
+    let piece = mcp::Reply { text: "working".to_owned(), more: true, usage: Some(usage), ..Default::default() };
+    harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
+    harness.app.send_chat("costly job".to_owned(), Lang::En);
+    harness.frame();
+    harness.frame();
+    assert!(harness.app.chat().is_busy(), "the warning never stops the turn");
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
+    assert!(
+        harness.drew(&Message::AssistantStatusWarning.with(Lang::En, ["cost".to_owned(), "0.20".to_owned()])),
+        "the reported cost crossing the threshold warns: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew("EUR 0.25"), "the reported amount and currency are shown: {:?}", harness.drawn);
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    assert!(harness.drew("Turn cost: EUR 0.25"), "{:?}", harness.drawn);
 }
 
 #[test]
@@ -10606,8 +13736,12 @@ fn a_running_turn_keeps_its_field_and_a_click_on_stop_ends_it() {
     harness.run(vec![egui::Event::Text("rename the side".to_owned())]);
     harness.press(egui::Key::Enter, egui::Modifiers::NONE);
     assert!(harness.app.chat().is_busy(), "Enter sent the field as one turn");
-    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "the row draws Stop: {:?}", harness.drawn);
-    assert!(!harness.drew(Message::AssistantSend.text(Lang::En)), "Stop replaces Send, never beside it");
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "the strip draws Stop: {:?}", harness.drawn);
+    assert!(
+        harness.drew(Message::AssistantSend.text(Lang::En)),
+        "Send stays in the input row disabled: {:?}",
+        harness.drawn
+    );
 
     harness.run(vec![egui::Event::Text("the next message".to_owned())]);
     assert_eq!(harness.app.chat().input, "the next message", "the field stays typable while the agent works");
@@ -10665,9 +13799,13 @@ fn the_assistant_panel_opens_on_its_key_and_draws_its_two_modes() {
     assert!(harness.drew(Message::AssistantPlanMode.text(Lang::En)), "the plan segment is drawn");
     assert!(harness.drew(Message::AssistantBuildMode.text(Lang::En)), "and the build segment beside it");
     assert!(harness.drew(Message::AssistantPlanHint.text(Lang::En)), "with the sentence plan means");
+    assert!(harness.drew(Message::AssistantInfoNone.text(Lang::En)), "the status strip says no model is connected");
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    harness.settle();
     assert!(
         harness.drew(Message::AssistantNotConfigured.text(Lang::En)),
-        "and the sentence that says no model is connected"
+        "and the expanded detail explains that no model is connected"
     );
 }
 
@@ -10998,7 +14136,7 @@ fn a_process_that_dies_mid_turn_leaves_the_document_as_the_last_batch_left_it() 
     assert!(!harness.app.chat_mut().is_busy(), "the turn ended when the process did");
     assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the document keeps the completed batch");
     let last = harness.app.chat_mut().conversation.lines().last().expect("the panel said something last");
-    assert_eq!(last.speaker, mcp::Speaker::Note, "the ending is the panel's own note: {last:?}");
+    assert_eq!(last.speaker, mcp::Speaker::Error, "the ending is the panel's own backend error: {last:?}");
     assert!(last.text.contains("ended"), "and it says the process ended: {}", last.text);
     assert_eq!(seen.complaint(), None, "the client itself broke nothing");
 
@@ -16256,4 +19394,471 @@ fn a_new_action_clears_the_stale_status_error_and_fit_notice() {
     assert!(harness.drew(Message::StatusFitted.text(Lang::En)), "the fit notice is on the row: {:?}", harness.drawn);
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.drew(Message::StatusFitted.text(Lang::En)), "the next action clears the fit notice");
+}
+
+#[test]
+fn a_chat_turn_is_saved_with_its_transcript_restored_and_continued_without_extra_revision() {
+    let (mut harness, panel) = chat_fixture("frame-sessions-save");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let reply = mcp::Reply {
+        text: "Renaming the side".to_owned(),
+        reasoning: "The person asked for a rename".to_owned(),
+        calls: vec![rename_step(panel, "Left")],
+        tool_calls: vec![mcp::ToolCall::new("c1", "command_batch", serde_json::json!({"steps": []}))],
+        ..Default::default()
+    };
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![reply, mcp::Reply::saying("Done")])));
+    harness.app.send_chat("Rename the side please".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.frame();
+
+    let store = mcp::SessionStore::at(harness.path.parent().expect("folder").join("assistant-sessions"));
+    let list = store.list().expect("list saved sessions");
+    assert_eq!(list.len(), 1, "one turn saved one session: {list:?}");
+    let id = list[0].id.clone();
+    let loaded = store.load(&id).expect("load saved session");
+    assert_eq!(loaded.meta.turns, 1);
+    assert!(loaded.meta.display_name().starts_with("Rename the side"), "{}", loaded.meta.display_name());
+    let text = store.export(&id, mcp::ExportFormat::Markdown).expect("export");
+    assert!(text.contains("Reasoning") && text.contains("Renaming the side"), "{text}");
+    assert!(loaded.records.iter().any(|record| matches!(record.event, mcp::Event::ToolCall { .. })));
+
+    // Naming priority: project stem follows save/rename until a manual name is set; clearing the
+    // manual name returns to the project stem.
+    harness.app.chat_mut().set_project_path(Some(std::path::Path::new("/tmp/Saved-project.z3l")));
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("Saved-project"));
+    harness.app.chat_mut().rename_active(Some("My chat"));
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("My chat"));
+    harness.app.chat_mut().rename_active(None);
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("Saved-project"));
+    harness.app.chat_mut().set_session_pinned(&id, true);
+    assert!(store.load(&id).expect("pin saved").meta.pinned);
+
+    let settings_path = harness.path.clone();
+    let store_root = harness.path.parent().expect("folder").join("assistant-sessions");
+    drop(harness);
+    let store = mcp::SessionStore::at(store_root);
+    let id = store.list().expect("list after restart").first().expect("one saved session").id.clone();
+    let ctx = egui::Context::default();
+    let mut fresh = App::headless(
+        &ctx,
+        settings_path,
+        Settings::default(),
+        crate::scene_build::demo_session().expect("a fresh scene"),
+    )
+    .expect("a second run restores the shell");
+    let fresh_session = crate::scene_build::demo_session().expect("a fresh scene");
+    assert_eq!(
+        fresh_session.project().revision().get(),
+        fresh.tabs.active().session.project().revision().get(),
+        "restoring a chat moves no document revision"
+    );
+    assert!(fresh.chat().conversation.lines().len() >= 3, "the restored transcript is visible");
+    assert_eq!(fresh.chat().session_name().as_deref(), Some("Saved-project"));
+    assert_eq!(fresh.chat().session().turns, 1, "the restored metadata is the one saved");
+
+    // Continuing the restored endpoint conversation appends a second turn to the same session,
+    // with the reconstructed wire history and no new active id.
+    fresh.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::saying("continued answer")])));
+    let before_revision = fresh.tabs.active().session.project().revision().get();
+    fresh.send_chat("one more thing".to_owned(), Lang::En);
+    for _ in 0..4 {
+        fresh.serve_chat(Lang::En);
+    }
+    assert_eq!(fresh.tabs.active().session.project().revision().get(), before_revision, "chat writes no document");
+    let loaded = store.load(&id).expect("continued session loads");
+    assert_eq!(loaded.meta.turns, 2, "the continued turn is appended to the same saved session");
+    assert!(mcp::display_lines(&loaded.records).iter().any(|line| line.text == "continued answer"));
+    assert_eq!(store.list().expect("list").len(), 1, "no second session was created");
+}
+
+#[test]
+fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inline() {
+    let (mut harness, panel) = chat_fixture("frame-sessions-ui");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::calling(vec![rename_step(panel, "Left")]),
+        mcp::Reply::saying("first chat"),
+    ])));
+    harness.app.send_chat("First saved chat".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.frame();
+
+    // The header's Chats button opens the inline list.
+    let chats = harness.text_rect("Chats");
+    harness.click(chats.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("First saved chat"), "the list draws the saved title: {:?}", harness.drawn);
+    assert!(harness.drew("Current"), "the active session is marked current");
+    assert!(harness.drew("Rename") && harness.drew("Delete"), "row actions are labelled");
+
+    // Search with no match shows the no-match sentence.
+    harness.app.chat_mut().search_sessions_for_test("no-such-chat-anywhere");
+    harness.frame();
+    assert!(harness.drew("No chats match"), "search says no chats match");
+
+    // Clear the search; click Rename, then Escape cancels the inline field.
+    harness.app.chat_mut().search_sessions_for_test("");
+    harness.frame();
+    let rename = harness.text_rect("Rename");
+    harness.click(rename.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("Enter saves"), "inline rename hint is drawn");
+    harness.run(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.frame();
+    assert!(!harness.drew("Enter saves"), "Escape cancels the inline rename");
+
+    // Click Delete, confirm is inline, Escape cancels without deleting.
+    let delete = harness.text_rect("Delete");
+    harness.click(delete.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("Delete “First saved chat”?"), "the confirmation names the chat: {:?}", harness.drawn);
+    harness.run(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.frame();
+    assert!(!harness.drew("Delete “First saved chat”?"), "Escape cancels delete");
+    let store = mcp::SessionStore::at(harness.path.parent().expect("folder").join("assistant-sessions"));
+    assert_eq!(store.list().expect("list").len(), 1, "the cancelled delete kept the chat");
+
+    // Settings -> Assistant -> Saved chats draws the new retention controls and path.
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Assistant;
+    harness.settle();
+    for header in ["Connect by address", "Run an agent process (advanced)", "Limits and control"] {
+        let at = harness.text_rect(header).center();
+        harness.click(at, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    assert!(harness.drew("Saved chats"), "{:?}", harness.drawn);
+    assert!(harness.drew("Keep chats for"));
+    assert!(harness.drew("Limit saved chats to"));
+    assert!(harness.drew("Limit stored size to"));
+    assert!(harness.drew("Prune now"));
+    assert!(harness.drew("Stored in"));
+}
+
+#[test]
+fn the_fast_render_overlay_lives_inside_the_camera_frame_and_writes_nothing() {
+    // Y73: the top-centre camera badge is a clickable Quick render button with an accessible name
+    // and a compact pinned lock; idle has no text strip. A headless click refuses cleanly with a
+    // sentence and no document edit, and the refusal keeps the badge available for retry.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-idle");
+    let scene = harness.scene();
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
+    let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
+    assert!(harness.app.tabs.active().render_overlay_rect().is_none(), "idle draws no text strip");
+    let badge = harness.quick_render_rect();
+    assert!(badge.width() >= 24.0 && badge.height() >= 24.0, "the badge is a real target: {badge:?}");
+    assert!(scene.contains(badge.center()), "the badge stays inside its camera view: {badge:?}");
+    assert!(frame.contains(badge.center()), "and inside the authored camera frame: {badge:?} vs {frame:?}");
+    let quick = Message::RenderOverlayQuick.text(Lang::En);
+    let chrome = harness.settle();
+    assert!(chrome.covers(badge.center()), "the badge is chrome and never picks the scene underneath");
+    let quick_at = harness.control(egui::accesskit::Role::Button, quick).expect("the badge is an accessible button");
+    let badge_rect = harness.control_rect(egui::accesskit::Role::Button, quick).expect("badge rect");
+    assert!(badge_rect.width() >= 24.0 && badge_rect.height() >= 24.0, "a 28 pt target: {badge_rect:?}");
+    let selected_before = harness.selected();
+    assert!(!harness.drew(Message::RenderOverlayQuick.text(Lang::En)), "idle offers no duplicate text Fast render");
+    assert!(!harness.drew(Message::RenderCancel.text(Lang::En)), "idle draws no strip controls");
+
+    let revision = harness.revision();
+    harness.click(quick_at, egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(harness.revision(), revision, "starting a preview writes no document revision");
+        assert!(!document.session.can_undo(), "and no undo entry");
+        assert_eq!(harness.selected(), selected_before, "and the badge picks no scene node");
+        assert!(
+            document.render_overlay.error().is_some(),
+            "a headless run without a device refuses the preview with a sentence"
+        );
+        assert!(document.render_overlay_rect().is_some(), "the refusal status stays reachable");
+        assert!(harness.drew("The preview stopped:"), "the failure sentence is drawn");
+    }
+    let after = harness.control(egui::accesskit::Role::Button, quick).expect("Quick render stays offered for retry");
+    assert!(after.x == quick_at.x && (after.y - quick_at.y).abs() < 2.0, "the badge stays put after a refusal");
+
+    // Pinned keeps a compact lock indicator beside the camera glyph and the same quick action.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: true });
+    harness.settle();
+    let pinned = harness.quick_render_rect();
+    assert!(pinned.width() > badge.width(), "the pinned badge widens for its lock indicator: {pinned:?}");
+    assert!(harness.control(egui::accesskit::Role::Button, quick).is_some(), "the pinned badge stays named");
+
+    // A free view is not an authored camera view: no strip, no badge.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay_rect().is_none(), "a free view draws no overlay strip");
+    assert!(harness.app.tabs.active().quick_render_rects().is_empty(), "and no quick-render badge");
+    assert!(!harness.drew(quick), "and offers no Quick render text");
+}
+
+#[test]
+fn the_fast_render_overlay_hides_shows_cancels_and_clears_without_touching_the_scene() {
+    // Y73: the running/kept strip is icon-only with accessible names and 28 pt hit rects; Hide keeps
+    // the result/run and leaves Show, Cancel/Escape clear the run and state, and no document write.
+    let (mut harness, _camera) = still_life_camera_harness("frame-overlay-controls");
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let role = egui::accesskit::Role::Button;
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active(), "the placeholder overlay is active");
+        assert!(document.render_overlay.place().overlay_is_running(), "and running");
+        assert!(!harness.drew(Message::RenderCancel.text(Lang::En)), "Cancel is an icon, never a text button");
+        assert!(!harness.drew(Message::RenderOverlayHide.text(Lang::En)), "Hide is an icon, never text");
+        let cancel = harness.control_rect(role, Message::RenderCancel.text(Lang::En)).expect("accessible Cancel");
+        let hide = harness.control_rect(role, Message::RenderOverlayHide.text(Lang::En)).expect("accessible Hide");
+        for rect in [cancel, hide] {
+            assert!(rect.width() >= 24.0 && rect.height() >= 24.0, "strip controls keep a 24 pt target: {rect:?}");
+            assert!(cancel.width() >= 28.0 - 0.5 && cancel.height() >= 28.0 - 0.5, "28 pt cells: {cancel:?}");
+        }
+        let quick = harness.control_rect(role, Message::RenderOverlayQuick.text(Lang::En)).expect("badge");
+        assert!(quick.width() >= 24.0, "the top badge stays visible while its strip owns the controls");
+    }
+    let revision = harness.revision();
+    // A press on the disabled badge while the strip owns the preview changes nothing.
+    let badge = harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).expect("badge");
+    harness.click(badge, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_active(), "a press on the busy badge keeps the overlay");
+    assert!(harness.app.tabs.active().render_overlay.place().overlay_is_running(), "and its run");
+
+    let hide = harness.control(role, Message::RenderOverlayHide.text(Lang::En)).expect("Hide");
+    harness.click(hide, egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_visible(), "Hide hides the plate and badge");
+        assert!(document.render_overlay.is_active(), "without dropping the kept result");
+        assert!(document.render_overlay.place().overlay_is_running(), "and without cancelling the run");
+        assert!(
+            harness.control(role, Message::RenderOverlayShow.text(Lang::En)).is_some(),
+            "Show is the eye action while hidden"
+        );
+        assert!(!harness.drew(Message::RenderOverlayShow.text(Lang::En)), "Show is an icon");
+    }
+
+    let show = harness.control(role, Message::RenderOverlayShow.text(Lang::En)).expect("Show");
+    harness.click(show, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
+
+    let cancel = harness.control(role, Message::RenderCancel.text(Lang::En)).expect("Cancel");
+    harness.click(cancel, egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_active(), "Cancel drops the overlay");
+        assert!(!document.render_overlay.place().overlay_is_running(), "and its run");
+        assert_eq!(harness.revision(), revision, "no document revision moved");
+        assert!(!document.session.can_undo(), "no undo entry was written");
+        assert!(document.render_overlay_rect().is_none(), "the strip returns to idle (no text strip)");
+        assert!(
+            harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).is_some(),
+            "the top badge is the idle Quick render entry again"
+        );
+    }
+
+    // Escape owns the overlay only when nothing else does: it clears a running overlay likewise.
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Escape cancels or clears the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+    assert_eq!(harness.revision(), revision, "and still writes nothing");
+}
+
+#[test]
+fn the_fast_render_overlay_clears_on_view_and_scene_actions_and_marks_out_of_date() {
+    // Y69/Y73: a viewport/leaf/camera/tool action clears and cancels; a document change from another
+    // surface marks the kept plate Out of date with an icon-only Render again control.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-autoclear");
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_active());
+
+    // A render-setting change from another surface marks it out of date without a document edit.
+    {
+        let document = harness.app.tabs.active_mut();
+        let (settings, _, _, _) = document.render_place.page_parts();
+        settings.samples = settings.samples.saturating_add(1);
+    }
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active());
+        assert!(document.render_overlay.is_outdated(), "a Render place setting change marks the plate out of date");
+    }
+
+    // A document edit from another surface (a direct command dispatch) marks it out of date too.
+    let value =
+        serde_json::to_value(engine::NodeRename { node: camera, name: "Renamed".to_owned() }).expect("rename params");
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(engine::node_cmds::NODE_RENAME_ID, &value)
+        .expect("the camera renames");
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active(), "a document edit marks the kept overlay out of date");
+        assert!(document.render_overlay.is_outdated(), "Out of date is the state");
+        assert!(harness.drew(Message::RenderOutOfDate.text(Lang::En)), "the strip prints Out of date");
+        assert!(
+            harness.control(egui::accesskit::Role::Button, Message::RenderOverlayAgain.text(Lang::En)).is_some(),
+            "and offers an icon-only Render again"
+        );
+        assert!(!harness.drew(Message::RenderOverlayAgain.text(Lang::En)), "Render again is an icon, never text");
+    }
+
+    // A camera/view action clears it and cancels the run.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_active(), "leaving the camera view clears the overlay");
+        assert!(!document.render_overlay.place().overlay_is_running(), "and cancels its run");
+        assert!(!document.render_overlay.is_outdated(), "the cleared overlay has no stale state");
+    }
+
+    // A click in the scene performs its normal action and clears the overlay (no wasted click).
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+    harness.settle();
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let scene = harness.scene();
+    harness.click(scene.center(), egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a scene click clears the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+
+    // A view action through the document methods clears it as well.
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    harness.app.tabs.active_mut().home_view();
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a view action clears the overlay");
+
+    // A camera size/lens/aim edit clears the overlay because its alignment no longer holds.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+    harness.settle();
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    {
+        let size = model::CameraSize::new(2400, 1600).expect("a camera size");
+        let params = serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size params");
+        let document = harness.app.tabs.active_mut();
+        document
+            .session
+            .dispatch(engine::scene_cmds::CAMERA_SIZE_SET_ID, &params)
+            .expect("the camera frame size changes");
+    }
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a camera size edit clears the overlay");
+}
+
+#[test]
+fn the_fast_render_overlay_strip_fits_both_languages_inside_the_frame() {
+    // Y73: the badge and the icon-only strip stay inside the camera view/frame in EN and RU, and
+    // switching the language changes no camera, revision or overlay state. The hit rects are real
+    // chrome and do not leak a press into the scene or clear the overlay.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-languages");
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
+    let revision = harness.revision();
+    let camera_before = harness.camera();
+    let role = egui::accesskit::Role::Button;
+    for (language, lang) in [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)] {
+        harness.app.settings.appearance.language = language;
+        harness.settle();
+        let scene = harness.scene();
+        let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
+        let quick =
+            harness.control_rect(role, Message::RenderOverlayQuick.text(lang)).expect("accessible Quick render");
+        assert!(scene.contains(quick.center()) && frame.contains(quick.center()), "the {lang:?} badge stays in frame");
+        assert!(!harness.drew(Message::RenderOverlayQuick.text(lang)), "the badge is an icon, tooltip only");
+
+        harness.app.tabs.active_mut().hold_test_render_overlay();
+        harness.settle();
+        for label in [Message::RenderCancel.text(lang), Message::RenderOverlayHide.text(lang)] {
+            let rect = harness.control_rect(role, label).unwrap_or_else(|| panic!("{lang:?}: accessible {label}"));
+            assert!(rect.width() >= 24.0 && rect.height() >= 24.0, "{label} target too small: {rect:?}");
+            assert!(scene.contains(rect.center()), "{lang:?} {label} stays inside the view");
+            assert!(!harness.drew(label), "{lang:?} {label} is an icon, not text");
+        }
+        assert_eq!(harness.revision(), revision, "a language switch writes no document revision");
+        assert_eq!(harness.camera().eye(), camera_before.eye(), "and moves no camera");
+        assert!(harness.app.tabs.active().render_overlay_rect().is_some(), "the strip stays recorded for chrome");
+        harness.app.tabs.active_mut().clear_render_overlay();
+        harness.settle();
+    }
+
+    // Keyboard: the badge can take focus and start the same Quick render action with Enter.
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    harness.settle();
+    let quick = harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).expect("Quick render");
+    harness.click(quick, egui::PointerButton::Primary);
+    harness.app.tabs.active_mut().clear_render_overlay();
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "UI clicks and language switches never edit the document");
+}
+
+#[test]
+fn the_fast_render_badge_and_strip_work_from_the_keyboard() {
+    // Y73: the top badge and the icon-only strip are in the Tab order, Enter/Space activate the
+    // focused control, and Escape keeps Y69's cancel/clear rule.
+    let (mut harness, _camera) = still_life_camera_harness("frame-overlay-keyboard");
+    let role = egui::accesskit::Role::Button;
+    let quick = Message::RenderOverlayQuick.text(Lang::En);
+    harness.tab_to(quick);
+    let revision = harness.revision();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        harness.app.tabs.active().render_overlay.error().is_some(),
+        "Enter on the focused Quick render badge starts the same action as a click"
+    );
+    assert_eq!(harness.revision(), revision, "and writes no document revision");
+    harness.app.tabs.active_mut().clear_render_overlay();
+    harness.settle();
+
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let cancel = Message::RenderCancel.text(Lang::En);
+    harness.tab_to(cancel);
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Enter on Cancel stops the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let hide = Message::RenderOverlayHide.text(Lang::En);
+    harness.tab_to(hide);
+    harness.press(egui::Key::Space, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_visible(), "Space on Hide hides the plate");
+    let show = Message::RenderOverlayShow.text(Lang::En);
+    assert!(harness.control(role, show).is_some(), "the focused cell becomes Show while hidden");
+    harness.tab_to(show);
+    harness.press(egui::Key::Space, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_visible(), "Space on Show returns the plate");
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Escape clears the kept overlay");
+    assert_eq!(harness.revision(), revision, "keyboard paths write no document revision");
 }

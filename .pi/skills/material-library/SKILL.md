@@ -10,13 +10,21 @@ metadata:
 
 # Work a material library
 
+## Execution contract — read before library mutation
+
+1. Decide whether the task changes appearance values (`material-authoring`) or library lifecycle/assets (this skill). Avoid duplicating the other workflow.
+2. Inspect the target record, kind, library ownership and read-only status before mutation. Never edit JSON or texture files directly.
+3. Use the narrowest supported operation and `dry_run` for every mutation. Do not assume ids, names, folder paths or CLI flags from examples.
+4. After mutation, re-read the record and verify the referenced texture/base/finish exists. For package import/export, verify the resulting package and library listing.
+5. Ask before deleting an in-use texture/material, replacing shared content, disconnecting a library or changing ownership.
+
 The workshop library is `library.json` beside `settings.json`, with its pictures under `textures/`;
 the material window, the CLI and the MCP `materials` tool share one operation layer
 (`crates/materials/src/ops.rs`). Never edit `library.json`, `libraries.json` or `textures/` directly:
 every write validates the whole library, keeps the replaced file byte for byte as a backup, logs the
 write and returns the same JSON report on every door. For the physical numbers and look tuning see
 `.pi/skills/material-authoring/SKILL.md` and its
-`.pi/skills/material-authoring/references/values.md` and `references/recipes.md` references.
+`.pi/skills/material-authoring/references/values.md` and `.pi/skills/material-authoring/references/recipes.md`.
 
 ## 1. Pick the door
 
@@ -65,13 +73,13 @@ Default Surface: `colour [0.6,0.6,0.6]`, roughness 1, metallic 0, ior 1.5, trans
 
 | Area | CLI flags | MCP `edit` fields |
 |---|---|---|
-| Base | `--colour r,g,b --roughness f --metallic f --ior f --specular f --bump f` | `colour`, `roughness`, `metallic`, `ior`, `specular`, `bump` |
+| Base | `--colour r,g,b --roughness f --metallic f --ior f --specular f --bump f` | `colour`, `roughness`, `metallic`, `ior`, `specular`, `bump` (full MaterialEdit in `crates/materials/src/edit.rs`) |
 | Glass | `--transmission f --absorption r,g,b` | `transmission`, `absorption` |
 | Emission/sheen | `--emission r,g,b --emission-strength f --sheen f --sheen-roughness f --sheen-tint r,g,b` | same names |
-| Coat | `--coat 0..1 --finish 0..100 --coat-ior 1..4 --coat-tint r,g,b --clear-coat` | same names |
-| Decor | `--decor-picture textures/x.png --decor-width-mm f --decor-height-mm f --decor-offset-mm x,y --decor-angle deg --decor-projection planar|box --fibre-axis width|height --clear-decor` | `decor { picture,width,height,offset,direction,projection,fibre }`, `clear_decor` |
-| Normal map | `--normal-picture textures/n.png --normal-strength 0..2 --clear-normal` | `normal { picture,strength }`, `clear_normal` |
-| Roughness noise | `--roughness-noise-pattern fine|brushed|grain|pores|cloud --roughness-noise-strength 0..1 --roughness-noise-scale-mm f --clear-roughness-noise` | `roughness_noise`, `clear_roughness_noise` |
+| Coat | `--coat 0..1 --finish 0..100 --coat-ior 1..4 --coat-tint r,g,b --clear-coat` | `coat_weight`, `coat_gloss`, `coat_ior`, `coat_tint`, `clear_coat` |
+| Decor | `--decor-picture textures/x.png --decor-width-mm f --decor-height-mm f --decor-offset-mm x,y --decor-angle deg --decor-projection planar|box --fibre-axis width|height --clear-decor` | `decor { picture,width,height,offset,direction,projection,fibre }`, `fibre_axis`, `clear_decor` |
+| Normal map | `--normal-picture textures/n.png --normal-strength 0..2 --clear-normal` | `normal { picture,strength,width,height,offset,direction,projection }`, `clear_normal` |
+| Roughness noise | `--roughness-noise-pattern fine|brushed|grain|pores|cloud --roughness-noise-strength 0..1 --roughness-noise-scale-mm f --clear-roughness-noise` | `roughness_noise { pattern,strength,scale }`, `clear_roughness_noise` |
 | Emboss | `--emboss st10 --emboss-length-mm f --emboss-width-mm f --emboss-depth-mm 0..2 --emboss-grain-angle deg --emboss-seed n --emboss-roughness 0..1 --emboss-contrast 0..1 --emboss-copy-to-custom --emboss-custom <json|file> --clear-emboss` | `emboss { preset,custom,copy_to_custom,length,width,depth,grain_angle,seed,roughness,contrast }`, `clear_emboss` |
 | Light | `--light-colour r,g,b | --light-temperature 1700..25000 --light-intensity 0..1000 --light-mask textures/m.png --light-spread 0..1 --light-near-start-mm 0..10000 --light-near-end-mm 0..10000 --light-two-sided true|false` | `light { colour,temperature,intensity,mask,spread,near_fade,two_sided }` |
 
@@ -167,7 +175,7 @@ Assign a library record to one node through the engine command (never by writing
 {"command":"node.material.set","params":{"node":7,"material":40}}
 ```
 
-`node.material.set_many` assigns a whole selection; `query <scene.z3l> render_materials` reads the
+`node.material.set_many` assigns a matched set using a selector (not an implicit UI selection); `query <scene.z3l> render_materials` reads the
 merged library with every channel and the library origin. Trace one material swatch with
 `z3l materials preview <id> --out look.png` or MCP `{"action":"preview","id":40,"width":360,"height":250}`;
 the picture uses the same preview scene the material window draws. A refused preview names the
@@ -184,5 +192,5 @@ run it without, confirm the backup path in the report, and inspect the result in
   free id after other work.
 - A missing picture, duplicate name, wrong-kind channel or read-only library writes nothing and
   makes no backup; fix the named field and repeat.
-- After a real write, confirm the `backup` in the answer names the replaced `library.json.bak` (or
-  texture `.bak`) and that `read` shows what landed.
+- After a real write, confirm any backup reported for replaced bytes and that `read` shows what landed.
+  First creation need not have a previous file to back up.

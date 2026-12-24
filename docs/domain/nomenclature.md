@@ -581,6 +581,10 @@ bought from two or three dealers at once and a record holds one number (ADR 0256
 - **two overlays may share a record only from different sources**: two that count one record from the
   same source are refused naming both files, and a quoted source wins nothing without a person's
   choice — the preferred source is the workshop's setting and never the record's;
+- the window edits one quote or stock row at a time: a supplier quote lives in `prices-<source>`
+  (the same overlay a CSV import writes, so a new import replaces that source's list), a stock count
+  in `stock-<source>`, one inline confirmation removes a row and removes the file on its last row,
+  and the overlay's source/date/currency header applies to every row of that source's list (O51);
 - an overlay for an absent record leaves the catalogue complete.
 
 **A linear record also says how it is bought.** `cut-multiple` is the shortest run a bar, a profile or
@@ -693,7 +697,7 @@ navigator, a table and a card (ADR 0257). This is the target state, and O26–O3
 | Table | name, kind, decor, thickness, price, folder, archived; a sortable header | only the rows inside the viewport are widgets; a frame draws a slice of one query's answer |
 | Card | the record's fields from its kind's sets (§4.1), the folder it is filed in, its render appearance (§7), the price's provenance (§11) | one record per save, one revision through the validated authoring operation; a new record copies the sets' defaults |
 | Filter | one text field over the name, the slug, the article and the external keys (§5.3), a kind filter, a folder filter, an archived switch, and the count that matched | the query runs off the frame path; a keystroke costs the worker, not the frame |
-| Registries | the kinds, sets, properties, units, folders and rule tables of the package; a registry row or a rule opens on the right | a registry row is one write of `registry.json` validated by the loader before any file moves, and the manifest moves last; a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; a package the directory's own list marks read-only refuses every save with a sentence, and the bundled starter package is read-only (§12, §13, ADR 0148, ADR 0255) |
+| Registries | Main (Kinds, Fields), collapsed Technical (Field groups, Units, Folders) and collapsed Workshop standards (rule tables) of the package; a registry row or a rule opens on the right | the directory and editor use human EN/RU labels (Search name, Fields, Field groups, Behaviour) and localized type, quantity and trait names; code lists are pickers and chips with inline validation that marks every invalid field and focuses the first; a registry row is one write of `registry.json` validated by the loader before any file moves, and the manifest moves last; a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; a package the directory's own list marks read-only disables editing and creation with a visible reason and is excluded from the creation package picker, while the bundled starter package is read-only (§12, §13, ADR 0148, ADR 0255; O50) |
 
 - A catalogue of a million records is navigated rather than scrolled: a per-revision index answers
   the query, and the frame reads the visible rows of its answer.
