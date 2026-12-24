@@ -25,7 +25,7 @@ undo scope with Escape rollback, while the camera look-through view keeps its si
 object card is one reading order: head, the kind's fields, one action row, the live mode's detail); a product row opens the working product by a click, and
 the open one reads strong; the tree's search field and filters narrow the rows by a name substring, structural kind, geometry kind, missing render material
 and hidden state, with the count of matches out of all nodes and no revision (U182); Find in tree — in the node menu, the tree search header and on Ctrl+F —
-clears the filter, opens the ancestors and scrolls the selected row into the tree, and shows the panel if it was hidden or folded (U187); the inspector's
+clears the filter, opens the ancestors and scrolls the selected row into the tree, and shows the panel if it was hidden or folded (U187); X175 fixes scene-tree drag-and-drop through the real panel path: the wide scroller uses `DragScroll::Never` so a vertical row drag reparents into a container row or to the root on a group heading/empty tree background, with a grab cursor, accent outline only on a valid target, locked source/target refused and one undo entry, while every node row always shows its eye (eye/eye-slash) and padlock (open dim/closed strong) with action tooltips; the inspector's
 shared first row names the selected node's kind glyph and kind word, its imported source name and its readable identity (a panel's thickness and material, a
 group's children), and a group's Enter group action opens its contents as view state (U186); the panel card groups its work into categories switched by the
 inspector's vertical icon strip (dimensions, placement, material, shape, banding, machining, fasteners, properties, diagnostics only when the board reports
