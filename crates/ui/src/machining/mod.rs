@@ -31,7 +31,7 @@ use engine::{
 };
 use model::{
     EdgeId, EdgeRef, FaceSide, Id, MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities,
-    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel, PanelType, RectEdge,
+    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel, PanelGeometry, PanelType, RectEdge,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -103,6 +103,8 @@ pub(crate) struct CardContext<'a> {
     pub(crate) panel: &'a Panel,
     /// Its resolved thickness, which bounds every depth field.
     pub(crate) thickness: Length,
+    /// Its resolved core geometry, when the panel builds one; the machining bounds read it.
+    pub(crate) geometry: Option<&'a PanelGeometry>,
     /// Its derived issues, bound to the records they name.
     pub(crate) diagnostics: &'a [PanelDiagnostic],
     /// The directory a cutter and a slot's park answer come from.
@@ -698,7 +700,8 @@ struct BodyEdit {
 fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: ContourEntry) -> BodyEdit {
     match record.params() {
         MachiningParams::Cutout(cutout) => {
-            let edited = cutout::show(ui, context.panel_id, record.id(), cutout, context.thickness, entry);
+            let edited =
+                cutout::show(ui, context.panel_id, record.id(), cutout, context.thickness, context.geometry, entry);
             BodyEdit {
                 params: edited.params.map(MachiningParams::Cutout),
                 join: None,
@@ -706,7 +709,19 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
             }
         }
         MachiningParams::Groove(params) => {
-            let edited = groove::show(ui, context.panel_id, record.id(), params, context.thickness, context.catalogue);
+            let edited = groove::show(
+                ui,
+                params,
+                groove::GrooveView {
+                    panel_id: context.panel_id,
+                    machining: record.id(),
+                    anchor: record.anchor(),
+                    panel: context.panel,
+                    thickness: context.thickness,
+                    geometry: context.geometry,
+                    catalogue: context.catalogue,
+                },
+            );
             BodyEdit { params: edited.params.map(MachiningParams::Groove), join: None, edit_contour: false }
         }
         MachiningParams::Milling(params) => {
@@ -783,13 +798,13 @@ mod tests {
     fn frame_group_texts(session: &Session, section: &mut MachiningSection, group: Group) -> Vec<String> {
         let panel = session.project().panel(panel_id()).expect("panel");
         let diagnostics = session.panel_diagnostics(panel_id());
-        let thickness = session
-            .panel_geometry(panel_id())
-            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let geometry = session.panel_geometry(panel_id()).ok();
+        let thickness = geometry.as_ref().map_or_else(|| panel.last_known_thickness(), |geometry| geometry.thickness());
         let context = crate::machining::CardContext {
             panel_id: panel_id(),
             panel,
             thickness,
+            geometry: geometry.as_ref(),
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
             project: session.project(),
@@ -824,6 +839,36 @@ mod tests {
             .expect("an add reports its record");
         section.open.insert(id);
         (session, section)
+    }
+
+    #[test]
+    fn the_machining_bodies_state_their_geometry_bounds() {
+        let (session, mut section) =
+            park_session(cutout(sample_cutout_rect(), CutoutDepth::Through), MachiningAnchor::face(FaceSide::A));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "Core X 0…700 mm, Y 0…500 mm; blind depth under 18."),
+            "a cutout body names the core bounds and depth limit: {texts:?}"
+        );
+
+        let edge = EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") };
+        let groove = model::Groove::new(mm(4), mm(8), mm(7), model::GrooveSpan::Through);
+        let (session, mut section) = park_session(MachiningParams::Groove(groove), MachiningAnchor::edge(edge));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "Width + offset ≤ 18 mm thickness; depth < 500 mm; run ≤ 700 mm."),
+            "a groove body names thickness, across and along bounds: {texts:?}"
+        );
+
+        let cutter = model::ItemId::new(1, 202).expect("the 6 mm bit");
+        let milling = model::Milling::new(cutter, mm(3));
+        let (session, mut section) =
+            park_session(MachiningParams::Milling(milling), MachiningAnchor::face(FaceSide::A));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "Offset 0…3 mm (cutter radius)."),
+            "a milling body names the cutter radius that limits its offset: {texts:?}"
+        );
     }
 
     #[test]
@@ -869,15 +914,15 @@ mod tests {
     fn frame_group(session: &Session, section: &mut MachiningSection, group: Group) -> Vec<MachiningAction> {
         let panel = session.project().panel(panel_id()).expect("panel");
         let diagnostics = session.panel_diagnostics(panel_id());
-        let thickness = session
-            .panel_geometry(panel_id())
-            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let geometry = session.panel_geometry(panel_id()).ok();
+        let thickness = geometry.as_ref().map_or_else(|| panel.last_known_thickness(), |geometry| geometry.thickness());
         let mut actions = Vec::new();
         let mut request = None;
         let context = crate::machining::CardContext {
             panel_id: panel_id(),
             panel,
             thickness,
+            geometry: geometry.as_ref(),
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
             project: session.project(),
@@ -1069,13 +1114,13 @@ mod tests {
     ) -> (Vec<MachiningAction>, egui::FullOutput) {
         let panel = session.project().panel(panel_id()).expect("panel");
         let diagnostics = session.panel_diagnostics(panel_id());
-        let thickness = session
-            .panel_geometry(panel_id())
-            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let geometry = session.panel_geometry(panel_id()).ok();
+        let thickness = geometry.as_ref().map_or_else(|| panel.last_known_thickness(), |geometry| geometry.thickness());
         let context = crate::machining::CardContext {
             panel_id: panel_id(),
             panel,
             thickness,
+            geometry: geometry.as_ref(),
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
             project: session.project(),

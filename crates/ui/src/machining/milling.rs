@@ -6,11 +6,12 @@
 //! directory's tool query is what tells the card which records are router bits at all.
 
 use catalog::{Catalogue, ToolClass, ToolView};
-use egui::{ComboBox, Ui};
+use egui::{ComboBox, RichText, Ui};
 use model::{Id, ItemId, MachiningId, Milling};
 use text::Message;
 
-use crate::panel_card::{millimetre_field, positive_length};
+use crate::panel_card::{millimetre_field_hinted, positive_length};
+use crate::theme;
 
 /// What the milling section wants after one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,24 +32,46 @@ pub(crate) fn show(
     let mut cutter = milling.cutter();
     let mut offset = milling.offset();
     let mut committed = false;
+    let mut radius = catalogue.tool(cutter).and_then(|tool| tool.radius());
     ui.horizontal(|ui| {
         ui.label(Message::FieldCutter.text(lang));
         if let Some(chosen) = cutter_picker(ui, panel_id, machining, milling.cutter(), catalogue) {
             cutter = chosen;
+            radius = catalogue.tool(cutter).and_then(|tool| tool.radius());
             committed = true;
         }
         ui.label(Message::ToolOffset.text(lang));
         // The pass reaches the outline only while its axis stays within the cutter's own radius, so
         // that radius is where the field ends: a larger offset would cut the outer band free.
-        let limit = catalogue
-            .tool(cutter)
-            .and_then(|tool| tool.radius())
-            .map_or(10_000.0, |radius| radius.millimetres_f64().max(0.1));
-        if let Some(value) = millimetre_field(ui, offset, 0.0..=limit).0.and_then(positive_length) {
+        let limit = radius.map_or(10_000.0, |radius| radius.millimetres_f64().max(0.1));
+        let invalid = radius.is_some_and(|radius| offset > radius);
+        let hint = match radius {
+            Some(radius) => Message::MillingOffsetLimit.with(lang, [radius.millimetres_text()]),
+            None => Message::MillingCutterRadiusUnknown.text(lang).to_owned(),
+        };
+        let (value, _) = millimetre_field_hinted(ui, offset, 0.0..=limit, invalid, Some(&hint));
+        if let Some(value) = value.and_then(positive_length) {
             offset = value;
             committed = true;
         }
     });
+    let hint = match radius {
+        Some(radius) => Message::MillingOffsetLimit.with(lang, [radius.millimetres_text()]),
+        None => Message::MillingCutterRadiusUnknown.text(lang).to_owned(),
+    };
+    let color = if radius.is_some() { theme::text_dim(ui) } else { theme::warn(ui) };
+    ui.add(egui::Label::new(RichText::new(hint).color(color)).wrap());
+    if let Some(radius) = radius
+        && offset > radius
+    {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::MillingOffsetTooLarge.with(lang, [radius.millimetres_text()]))
+                    .color(theme::danger(ui)),
+            )
+            .wrap(),
+        );
+    }
     if !committed {
         return MillingEdit::default();
     }

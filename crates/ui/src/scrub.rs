@@ -173,6 +173,11 @@ pub(crate) struct Scrub<'a, N: Numeric> {
     width: f32,
     /// An emptied field released by Enter or blur reports `cleared` rather than an invalid number.
     release_empty: bool,
+    /// The caller's own live check says the field's number breaks a combined rule.
+    ///
+    /// The value is still shown and editable; only the border takes the danger ink, so a draft that
+    /// does not fit the panel is visible before the card's command is dispatched.
+    invalid: bool,
 }
 
 impl<'a, N: Numeric> Scrub<'a, N> {
@@ -190,6 +195,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             focus: false,
             width: FIELD_WIDTH,
             release_empty: false,
+            invalid: false,
         }
     }
 
@@ -261,9 +267,19 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         self
     }
 
+    /// Marks the field as breaking a caller's live geometry check.
+    ///
+    /// The card still shows the draft and the shared field's own range errors; this only paints the
+    /// border in the danger ink until the number fits again.
+    pub(crate) fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
     /// Draws the field and reports whether this frame's number belongs in the document.
     pub(crate) fn show(self, ui: &mut Ui) -> FieldOutcome {
-        let Self { value, speed, range, unit, decimals, policy, parse, fresh, focus, width, release_empty } = self;
+        let Self { value, speed, range, unit, decimals, policy, parse, fresh, focus, width, release_empty, invalid } =
+            self;
         let parse: Parse = parse.unwrap_or(match unit {
             "mm" => parse_millimetres,
             "°" => parse_degrees,
@@ -499,7 +515,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             report = report.or(error);
             let state = typed.borrow().clone();
             ui.data_mut(|data| data.insert_temp(id, state));
-            paint_border(ui, rect, true, error.is_some());
+            paint_border(ui, rect, true, error.is_some() || invalid);
             response
         } else {
             let response = ui.interact(rect, id, Sense::click_and_drag());
@@ -559,7 +575,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             }
             let error = ui.data(|data| data.get_temp::<Typed>(id)).and_then(|typed| typed.error);
             report = report.or(error);
-            paint_border(ui, rect, false, error.is_some());
+            paint_border(ui, rect, false, error.is_some() || invalid);
             response
         };
 

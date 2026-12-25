@@ -29,8 +29,8 @@ use engine::{
 use model::{
     BendAxis, BendKind, BentForm, ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection,
     EdgeBanding, EdgeId, EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor,
-    MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelNominalSize, PanelType,
-    ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
+    MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelGeometry, PanelNominalSize,
+    PanelType, ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -205,7 +205,11 @@ impl CornerWindow {
     }
 
     /// Draws the card's own rows: the three treatments and the numbers the chosen one holds.
-    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang) {
+    ///
+    /// Each field states the limit its corner's adjacent sides leave, and a draft over that limit
+    /// shows the same sentence before Apply, so the model never has to refuse a number the card
+    /// could have measured itself.
+    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang, limits: CornerLimits) {
         ui.horizontal(|ui| {
             for option in CornerMode::ALL {
                 if ui.selectable_label(self.mode == option, option.label().text(lang)).clicked() {
@@ -214,26 +218,42 @@ impl CornerWindow {
             }
         });
         ui.add_space(theme::STEP);
+        let mut live_error = None;
         match self.mode {
             CornerMode::None => {
                 ui.label(RichText::new(Message::CornerNoneHint.text(lang)).color(theme::text_dim(ui)));
             }
             CornerMode::Radius => {
+                let invalid = self.radius > limits.radius() + 1.0e-9;
+                let hint = Message::CornerRadiusLimit.with(lang, [mm_text(limits.radius())]);
                 labeled(ui, Message::CornerRadius.text(lang), |ui| {
-                    millimetre_draft(ui, &mut self.radius, 0.1..=1_000.0);
+                    millimetre_draft_checked(ui, &mut self.radius, 0.1..=MAX_SIZE_MM, invalid, Some(&hint));
                 });
+                ui.add(egui::Label::new(RichText::new(&hint).color(theme::text_dim(ui))).wrap());
+                if invalid {
+                    live_error = Some(Message::CornerRadiusTooLarge.with(lang, [mm_text(limits.radius())]));
+                }
             }
             CornerMode::Chamfer => {
+                let incoming_invalid = self.incoming > limits.incoming + 1.0e-9;
+                let outgoing_invalid = self.outgoing > limits.outgoing + 1.0e-9;
+                let hint = Message::CornerChamferLimit.with(lang, [mm_text(limits.incoming), mm_text(limits.outgoing)]);
                 labeled(ui, Message::Inward.text(lang), |ui| {
-                    millimetre_draft(ui, &mut self.incoming, 0.1..=1_000.0);
+                    millimetre_draft_checked(ui, &mut self.incoming, 0.1..=MAX_SIZE_MM, incoming_invalid, Some(&hint));
                 });
                 labeled(ui, Message::Outward.text(lang), |ui| {
-                    millimetre_draft(ui, &mut self.outgoing, 0.1..=1_000.0);
+                    millimetre_draft_checked(ui, &mut self.outgoing, 0.1..=MAX_SIZE_MM, outgoing_invalid, Some(&hint));
                 });
+                ui.add(egui::Label::new(RichText::new(&hint).color(theme::text_dim(ui))).wrap());
+                if incoming_invalid || outgoing_invalid {
+                    live_error = Some(
+                        Message::CornerChamferTooLarge.with(lang, [mm_text(limits.incoming), mm_text(limits.outgoing)]),
+                    );
+                }
             }
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(theme::danger(ui), error);
+        if let Some(error) = live_error.or_else(|| self.error.clone()) {
+            ui.add(egui::Label::new(RichText::new(error).color(theme::danger(ui))).wrap());
         }
     }
 
@@ -242,11 +262,11 @@ impl CornerWindow {
     /// A treatment that is already in the document writes nothing, so a confirm that changed no
     /// number leaves no undo entry either.
     fn commit(&mut self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
-        let current = session
-            .project()
-            .panel(self.panel)
-            .and_then(|panel| panel.corner_feature(self.corner))
-            .map(CornerFeature::feature);
+        let Some(panel) = session.project().panel(self.panel) else {
+            return Err(Message::SelectNodeInTree.text(lang).to_owned());
+        };
+        let limits = corner_limits(panel, self.corner);
+        let current = panel.corner_feature(self.corner).map(CornerFeature::feature);
         let feature = match self.mode {
             CornerMode::None => {
                 return match current {
@@ -254,16 +274,26 @@ impl CornerWindow {
                     None => Ok(()),
                 };
             }
-            CornerMode::Radius => CornerFeatureKind::Radius {
-                radius: positive_length(self.radius)
-                    .ok_or_else(|| self.refused(lang, Message::CornerRadius.text(lang)))?,
-            },
-            CornerMode::Chamfer => CornerFeatureKind::Chamfer {
-                incoming: positive_length(self.incoming)
-                    .ok_or_else(|| self.refused(lang, Message::Inward.text(lang)))?,
-                outgoing: positive_length(self.outgoing)
-                    .ok_or_else(|| self.refused(lang, Message::Outward.text(lang)))?,
-            },
+            CornerMode::Radius => {
+                let radius =
+                    positive_length(self.radius).ok_or_else(|| self.refused(lang, Message::CornerRadius.text(lang)))?;
+                if self.radius > limits.radius() + 1.0e-9 {
+                    return Err(Message::CornerRadiusTooLarge.with(lang, [mm_text(limits.radius())]));
+                }
+                CornerFeatureKind::Radius { radius }
+            }
+            CornerMode::Chamfer => {
+                let incoming =
+                    positive_length(self.incoming).ok_or_else(|| self.refused(lang, Message::Inward.text(lang)))?;
+                let outgoing =
+                    positive_length(self.outgoing).ok_or_else(|| self.refused(lang, Message::Outward.text(lang)))?;
+                if self.incoming > limits.incoming + 1.0e-9 || self.outgoing > limits.outgoing + 1.0e-9 {
+                    return Err(
+                        Message::CornerChamferTooLarge.with(lang, [mm_text(limits.incoming), mm_text(limits.outgoing)])
+                    );
+                }
+                CornerFeatureKind::Chamfer { incoming, outgoing }
+            }
         };
         if current == Some(feature) {
             return Ok(());
@@ -331,13 +361,21 @@ impl ProfileWindow {
 
     /// Draws the card's own rows: the two radii, the Shift field or its derived face, then the
     /// record's advanced fields when it exists.
-    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang) {
+    ///
+    /// Both radius fields end at the panel's own thickness and a pair that sums past it shows the
+    /// readable sentence before Apply; X176's derived shift keeps a single-radius record on its own
+    /// face, so no incompatible Shift can be typed here.
+    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang, thickness: Length) {
+        let limit = thickness.millimetres_f64().max(MIN_THICKNESS_MM);
+        let both_over = self.top > 0.0 && self.bottom > 0.0 && self.top + self.bottom > limit + 1.0e-9;
+        let hint = Message::ProfileRadiusLimit.with(lang, [thickness.millimetres_text()]);
         labeled(ui, Message::ProfileTopRadius.text(lang), |ui| {
-            millimetre_draft(ui, &mut self.top, 0.0..=MAX_THICKNESS_MM);
+            millimetre_draft_checked(ui, &mut self.top, 0.0..=limit, both_over, Some(&hint));
         });
         labeled(ui, Message::ProfileBottomRadius.text(lang), |ui| {
-            millimetre_draft(ui, &mut self.bottom, 0.0..=MAX_THICKNESS_MM);
+            millimetre_draft_checked(ui, &mut self.bottom, 0.0..=limit, both_over, Some(&hint));
         });
+        ui.add(egui::Label::new(RichText::new(&hint).color(theme::text_dim(ui))).wrap());
         let top = self.top > 0.0;
         let bottom = self.bottom > 0.0;
         if top && bottom {
@@ -372,7 +410,8 @@ impl ProfileWindow {
                     .show(ui);
             });
         }
-        if let Some(error) = &self.error {
+        let live_error = both_over.then(|| Message::ProfileRadiiTooLarge.with(lang, [thickness.millimetres_text()]));
+        if let Some(error) = live_error.or_else(|| self.error.clone()) {
             ui.add(egui::Label::new(RichText::new(error).color(theme::danger(ui))).wrap());
         }
     }
@@ -533,7 +572,14 @@ impl FastenWindow {
     }
 
     /// Draws the card's rows: the end, record, against board, span mode, inset and run or clearance.
-    fn fields(&mut self, ui: &mut Ui, panel: &Panel, project: &model::Project, catalogue: &catalog::Catalogue) {
+    fn fields(
+        &mut self,
+        ui: &mut Ui,
+        panel: &Panel,
+        project: &model::Project,
+        catalogue: &catalog::Catalogue,
+        geometry: Option<&PanelGeometry>,
+    ) {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
@@ -545,6 +591,7 @@ impl FastenWindow {
                 salt,
                 anchor: &mut self.anchor,
                 panel,
+                geometry,
                 project,
                 catalogue,
                 draft: &mut self.draft,
@@ -554,6 +601,23 @@ impl FastenWindow {
 
     /// Writes the draft as one command (or add), or nothing when it names the stored line already.
     fn commit(&self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
+        let Some(board) = session.project().panel(self.panel) else {
+            return Err(Message::SelectNodeInTree.text(lang).to_owned());
+        };
+        if let Some(edge) = self.anchor.as_edge() {
+            let geometry = session.panel_geometry(self.panel).ok();
+            match fasten::edge_length(board, geometry.as_ref(), self.anchor) {
+                Some(available) => {
+                    if self.draft.fastening().span().along(available).is_none() {
+                        return Err(Message::FastenSpanTooLong.with(lang, [available.millimetres_text()]));
+                    }
+                }
+                None if matches!(edge, EdgeRef::Ring { .. }) => {
+                    return Err(Message::FastenEdgeUnsupported.text(lang).to_owned());
+                }
+                None => {}
+            }
+        }
         let params = MachiningParams::Fasten(self.draft.fastening());
         let anchor = self.anchor;
         let second = self.draft.join;
@@ -934,9 +998,8 @@ impl PanelCard {
         let mut contour_request = PanelAction::None;
         let panel_entry = ContourEntry::of(contour_target, ContourTarget::Panel(panel_id), single_selection);
         let diagnostics = session.panel_diagnostics(panel_id);
-        let thickness = session
-            .panel_geometry(panel_id)
-            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let geometry = session.panel_geometry(panel_id).ok();
+        let thickness = geometry.as_ref().map_or_else(|| panel.last_known_thickness(), PanelGeometry::thickness);
         // One context for the two lists of records a panel carries: what is cut out of the board and
         // what is screwed into it (O14). They are drawn in two places by the card's reading order
         // (U150), so the context is built once before either of them.
@@ -944,6 +1007,7 @@ impl PanelCard {
             panel_id,
             panel,
             thickness,
+            geometry: geometry.as_ref(),
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
             project: session.project(),
@@ -1552,11 +1616,12 @@ impl PanelCard {
     pub(crate) fn show_corner_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
         if let Some(mut window) = self.corner_window.take() {
             // A panel that is no longer in the document closes its card: there is nothing left to treat.
-            if session.project().panel(window.panel).is_some() {
+            if let Some(panel) = session.project().panel(window.panel) {
+                let limits = corner_limits(panel, window.corner);
                 let lang = crate::language(ctx);
                 let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
                 let mut card = std::mem::take(&mut window.card);
-                let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+                let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang, limits));
                 window.card = card;
                 let keep = match outcome {
                     Outcome::Confirmed => match window.commit(session, lang) {
@@ -1583,11 +1648,12 @@ impl PanelCard {
         let Some(mut window) = self.profile_window.take() else { return };
         let Some(panel) = session.project().panel(window.panel) else { return };
         let kind = PanelType::of_panel(panel, session.project().class(window.panel));
+        let thickness = panel.last_known_thickness();
         let lang = crate::language(ctx);
         let label = profile_target_label(kind, window.target, lang);
         let title = Message::ProfileWith.with(lang, [label.as_str()]);
         let mut card = std::mem::take(&mut window.card);
-        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang, thickness));
         window.card = card;
         let keep = match outcome {
             Outcome::Confirmed => match window.commit(session, lang) {
@@ -1618,11 +1684,12 @@ impl PanelCard {
         let lang = crate::language(ctx);
         let title = Message::MachiningFasten.text(lang).to_owned();
         let mut card = std::mem::take(&mut window.card);
+        let geometry = session.panel_geometry(window.panel).ok();
         let outcome = match session.project().panel(window.panel) {
             Some(panel) => {
                 let project = session.project();
                 let catalogue = session.catalogue();
-                card.show(ctx, viewport, title, |ui| window.fields(ui, panel, project, catalogue))
+                card.show(ctx, viewport, title, |ui| window.fields(ui, panel, project, catalogue, geometry.as_ref()))
             }
             None => Outcome::Cancelled,
         };
@@ -2509,14 +2576,103 @@ fn corner_name(corner: VertexId, _lang: crate::Lang) -> String {
 /// The draft is view state until the card is confirmed, so the field commits into the draft and not
 /// into the document: the number the person types is the number the card's one command writes.
 fn millimetre_draft(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
-    let _ = Scrub::new(value)
+    let _ = millimetre_draft_checked(ui, value, range, false, None);
+}
+
+/// Draws a draft field with the card's live-invalid border and an optional limit hint.
+fn millimetre_draft_checked(
+    ui: &mut Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    invalid: bool,
+    hint: Option<&str>,
+) -> egui::Response {
+    let outcome = Scrub::new(value)
         .speed(0.5)
         .range(range)
         .decimals(3)
         .unit("mm")
         .parse(scrub::parse_millimetres)
         .policy(CommitPolicy::Live)
+        .invalid(invalid)
         .show(ui);
+    match hint {
+        Some(hint) => outcome.response.on_hover_text(hint),
+        None => outcome.response,
+    }
+}
+
+/// A millimetre number as the card's limit sentences print it.
+pub(crate) fn mm_text(millimetres: f64) -> String {
+    scrub::millimetres(millimetres).map_or_else(|| format!("{millimetres:.3}"), |length| length.millimetres_text())
+}
+
+/// How much of its two adjacent edges a corner treatment may consume.
+///
+/// The available length follows the generated rectangle: each end trim shortens its side, and the
+/// neighbouring corner's setback on the shared edge is already spent. The radius is one setback on
+/// both sides, so its ceiling is the smaller of the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CornerLimits {
+    incoming: f64,
+    outgoing: f64,
+}
+
+impl CornerLimits {
+    fn radius(self) -> f64 {
+        self.incoming.min(self.outgoing)
+    }
+}
+
+/// Measures the adjacent sides of `corner` on `panel` in millimetres.
+fn corner_limits(panel: &Panel, corner: VertexId) -> CornerLimits {
+    let Some(rect_corner) = RectCorner::ALL.iter().find(|candidate| candidate.id() == corner).copied() else {
+        return CornerLimits { incoming: 0.0, outgoing: 0.0 };
+    };
+    let size = panel.nominal_size();
+    let trims = panel.trims();
+    let clear_length = size.length().millimetres_f64()
+        - trims.get(RectEdge::Right.id()).millimetres_f64()
+        - trims.get(RectEdge::Left.id()).millimetres_f64();
+    let clear_width = size.width().millimetres_f64()
+        - trims.get(RectEdge::Top.id()).millimetres_f64()
+        - trims.get(RectEdge::Bottom.id()).millimetres_f64();
+    let edge_length = |edge: RectEdge| match edge {
+        RectEdge::Bottom | RectEdge::Top => clear_length,
+        RectEdge::Right | RectEdge::Left => clear_width,
+    };
+    let (incoming_edge, outgoing_edge) = match rect_corner {
+        RectCorner::BottomLeft => (RectEdge::Left, RectEdge::Bottom),
+        RectCorner::BottomRight => (RectEdge::Bottom, RectEdge::Right),
+        RectCorner::TopRight => (RectEdge::Right, RectEdge::Top),
+        RectCorner::TopLeft => (RectEdge::Top, RectEdge::Left),
+    };
+    let incoming_spent = panel
+        .corner_feature(incoming_edge.start().id())
+        .filter(|feature| feature.corner() != corner)
+        .map_or(0.0, |feature| outgoing_setback(feature.feature()));
+    let outgoing_spent = panel
+        .corner_feature(outgoing_edge.end().id())
+        .filter(|feature| feature.corner() != corner)
+        .map_or(0.0, |feature| incoming_setback(feature.feature()));
+    CornerLimits {
+        incoming: (edge_length(incoming_edge) - incoming_spent).max(0.0),
+        outgoing: (edge_length(outgoing_edge) - outgoing_spent).max(0.0),
+    }
+}
+
+fn incoming_setback(feature: CornerFeatureKind) -> f64 {
+    match feature {
+        CornerFeatureKind::Radius { radius } => radius.millimetres_f64(),
+        CornerFeatureKind::Chamfer { incoming, .. } => incoming.millimetres_f64(),
+    }
+}
+
+fn outgoing_setback(feature: CornerFeatureKind) -> f64 {
+    match feature {
+        CornerFeatureKind::Radius { radius } => radius.millimetres_f64(),
+        CornerFeatureKind::Chamfer { outgoing, .. } => outgoing.millimetres_f64(),
+    }
 }
 
 fn default_feature_length() -> Length {
@@ -2534,6 +2690,17 @@ pub(crate) fn millimetre_field(
     value: Length,
     range: std::ops::RangeInclusive<f64>,
 ) -> (Option<f64>, egui::Response) {
+    millimetre_field_hinted(ui, value, range, false, None)
+}
+
+/// The shared document field with a caller's live-invalid border and an optional limit hint.
+pub(crate) fn millimetre_field_hinted(
+    ui: &mut Ui,
+    value: Length,
+    range: std::ops::RangeInclusive<f64>,
+    invalid: bool,
+    hint: Option<&str>,
+) -> (Option<f64>, egui::Response) {
     let mut millimetres = value.millimetres_f64();
     let outcome = Scrub::new(&mut millimetres)
         .speed(0.5)
@@ -2542,8 +2709,13 @@ pub(crate) fn millimetre_field(
         .unit("mm")
         .parse(scrub::parse_millimetres)
         .policy(CommitPolicy::OnRelease)
+        .invalid(invalid)
         .show(ui);
-    (outcome.commit.then_some(millimetres), outcome.response)
+    let response = match hint {
+        Some(hint) => outcome.response.on_hover_text(hint),
+        None => outcome.response,
+    };
+    (outcome.commit.then_some(millimetres), response)
 }
 
 pub(crate) fn positive_length(millimetres: f64) -> Option<Length> {
@@ -3974,7 +4146,7 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 420.0))),
                     ..Default::default()
                 },
-                |ui| window.fields(ui, crate::Lang::En),
+                |ui| window.fields(ui, crate::Lang::En, Length::from_millimetres(18).expect("thickness")),
             );
             let texts = painted(&output);
             output.drop_without_applying_deltas();
@@ -4018,6 +4190,108 @@ mod tests {
         both.commit(&mut session, crate::Lang::En).expect("the two-radius profile writes");
         let stored = session.project().panel(panel_id).expect("panel").profile_on(target).expect("profile");
         assert_eq!(stored.shift(), ThicknessShift::from_parts(2_500).expect("quarter shift"));
+    }
+
+    #[test]
+    fn an_oversized_corner_treatment_shows_its_limit_before_apply_and_dispatches_nothing() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let corner = first_corner();
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard::default();
+        let anchor = egui::Rect::from_min_size(egui::pos2(360.0, 40.0), egui::vec2(100.0, 24.0));
+
+        card.corner_window = Some(CornerWindow::open(panel_id, corner, None, anchor));
+        if let Some(window) = card.corner_window.as_mut() {
+            window.mode = CornerMode::Radius;
+            window.radius = 501.0;
+        }
+        corner_frame(&context, &mut card, &mut session, panel_id, Vec::new()).drop_without_applying_deltas();
+        let shown = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&shown);
+        assert!(
+            texts.iter().any(|text| text == "Maximum radius 500 mm on the adjacent sides."),
+            "the radius field states the adjacent-side limit: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("The radius exceeds the 500 mm available")),
+            "an oversized radius is named before Apply: {texts:?}"
+        );
+        let revision = session.project().revision();
+        let apply = role_center(&shown, egui::accesskit::Role::Button, Message::Apply.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the corner card draws Apply: {texts:?}"));
+        press_at(&context, &mut card, &mut session, panel_id, apply);
+        assert_eq!(session.project().revision(), revision, "Apply dispatches no command for an oversized radius");
+        assert!(card.corner_window.is_some(), "the card stays open with its mistake");
+        assert!(
+            session.project().panel(panel_id).and_then(|panel| panel.corner_feature(corner)).is_none(),
+            "nothing reached the document"
+        );
+
+        card.corner_window = Some(CornerWindow::open(panel_id, corner, None, anchor));
+        if let Some(window) = card.corner_window.as_mut() {
+            window.mode = CornerMode::Chamfer;
+            window.incoming = 501.0;
+            window.outgoing = 10.0;
+        }
+        corner_frame(&context, &mut card, &mut session, panel_id, Vec::new()).drop_without_applying_deltas();
+        let shown = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&shown);
+        assert!(
+            texts.iter().any(|text| text == "Maximum in 500 mm, out 700 mm on the adjacent sides."),
+            "the chamfer fields state each adjacent-side limit: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("The setbacks exceed the sides available")),
+            "an oversized chamfer is named before Apply: {texts:?}"
+        );
+        let apply = role_center(&shown, egui::accesskit::Role::Button, Message::Apply.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the chamfer card draws Apply: {texts:?}"));
+        press_at(&context, &mut card, &mut session, panel_id, apply);
+        assert_eq!(session.project().revision(), revision, "Apply dispatches no command for an oversized chamfer");
+        assert!(card.corner_window.is_some(), "and the chamfer card stays open");
+    }
+
+    #[test]
+    fn a_profile_radius_sum_over_thickness_shows_the_limit_before_apply_and_dispatches_nothing() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let target = ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard::default();
+        let anchor = egui::Rect::from_min_size(egui::pos2(360.0, 40.0), egui::vec2(100.0, 24.0));
+        card.profile_window = Some(ProfileWindow::open(panel_id, target, None, anchor));
+        if let Some(window) = card.profile_window.as_mut() {
+            window.top = 12.0;
+            window.bottom = 12.0;
+        }
+        corner_frame(&context, &mut card, &mut session, panel_id, Vec::new()).drop_without_applying_deltas();
+        let shown = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&shown);
+        assert!(
+            texts.iter().any(|text| text == "Each radius up to 18 mm (panel thickness)."),
+            "the profile fields state the thickness limit: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "The radii together exceed the 18 mm thickness."),
+            "the sum over thickness is named before Apply: {texts:?}"
+        );
+        let revision = session.project().revision();
+        let apply = role_center(&shown, egui::accesskit::Role::Button, Message::Apply.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the profile card draws Apply: {texts:?}"));
+        press_at(&context, &mut card, &mut session, panel_id, apply);
+        assert_eq!(session.project().revision(), revision, "Apply dispatches no command for the oversized pair");
+        assert!(card.profile_window.is_some(), "the profile card stays open with its mistake");
+        assert!(
+            session.project().panel(panel_id).and_then(|panel| panel.profile_on(target)).is_none(),
+            "no profile reached the document"
+        );
     }
 
     #[test]
@@ -4956,6 +5230,60 @@ mod tests {
             .created_machining_id()
             .expect("a record id");
         (session, panel, id)
+    }
+
+    #[test]
+    fn a_fasten_card_states_the_end_length_and_refuses_a_span_past_it_before_apply() {
+        let (mut session, panel, line) = fastener_session();
+        let geometry = session.panel_geometry(panel).ok();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let mut window = FastenWindow::open(&session, panel, Some(line), anchor).expect("the card opens");
+        window.draft.inset = mm(37);
+        window.draft.run = mm(700);
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut texts = Vec::new();
+        {
+            let board = session.project().panel(panel).expect("panel");
+            let project = session.project();
+            let catalogue = session.catalogue();
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| window.fields(ui, board, project, catalogue, geometry.as_ref()),
+            );
+            use egui::epaint::Shape;
+            fn walk(shape: &Shape, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                    Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            texts.iter().any(|text| text == "End length 700 mm; inset + run ≤ 700 mm."),
+            "the card states the end length and fit rule: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "The row must end inside the 700 mm edge."),
+            "the oversized span is named before Apply: {texts:?}"
+        );
+        let revision = session.project().revision();
+        let error = window.commit(&mut session, crate::Lang::En).expect_err("the span does not fit");
+        assert!(error.contains("700 mm edge"), "error was {error}");
+        assert_eq!(session.project().revision(), revision, "the pre-check dispatches no command");
     }
 
     #[test]
