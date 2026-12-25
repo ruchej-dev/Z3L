@@ -69,18 +69,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    audit findings are recorded and fixed; tests and cargo xtask ci --changed are green.
   `files: crates/ui/src/item_picker.rs,crates/ui/src/material_picker.rs,crates/ui/src/banding_picker.rs,crates/ui/src/cutter_picker.rs,crates/ui/src/fasten_picker.rs,crates/ui/src/class_picker.rs`
 
-- `[ ]` **Y92** Самостоятельный CPU path tracer backend
-  Why: требование владельца — сохранить CPU-рендеринг как отдельный вариант (это не software
-   BVH в WGSL) и заложить работу без RT/GPU; сейчас `crates/final` — GPU-трассировщик.
-  Shape: отдельный CPU backend без зависимости от `wgpu::Device`, использующий общие контракты
-   сцены/света/материалов и уже существующие CPU-эталоны `bsdf.rs`, `ray.rs`, `bvh.rs`,
-   `sampler.rs`; параллелизм по тайлам/пикселям (`rayon` только после обоснования/учёта M73,
-   SIMD/`wide` — по профилю); детерминированный seed; выбор backend CPU/GPU-software/GPU-RT в
-   CLI/настройках рендера; прогресс/отмена/таймаут как у GPU; тесты сопоставимости CPU/GPU по
-   физической модели (не побитово) и производительности на малом кадре; не тащить C/C++/OIDN.
-  Done: CPU backend рендерит ту же сцену/материалы/свет без GPU, результат сопоставим с GPU в
-   заданном допуске, есть тесты и замер; выбор backend работает.
-  `files: crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs,crates/final/src/ray.rs,crates/final/src/bvh.rs,app/src/cli/render.rs`
 - `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
   Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
    until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
@@ -122,6 +110,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y92** Самостоятельный CPU path tracer backend
+  Why: требование владельца — сохранить CPU-рендеринг как отдельный вариант (это не software
+   BVH в WGSL) и заложить работу без RT/GPU; сейчас `crates/final` — GPU-трассировщик.
+  Shape: отдельный CPU backend без зависимости от `wgpu::Device`, использующий общие контракты
+   сцены/света/материалов и уже существующие CPU-эталоны `bsdf.rs`, `ray.rs`, `bvh.rs`,
+   `sampler.rs`; параллелизм по тайлам/пикселям (`rayon` только после обоснования/учёта M73,
+   SIMD/`wide` — по профилю); детерминированный seed; выбор backend CPU/GPU-software/GPU-RT в
+   CLI/настройках рендера; прогресс/отмена/таймаут как у GPU; тесты сопоставимости CPU/GPU по
+   физической модели (не побитово) и производительности на малом кадре; не тащить C/C++/OIDN.
+  Done: CPU backend рендерит ту же сцену/материалы/свет без GPU, результат сопоставим с GPU в
+   заданном допуске, есть тесты и замер; выбор backend работает.
+  `files: crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs,crates/final/src/ray.rs,crates/final/src/bvh.rs,app/src/cli/render.rs` — `c4f60d4`
 
 - `[x]` **Y91** Pipeline/pipeline cache против холодного старта 143 с CPU
   Why: первый прогон Z3L на холодном кэше показал 143.5 с CPU на компиляцию шейдера/пайплайна —
