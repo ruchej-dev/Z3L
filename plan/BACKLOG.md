@@ -100,7 +100,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **K33** Mesh export CLI and File menu: z3l export-mesh and scene or selection export in the interface
+
+## Bugs
+
+## Next
+
+## Done
+
+- `[x]` **K33** Mesh export CLI and File menu: z3l export-mesh and scene or selection export in the interface
   Why: The mesh writer needs a headless and a visible way to export geometry; the command line
    has no export-mesh command and the File menu has no export action for the scene or
    selection.
@@ -116,13 +123,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    selection through the same writer with no document or undo change; CLI and UI tests green,
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
-  `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
-
-## Bugs
-
-## Next
-
-## Done
+  `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs` — `4e845e3`
 
 - `[x]` **K32** Mesh export writer: deterministic GLB and STL from evaluated document geometry with unit and axis conversion
   Why: There is import of STL and GLB in crates/import and an order-package export in

@@ -353,6 +353,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:material-window-a-window-of-the-shell-opened-from-the-render-place-or-the-render-menu` | map | Material window (a window of the shell, opened from the render place or the Render menu) | `plan/map.md` |
 | `map:measure-the-ruler` | map | Measure (the ruler) | `plan/map.md` |
 | `map:mesh-cleanup` | map | Mesh cleanup | `plan/map.md` |
+| `map:mesh-export-cli-and-file-dialog` | map | Mesh export CLI and File dialog | `plan/map.md` |
 | `map:mesh-export-writer` | map | Mesh export writer | `plan/map.md` |
 | `map:milling-cutter-picker-and-groove-park-answer` | map | Milling cutter picker and groove park answer | `plan/map.md` |
 | `map:model-import` | map | Model import | `plan/map.md` |
