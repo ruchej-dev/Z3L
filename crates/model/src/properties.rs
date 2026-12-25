@@ -103,7 +103,8 @@ pub const SOURCE_NAME: &str = "source.name";
 ///
 /// Stored in the reserved [`SYSTEM_PROTOTYPE_KIND`] key as one stable word, so the document names
 /// the role of the instance without the prototype library that holds its recipe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PrototypeKind {
     /// Builds the case, its named planes, its sections and its front layout.
     Case,
@@ -488,10 +489,11 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             }),
         },
         SYSTEM_PROTOTYPE_ID => match value {
-            PropertyValue::Reference { .. } => Ok(()),
-            _ => {
-                Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a prototype reference".to_owned() })
-            }
+            PropertyValue::Text { value } if !value.trim().is_empty() => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the prototype's non-empty id as text".to_owned(),
+            }),
         },
         SYSTEM_PROTOTYPE_VERSION => match value {
             PropertyValue::Integer { .. } => Ok(()),
@@ -591,14 +593,19 @@ mod tests {
             SYSTEM_COMPARTMENT,
             SYSTEM_MANUAL,
             SYSTEM_CLASS,
-            SYSTEM_PROTOTYPE_ID,
             SYSTEM_PROTOTYPE_KIND,
             SYSTEM_PROTOTYPE_VERSION,
             SYSTEM_PROTOTYPE_PARAMETERS,
         ] {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
-        // `prototype.kind` is the second reserved key whose value is text, and only three words fit.
+        // `prototype.id` is the prototype's own slug as non-empty text (ADR 0315, Q3).
+        assert!(Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::text("drawer-box")).is_ok());
+        assert!(
+            Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::integer(1)).is_err(),
+            "prototype.id refuses a non-text value"
+        );
+        // `prototype.kind` is a reserved key whose value is text, and only three words fit.
         for kind in PrototypeKind::ALL {
             let mut properties = Properties::new();
             properties.insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text(kind.key())).expect("a prototype kind");
@@ -643,9 +650,7 @@ mod tests {
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");
         properties.insert(SYSTEM_CLASS, PropertyValue::class(class("10.11"))).expect("class");
-        properties
-            .insert(SYSTEM_PROTOTYPE_ID, PropertyValue::reference(Id::new(5).expect("id")))
-            .expect("prototype id");
+        properties.insert(SYSTEM_PROTOTYPE_ID, PropertyValue::text("drawer-box")).expect("prototype id");
         properties.insert(SYSTEM_PROTOTYPE_VERSION, PropertyValue::integer(1)).expect("prototype version");
         properties
             .insert(SYSTEM_PROTOTYPE_PARAMETERS, PropertyValue::structured(serde_json::json!({})))

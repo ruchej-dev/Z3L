@@ -587,6 +587,16 @@ impl Catalogue {
     ///
     /// A property the kind does not accept is not the record's: a package may declare a row the kind
     /// never uses, and a reader must not answer from it.
+    /// One record property by its slug, for a consumer that reads a typed number such as a
+    /// runner's `extension` (`docs/domain/prototypes.md` §3, Q3).
+    pub fn property_value<'a>(
+        &'a self,
+        item: &'a NomenclatureItem,
+        slug: &str,
+    ) -> Option<&'a crate::property::PropertyValue> {
+        self.prop_by_slug(item, slug).map(|(_, value)| value)
+    }
+
     pub(crate) fn prop_by_slug<'a>(
         &'a self,
         item: &'a NomenclatureItem,

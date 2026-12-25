@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use catalog::{Catalogue, InteriorLibrary};
+use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary};
 use geom::Contact;
 use materials::Catalog;
 use model::{
@@ -156,6 +156,8 @@ pub struct Session {
     catalogue: Arc<Catalogue>,
     /// The workspace's interior asset library, shared like the catalogue (N45).
     interior: Arc<InteriorLibrary>,
+    /// The workspace's prototype library, built-ins and the user's versioned records (Q3).
+    prototypes: Arc<PrototypeLibrary>,
     /// How often the shell installed a newer interior asset library.
     interior_version: u64,
     /// How often the shell installed a newer catalogue. The catalogue is not the document, so a
@@ -317,6 +319,7 @@ impl Session {
             directory_version: 0,
             interior: Arc::new(InteriorLibrary::empty()),
             interior_version: 0,
+            prototypes: Arc::new(PrototypeLibrary::built_in()),
             materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
@@ -443,6 +446,28 @@ impl Session {
         self.interior = interior;
         self.interior_version = self.interior_version.wrapping_add(1);
         self.preview.clear();
+    }
+
+    /// The workspace's prototype library, as the last reload left it.
+    pub fn prototypes(&self) -> &PrototypeLibrary {
+        &self.prototypes
+    }
+
+    /// The prototype library as the one value every tab shares.
+    pub fn prototypes_shared(&self) -> Arc<PrototypeLibrary> {
+        Arc::clone(&self.prototypes)
+    }
+
+    /// The same session reading `prototypes` instead of the built-ins alone.
+    pub fn with_prototypes(mut self, prototypes: impl Into<Arc<PrototypeLibrary>>) -> Self {
+        self.prototypes = prototypes.into();
+        self
+    }
+
+    /// Installs a newer snapshot of the prototype library: workspace data, never a document
+    /// write, so no revision, no undo entry and no saved marker moves.
+    pub fn set_prototypes(&mut self, prototypes: Arc<PrototypeLibrary>) {
+        self.prototypes = prototypes;
     }
 
     /// What the last resolve answered, without resolving anything.
@@ -956,10 +981,13 @@ impl Session {
         if reads_instances {
             self.resolve_instances();
         }
-        let Session { project, catalogue, interior, instances, contact, shapes, mesh_boolean, profile, .. } = self;
+        let Session {
+            project, catalogue, interior, prototypes, instances, contact, shapes, mesh_boolean, profile, ..
+        } = self;
         let deps = crate::commands::Deps {
             catalogue,
             interior,
+            prototypes,
             instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
             shapes: &**shapes,
@@ -1152,6 +1180,7 @@ impl Session {
             directory_version: self.directory_version,
             interior: Arc::clone(&self.interior),
             interior_version: self.interior_version,
+            prototypes: Arc::clone(&self.prototypes),
             materials: Arc::clone(&self.materials),
             materials_version: self.materials_version,
             edit: None,
@@ -1222,6 +1251,7 @@ impl Session {
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,
             interior: &self.interior,
+            prototypes: &self.prototypes,
             instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
             shapes: &*self.shapes,

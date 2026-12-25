@@ -42,6 +42,7 @@ mod plinth_cmds;
 mod preview;
 pub mod product_cmds;
 pub mod profile_cmds;
+mod prototype_cmds;
 mod read;
 mod resolve;
 pub mod scene_cmds;
@@ -147,6 +148,9 @@ pub use profile_cmds::{
     OBJECT_PROFILE_ORIENTATION_SET_LABEL, OBJECT_PROFILE_SECTION_SET_ID, OBJECT_PROFILE_SECTION_SET_LABEL,
     ObjectProfileContourSet, ObjectProfileCreate, ObjectProfileEndsSet, ObjectProfileGuideSet,
     ObjectProfileOrientationSet, ObjectProfileSectionSet,
+};
+pub use prototype_cmds::{
+    PROTOTYPE_INSTANTIATE_ID, PROTOTYPE_INSTANTIATE_LABEL, PrototypeInstantiate, PrototypeInstantiateError,
 };
 pub use read::{
     BoundsFilter, DEFAULT_MATERIAL_LIMIT, DEFAULT_NODE_LIMIT, FrameSelection, MAX_MATERIAL_LIMIT, MAX_NODE_LIMIT,

@@ -256,21 +256,20 @@ stated in one place (an ADR or `docs/domain/`), with a test where the code can h
 | "on the left" | the **+X** side: the front view looks from +Y, so +X is on the viewer's left, and `OpeningView::Left` is `[1, 0, 0]` (measured in `crates/ui/src/display.rs`) | the code already answers; the first build named the near-zero side "left" and had to be mirrored |
 | "left/right door" | named by the same rule | a name that contradicts the view is a defect, not a preference |
 
-## 11. Open decisions for the owner
+## 11. Decisions on the open questions (chief, delegated by the owner, 2026-12-25)
 
-The owner answered the round's decisions in §15–§17, and ADR
-[0315](../decisions/0315-a-prototype-is-data-not-a-script.md) records what was settled. Four
-decisions are still open and sit in `plan/questions.md`:
+The four decisions left open in the earlier draft are now settled for Q3 and recorded in
+`plan/notes/Q3.md`:
 
-1. **Where the workshop standards and the prototype library live** — beside the workspace settings
-   as versioned JSON read on load, or behind a resource system.
-2. **The formula surface** — which functions beyond `+ − × ÷`, min/max and floor/ceil a derived
-   value may use (conditions and table lookups or not), and whether any text entry is offered at
-   all.
-3. **The split rule** — the threshold's home (a workshop standard, a prototype parameter, or both),
-   and whether the children are named `left`/`right` or `1..n`.
-4. **Whether a fit-out's minimum width may steer the split** — a check on the split only, or an
-   input to it.
+1. **The prototype library lives beside the workspace settings** as versioned JSON files in
+   `prototypes/<id>.json`, read on load and validated; built-ins ship with the build and are
+   read-only, a user prototype is edited or duplicated into a user record.
+2. **The formula surface is closed**: `+ − × ÷`, min/max and floor/ceil over named parameters,
+   earlier derived values, mechanism properties and workshop standard values; no conditions, no
+   table lookups and no free-text expressions.
+3. **The split rule** — its threshold's home and the children's names — is deferred to the later
+   sections task and is not used by Q3.
+4. **A fit-out's minimum width** is a check on the split only, later; never an input to it.
 
 ## 12. A first implementation, in order (not tasks)
 
@@ -629,3 +628,31 @@ A task can be filed when all five hold:
    there as their decision clears.
 5. S2–S6 were filed first, since they depend on no open decision; S7 and above wait for the
    formula surface and the standards' home.
+
+
+## 19. What Q3 implements
+
+The minimal prototype mechanism needed for the drawer and door clause of ADR 0268 (Q3):
+
+- **Format** in `crates/model/src/prototype.rs`: `Prototype` with schema version, id, its own
+  version, kind, mechanism binding (role, class and property slugs), typed card parameters with
+  defaults and bounds, derived values over the closed formula tree, and named command steps whose
+  parameters bind `$param`, `$formula`, `$parent`, `$root` and `$step`. Unknown fields, a wrong
+  version, a bad parameter, a forward reference or a duplicate key is a readable refusal.
+- **Expander** in `crates/engine/src/prototype_cmds.rs`: `prototype.instantiate` resolves the card
+  defaults and overrides, requires the mechanism record's class and numeric properties (a missing
+  record or property is refused naming both the prototype and the record), evaluates the formulas,
+  then runs the steps through the ordinary command registry in one undo entry and pins
+  `prototype.id`, `prototype.version`, `prototype.parameters` and `prototype.kind` on the root.
+- **Library** in `crates/catalog/src/prototype.rs`: two built-ins, `drawer-box` (a runner's
+  `extension` property decides the box depth) and `hinged-door` (a hinge's cup width decides the
+  hinge inset), plus `PrototypeStore` for the workspace's `prototypes/` folder. A built-in id is
+  read-only; a user copy is saved atomically and loaded with validation.
+- **Interface** in `crates/ui/src/prototype_window.rs` and the shell: the library list, the parameter
+  card with mechanism record and "Create in scene", and the record form (id, version, kind,
+  mechanism binding, parameter rows with type/default/min/max, derived JSON and steps/parts JSON)
+  that saves to the library and is used without rebuilding the program.
+
+Not in Q3 (later tasks): rebuild by role (S9), dissolve (S10), the section selector (S12), the
+rules/tables interface (S14), the wardrobe golden (S15), the assistant assumptions report (S16),
+capture-by-example (S13) and the split rule.
