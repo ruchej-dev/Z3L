@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render now traces closest hits through hardware ray query when the device supports it, built from the shared WGSL integrator plus a spliced `trace_rt.wgsl` traversal block without duplicating the 6000-line shader, preserving the Hit contract, materials, NEE/MIS and analytic emitters; `Tracer` exposes RT/Software backend switching and keeps software BVH as fallback, with the parity probe showing zero difference on the small frame and a 2.33x speedup on the 320x180 A/B probe (Y85).
+
 - Settings now has a Workshop page where the maker edits the workshop's shelf, door and rail gaps and sheet size: every valid change is saved atomically to `standards.json` and applied live to every open session without changing document revision or undo, invalid input and read/write failures show readable EN/RU messages, and drilling presets stay read-only (J60).
 
 - The material browser's searchable family/list/preview popup is now one shared ItemPicker host: the material picker keeps its existing board behaviour as a BoardView configuration, and banding, cutter and fastener configurations sit on the same single Middle popup with search, preview and Enter/Escape handling ready for the next card rows (U256, ADR 0419).

@@ -47,21 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y85** RT closest-hit в интеграторе (ray query в compute)
-  Why: главный множитель скорости — замена программного `trace()` на аппаратный ray query;
-   нужно сохранить весь интегратор, материалы, NEE/MIS и аналитические источники.
-  Shape: два варианта WGSL (общий интегратор + `trace_rt.wgsl` с `enable wgpu_ray_query;` и
-   текущий software-вариант; без дублирования 6000 строк — сборка из общих фрагментов/шаблона);
-   `RayDesc` с `tmin/tmax`; `rayQueryProceed`/`rayQueryGetCommittedIntersection`; из hit брать
-   `instance_custom_data/geometry_index/primitive_index/barycentrics`, читать существующий
-   `Face` и интерполировать нормали/UV вручную (без `vertex_return`); сохранить контракт `Hit`
-   (`t`, normal, geometric, face, instance), winding/front_face и bias; аналитические
-   area/portal/ emissive/сферы оставить как есть и брать ближайший по `t`; переключатель
-   backend (RT/software) для A/B; тест паритета изображения CPU/software BVH/RT на малом кадре
-   и допуска; замер rays/s и samples/s.
-  Done: RT-вариант компилируется и даёт тот же кадр в пределах допуска; A/B-замер зафиксирован;
-   software BVH остаётся рабочим fallback.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y86** Тени и стекло на RT (visibility через повторные closest-hit)
   Why: `visibility()` сейчас — цикл any-hit/пересечений стекла; в wgpu 30.0.2 non-opaque BLAS
    не даёт hits, поэтому candidate-confirm/reject для стекла невозможен.
@@ -349,6 +334,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
+
+- `[x]` **Y85** RT closest-hit в интеграторе (ray query в compute)
+  Why: главный множитель скорости — замена программного `trace()` на аппаратный ray query;
+   нужно сохранить весь интегратор, материалы, NEE/MIS и аналитические источники.
+  Shape: два варианта WGSL (общий интегратор + `trace_rt.wgsl` с `enable wgpu_ray_query;` и
+   текущий software-вариант; без дублирования 6000 строк — сборка из общих фрагментов/шаблона);
+   `RayDesc` с `tmin/tmax`; `rayQueryProceed`/`rayQueryGetCommittedIntersection`; из hit брать
+   `instance_custom_data/geometry_index/primitive_index/barycentrics`, читать существующий
+   `Face` и интерполировать нормали/UV вручную (без `vertex_return`); сохранить контракт `Hit`
+   (`t`, normal, geometric, face, instance), winding/front_face и bias; аналитические
+   area/portal/ emissive/сферы оставить как есть и брать ближайший по `t`; переключатель
+   backend (RT/software) для A/B; тест паритета изображения CPU/software BVH/RT на малом кадре
+   и допуска; замер rays/s и samples/s.
+  Done: RT-вариант компилируется и даёт тот же кадр в пределах допуска; A/B-замер зафиксирован;
+   software BVH остаётся рабочим fallback.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/device_tests.rs` — `d049700`
 
 - `[x]` **J60** Workshop standards section in Settings: edit the workshop profile and apply it live
   Why: O2 завёл `StandardsStore` (`standards.json`), загрузку `WorkshopProfile` и передачу в
