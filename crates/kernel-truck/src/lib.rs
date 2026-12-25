@@ -18,15 +18,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use geom::{DVec3, Frame, MeshData};
 use kernel::{
-    BodyId, BooleanOp, KernelError, Loft, Measure, MeshBody, Profile, Result, SolidKernel, Sweep, TessOptions,
-    loft_mesh, sweep_mesh,
+    BodyId, BooleanOp, CoonsBoundary, KernelError, Loft, LoftContinuity, LoftContour, LoftOptions, LoftSurfaces,
+    Measure, MeshBody, NurbsSurface, Profile, Result, SolidKernel, Sweep, TessOptions, loft_mesh, sweep_mesh,
 };
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape, StandardVertex};
 use truck_modeling as tm;
 use truck_modeling::builder;
 
 mod coplanar;
+mod loft_nurbs;
 mod predicates;
+mod reparam;
 mod rmf;
 mod sweep_nurbs;
 mod tolerance;
@@ -164,6 +166,22 @@ impl SolidKernel for TruckKernel {
 
     fn sweep_surfaces(&self, profile: &Profile, sweep: &Sweep) -> Result<kernel::SweepSurfaces> {
         sweep_nurbs::sweep_surfaces(profile, sweep)
+    }
+
+    fn resample_contour(&self, contour: &LoftContour, samples: usize) -> Result<Vec<DVec3>> {
+        reparam::resample_contour(contour, samples)
+    }
+
+    fn align_contour(&self, reference: &[DVec3], contour: &mut [DVec3], closed: bool) -> Result<()> {
+        reparam::align_contour(reference, contour, closed)
+    }
+
+    fn loft_surfaces(&self, sections: &[LoftContour], options: &LoftOptions) -> Result<LoftSurfaces> {
+        loft_nurbs::loft_surfaces(sections, options)
+    }
+
+    fn coons_surface(&self, boundary: &CoonsBoundary, continuity: LoftContinuity) -> Result<NurbsSurface> {
+        loft_nurbs::coons_surface(boundary, continuity)
     }
 
     fn tessellate(&self, body: BodyId, options: &TessOptions) -> Result<MeshData> {

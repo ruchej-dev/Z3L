@@ -1369,6 +1369,39 @@ mod tests {
             Err(KernelError::Unsupported("static kernel does not build sweep surfaces"))
         }
 
+        fn resample_contour(
+            &self,
+            _contour: &kernel::LoftContour,
+            _samples: usize,
+        ) -> kernel::Result<Vec<geom::DVec3>> {
+            Err(KernelError::Unsupported("static kernel does not resample contours"))
+        }
+
+        fn align_contour(
+            &self,
+            _reference: &[geom::DVec3],
+            _contour: &mut [geom::DVec3],
+            _closed: bool,
+        ) -> kernel::Result<()> {
+            Err(KernelError::Unsupported("static kernel does not align contours"))
+        }
+
+        fn loft_surfaces(
+            &self,
+            _sections: &[kernel::LoftContour],
+            _options: &kernel::LoftOptions,
+        ) -> kernel::Result<kernel::LoftSurfaces> {
+            Err(KernelError::Unsupported("static kernel does not build loft surfaces"))
+        }
+
+        fn coons_surface(
+            &self,
+            _boundary: &kernel::CoonsBoundary,
+            _continuity: kernel::LoftContinuity,
+        ) -> kernel::Result<kernel::NurbsSurface> {
+            Err(KernelError::Unsupported("static kernel does not build Coons surfaces"))
+        }
+
         fn tessellate(&self, _body: BodyId, _options: &TessOptions) -> kernel::Result<MeshData> {
             self.mesh.clone().ok_or(KernelError::Unsupported("static kernel has no mesh"))
         }

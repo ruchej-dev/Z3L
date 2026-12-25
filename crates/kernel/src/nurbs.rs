@@ -37,6 +37,55 @@ pub struct NurbsSurface {
     weights: Vec<Vec<f64>>,
 }
 
+/// A surface point with its first and second partial derivatives at one parameter.
+///
+/// The derivatives are with respect to the surface's own `u` and `v` parameters, so continuity,
+/// tangency and curvature can be measured directly from the evaluated jet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceJet {
+    /// The surface point `S(u, v)`.
+    pub point: DVec3,
+    /// The first partial derivative `∂S/∂u`.
+    pub du: DVec3,
+    /// The first partial derivative `∂S/∂v`.
+    pub dv: DVec3,
+    /// The second partial derivative `∂²S/∂u²`.
+    pub duu: DVec3,
+    /// The mixed partial derivative `∂²S/∂u∂v`.
+    pub duv: DVec3,
+    /// The second partial derivative `∂²S/∂v²`.
+    pub dvv: DVec3,
+}
+
+impl SurfaceJet {
+    /// The unit normal `∂u × ∂v`, or the zero vector on a degenerate point.
+    pub fn normal(&self) -> DVec3 {
+        normal_from_derivatives(self.du, self.dv)
+    }
+
+    /// The Gaussian and mean curvatures in one pair `(gaussian, mean)`, or `None` when the
+    /// surface is degenerate at this point.
+    pub fn curvature(&self) -> Option<(f64, f64)> {
+        let normal = self.normal();
+        if normal == DVec3::ZERO {
+            return None;
+        }
+        let e = self.du.dot(self.du);
+        let f = self.du.dot(self.dv);
+        let g = self.dv.dot(self.dv);
+        let l = normal.dot(self.duu);
+        let m = normal.dot(self.duv);
+        let n = normal.dot(self.dvv);
+        let denominator = e * g - f * f;
+        if !denominator.is_finite() || denominator.abs() <= 1.0e-18 {
+            return None;
+        }
+        let gaussian = (l * n - m * m) / denominator;
+        let mean = (e * n - 2.0 * f * m + g * l) / (2.0 * denominator);
+        (gaussian.is_finite() && mean.is_finite()).then_some((gaussian, mean))
+    }
+}
+
 impl NurbsSurface {
     /// Builds a rational tensor-product B-spline surface.
     ///
@@ -154,12 +203,28 @@ impl NurbsSurface {
     /// Evaluates the unit normal at `(u, v)` as the cross product of the rational partial
     /// derivatives; returns the zero vector on a degenerate patch point.
     pub fn normal(&self, u: f64, v: f64) -> DVec3 {
-        let (_, du, dv) = self.evaluate(u, v);
-        normal_from_derivatives(du, dv)
+        self.jet(u, v).normal()
     }
 
     /// Evaluates the point and both first partial derivatives at `(u, v)`.
     pub fn evaluate(&self, u: f64, v: f64) -> (DVec3, DVec3, DVec3) {
+        let jet = self.jet(u, v);
+        (jet.point, jet.du, jet.dv)
+    }
+
+    /// Evaluates the point, both first partial derivatives and all three second derivatives.
+    ///
+    /// The derivatives use the rational quotient rule on the homogeneous sums, so a curved
+    /// non-rational loft and a rational circle patch both stay exact.
+    pub fn jet(&self, u: f64, v: f64) -> SurfaceJet {
+        let zero = SurfaceJet {
+            point: DVec3::ZERO,
+            du: DVec3::ZERO,
+            dv: DVec3::ZERO,
+            duu: DVec3::ZERO,
+            duv: DVec3::ZERO,
+            dvv: DVec3::ZERO,
+        };
         let (u_min, u_max) = self.domain_u();
         let (v_min, v_max) = self.domain_v();
         let uc = clamp_parameter(u, u_min, u_max);
@@ -167,12 +232,12 @@ impl NurbsSurface {
         let count_u = self.control.len();
         let count_v = self.control.first().map_or(0, Vec::len);
         if count_u == 0 || count_v == 0 {
-            return (DVec3::ZERO, DVec3::ZERO, DVec3::ZERO);
+            return zero;
         }
         let span_u = find_span(self.degree_u, &self.knots_u, count_u, uc);
         let span_v = find_span(self.degree_v, &self.knots_v, count_v, vc);
-        let (basis_u, deriv_u) = basis_and_derivative(self.degree_u, &self.knots_u, span_u, uc);
-        let (basis_v, deriv_v) = basis_and_derivative(self.degree_v, &self.knots_v, span_v, vc);
+        let basis_u = basis_and_derivative(self.degree_u, &self.knots_u, span_u, uc);
+        let basis_v = basis_and_derivative(self.degree_v, &self.knots_v, span_v, vc);
         let first_u = span_u.saturating_sub(self.degree_u);
         let first_v = span_v.saturating_sub(self.degree_v);
         let mut homogeneous = DVec3::ZERO;
@@ -181,34 +246,54 @@ impl NurbsSurface {
         let mut weight_u = 0.0;
         let mut homogeneous_v = DVec3::ZERO;
         let mut weight_v = 0.0;
+        let mut homogeneous_uu = DVec3::ZERO;
+        let mut weight_uu = 0.0;
+        let mut homogeneous_uv = DVec3::ZERO;
+        let mut weight_uv = 0.0;
+        let mut homogeneous_vv = DVec3::ZERO;
+        let mut weight_vv = 0.0;
         for i in 0..=self.degree_u {
             let Some(row) = self.control.get(first_u + i) else { continue };
             let Some(weight_row) = self.weights.get(first_u + i) else { continue };
             for j in 0..=self.degree_v {
                 let Some(point) = row.get(first_v + j) else { continue };
                 let Some(&weight) = weight_row.get(first_v + j) else { continue };
-                let bu = basis_u[i];
-                let bv = basis_v[j];
-                let du = deriv_u[i];
-                let dv = deriv_v[j];
-                let base = bu * bv * weight;
+                let bu0 = basis_u.values[i];
+                let bu1 = basis_u.first[i];
+                let bu2 = basis_u.second[i];
+                let bv0 = basis_v.values[j];
+                let bv1 = basis_v.first[j];
+                let bv2 = basis_v.second[j];
+                let base = bu0 * bv0 * weight;
                 homogeneous += *point * base;
                 weight_sum += base;
-                let base_u = du * bv * weight;
+                let base_u = bu1 * bv0 * weight;
                 homogeneous_u += *point * base_u;
                 weight_u += base_u;
-                let base_v = bu * dv * weight;
+                let base_v = bu0 * bv1 * weight;
                 homogeneous_v += *point * base_v;
                 weight_v += base_v;
+                let base_uu = bu2 * bv0 * weight;
+                homogeneous_uu += *point * base_uu;
+                weight_uu += base_uu;
+                let base_uv = bu1 * bv1 * weight;
+                homogeneous_uv += *point * base_uv;
+                weight_uv += base_uv;
+                let base_vv = bu0 * bv2 * weight;
+                homogeneous_vv += *point * base_vv;
+                weight_vv += base_vv;
             }
         }
         if !weight_sum.is_finite() || weight_sum.abs() <= 1.0e-18 {
-            return (DVec3::ZERO, DVec3::ZERO, DVec3::ZERO);
+            return zero;
         }
         let point = homogeneous / weight_sum;
         let du = (homogeneous_u - point * weight_u) / weight_sum;
         let dv = (homogeneous_v - point * weight_v) / weight_sum;
-        (point, du, dv)
+        let duu = (homogeneous_uu - du * weight_u * 2.0 - point * weight_uu) / weight_sum;
+        let duv = (homogeneous_uv - du * weight_v - dv * weight_u - point * weight_uv) / weight_sum;
+        let dvv = (homogeneous_vv - dv * weight_v * 2.0 - point * weight_vv) / weight_sum;
+        SurfaceJet { point, du, dv, duu, duv, dvv }
     }
 
     /// Triangulates the surface over a regular `(u_divisions, v_divisions)` grid.
@@ -337,19 +422,102 @@ fn find_span(degree: usize, knots: &[f64], count: usize, u: f64) -> usize {
     last
 }
 
-/// Non-zero B-spline basis functions and their first derivatives at one span (The NURBS Book
-/// A2.2/A2.3), in the active order `i = 0..=degree`.
-fn basis_and_derivative(degree: usize, knots: &[f64], span: usize, u: f64) -> ([f64; BASIS], [f64; BASIS]) {
-    let mut values = [0.0_f64; BASIS];
-    let mut derivatives = [0.0_f64; BASIS];
+/// Basis values and first two derivatives at one span.
+#[derive(Clone, Copy, Debug, Default)]
+struct BasisValues {
+    values: [f64; BASIS],
+    first: [f64; BASIS],
+    second: [f64; BASIS],
+}
+
+/// Evaluates the active B-spline basis functions and their first two derivatives at one span.
+///
+/// The values come from the standard Cox-de Boor triangle; the derivatives use the exact
+/// identities `dN_{i,p}/du = p (N_{i,p-1}/Δ_i - N_{i+1,p-1}/Δ_{i+1})` and the same identity once
+/// more for the second derivative.
+fn basis_and_derivative(degree: usize, knots: &[f64], span: usize, u: f64) -> BasisValues {
+    let mut out = BasisValues::default();
     let p = degree.min(MAX_NURBS_DEGREE);
+    let values_p = basis_values(p, knots, span, u);
+    out.values.copy_from_slice(&values_p);
+    if p == 0 {
+        return out;
+    }
+    let values_prev = basis_values(p - 1, knots, span, u);
+    let values_prev2 = if p >= 2 { Some(basis_values(p - 2, knots, span, u)) } else { None };
+    let first_of = |abs_index: usize, degree: usize, values: &[f64]| -> f64 {
+        if degree == 0 {
+            return 0.0;
+        }
+        let previous_degree = degree - 1;
+        let lookup = |index: usize| -> f64 {
+            // `values` holds the degree-1 basis functions for indices span-(degree-1)..=span.
+            let first_index = span.saturating_sub(previous_degree);
+            if index < first_index || index > span {
+                return 0.0;
+            }
+            values.get(index - first_index).copied().unwrap_or(0.0)
+        };
+        let knot = |index: usize| knots.get(index).copied().unwrap_or(0.0);
+        let denom_left = knot(abs_index + degree) - knot(abs_index);
+        let term_left = if denom_left > 0.0 { lookup(abs_index) / denom_left } else { 0.0 };
+        let denom_right = knot(abs_index + degree + 1) - knot(abs_index + 1);
+        let term_right = if denom_right > 0.0 { lookup(abs_index + 1) / denom_right } else { 0.0 };
+        degree as f64 * (term_left - term_right)
+    };
+    let first_index = span.saturating_sub(p);
+    for local in 0..=p {
+        let abs_index = first_index + local;
+        out.first[local] = first_of(abs_index, p, &values_prev);
+        if let Some(values_lower) = values_prev2 {
+            // First derivatives of the degree p-1 functions at abs_index and abs_index+1.
+            let lower = |index: usize| -> f64 {
+                if p - 1 == 0 {
+                    return 0.0;
+                }
+                // Degree p-2 values for indices span-(p-2)..=span.
+                let first_lower = span.saturating_sub(p - 2);
+                let lookup = |pos: usize| -> f64 {
+                    if pos < first_lower || pos > span {
+                        return 0.0;
+                    }
+                    values_lower.get(pos - first_lower).copied().unwrap_or(0.0)
+                };
+                let knot = |pos: usize| knots.get(pos).copied().unwrap_or(0.0);
+                let q = p - 1;
+                let denom_left = knot(index + q) - knot(index);
+                let term_left = if denom_left > 0.0 { lookup(index) / denom_left } else { 0.0 };
+                let denom_right = knot(index + q + 1) - knot(index + 1);
+                let term_right = if denom_right > 0.0 { lookup(index + 1) / denom_right } else { 0.0 };
+                q as f64 * (term_left - term_right)
+            };
+            let knot = |index: usize| knots.get(index).copied().unwrap_or(0.0);
+            let denom_left = knot(abs_index + p) - knot(abs_index);
+            let term_left = if denom_left > 0.0 { lower(abs_index) / denom_left } else { 0.0 };
+            let denom_right = knot(abs_index + p + 1) - knot(abs_index + 1);
+            let term_right = if denom_right > 0.0 { lower(abs_index + 1) / denom_right } else { 0.0 };
+            out.second[local] = p as f64 * (term_left - term_right);
+        }
+    }
+    out
+}
+
+/// Evaluates the at most `degree + 1` nonzero basis functions on one span using the stable
+/// Cox-de Boor triangle; result entry `j` belongs to the control index `span - degree + j`.
+fn basis_values(degree: usize, knots: &[f64], span: usize, u: f64) -> [f64; BASIS] {
+    let mut values = [0.0_f64; BASIS];
+    let p = degree.min(MAX_NURBS_DEGREE);
+    if p == 0 {
+        values[0] = 1.0;
+        return values;
+    }
     let mut ndu = [[0.0_f64; BASIS]; BASIS];
     let mut left = [0.0_f64; BASIS];
     let mut right = [0.0_f64; BASIS];
     ndu[0][0] = 1.0;
     for j in 1..=p {
-        let Some(&left_knot) = knots.get(span + 1 - j.min(span)) else { return (values, derivatives) };
-        let Some(&right_knot) = knots.get(span + j) else { return (values, derivatives) };
+        let Some(&left_knot) = knots.get(span + 1 - j.min(span)) else { return values };
+        let Some(&right_knot) = knots.get(span + j) else { return values };
         left[j] = u - left_knot;
         right[j] = right_knot - u;
         let mut saved = 0.0;
@@ -365,34 +533,7 @@ fn basis_and_derivative(degree: usize, knots: &[f64], span: usize, u: f64) -> ([
     for j in 0..=p {
         values[j] = ndu[j][p];
     }
-    if p == 0 {
-        return (values, derivatives);
-    }
-    // First derivatives: A2.3 with derivative order n = 1.
-    for r in 0..=p {
-        let mut a0 = [0.0_f64; BASIS];
-        a0[0] = 1.0;
-        let mut d = 0.0;
-        // First term of the derivative: r - 1 (when r >= 1).
-        if r >= 1 {
-            let denom = ndu[p][r - 1];
-            if denom != 0.0 {
-                let value = a0[0] / denom;
-                d += value * ndu[r - 1][p - 1];
-            }
-        }
-        // Second term of the derivative: r + 1 (when r <= p - 1).
-        if r < p {
-            let denom = ndu[p][r];
-            if denom != 0.0 {
-                let value = -a0[0] / denom;
-                d += value * ndu[r][p - 1];
-            }
-        }
-        // The factor p! / (p - 1)! = p converts the divided difference to the derivative.
-        derivatives[r] = d * p as f64;
-    }
-    (values, derivatives)
+    values
 }
 
 #[cfg(test)]
@@ -502,6 +643,36 @@ mod tests {
             let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
             (length - 1.0).abs() < 1.0e-4
         }));
+    }
+
+    #[test]
+    fn surface_jets_carry_exact_second_derivatives() {
+        let bilinear = bilinear_surface();
+        let jet = bilinear.jet(0.4, 0.7);
+        assert!((jet.point - DVec3::new(4.0, 14.0, 0.0)).length() < 1.0e-9);
+        assert!(jet.duu.length() < 1.0e-9 && jet.duv.length() < 1.0e-9 && jet.dvv.length() < 1.0e-9);
+        assert!(jet.curvature().is_some_and(|(gaussian, mean)| gaussian.abs() < 1.0e-9 && mean.abs() < 1.0e-9));
+        let control = vec![
+            vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(0.0, 2.0, 1.0)],
+            vec![DVec3::new(1.0, 0.0, 0.0), DVec3::new(1.0, 2.0, 1.0)],
+            vec![DVec3::new(2.0, 1.0, 0.0), DVec3::new(2.0, 3.0, 1.0)],
+            vec![DVec3::new(3.0, 0.0, 0.0), DVec3::new(3.0, 2.0, 1.0)],
+        ];
+        let weights = vec![vec![1.0; 2]; 4];
+        let surface = NurbsSurface::new(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            control,
+            weights,
+        )
+        .expect("a cubic Bezier patch");
+        let cubic = surface.jet(0.0, 0.0);
+        // Second derivative of a cubic Bezier at its start is 6*(P2 - 2*P1 + P0).
+        let expected = (DVec3::new(2.0, 1.0, 0.0) - DVec3::new(1.0, 0.0, 0.0) * 2.0 + DVec3::new(0.0, 0.0, 0.0)) * 6.0;
+        assert!((cubic.duu - expected).length() < 1.0e-9, "duu {:?}", cubic.duu);
+        assert!(cubic.duv.length() < 1.0e-9 && cubic.dvv.length() < 1.0e-9);
     }
 
     #[test]
