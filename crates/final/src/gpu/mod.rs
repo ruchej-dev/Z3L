@@ -3171,14 +3171,18 @@ fn strip_buffer(device: &wgpu::Device, pixels: u64) -> wgpu::Buffer {
 ///
 /// The averaging and the filters are the host's (`crate::denoise`), which is where the tests measure
 /// them; this function is the one place a band's rows become that frame.
-fn denoise_frame(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result<crate::denoise::Frame, FinalError> {
+pub(crate) fn denoise_frame(
+    width: u32,
+    height: u32,
+    traced: &[layout::GpuPixel],
+) -> Result<crate::denoise::Frame, FinalError> {
     let pixels: Vec<crate::denoise::Sample> = traced.iter().map(layout::GpuPixel::sample).collect();
     let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
     crate::denoise::Frame::new(width, height, pixels, guides)
 }
 
 /// One pixel's value for one diagnostic AOV channel (Y40), in the channel's natural linear units.
-fn aov_pixel(aov: Aov, pixel: &layout::GpuPixel) -> [f32; 3] {
+pub(crate) fn aov_pixel(aov: Aov, pixel: &layout::GpuPixel) -> [f32; 3] {
     match aov {
         Aov::Raw => pixel.sample().mean,
         Aov::Direct => pixel.direct_sample().mean,
@@ -3195,7 +3199,7 @@ fn aov_pixel(aov: Aov, pixel: &layout::GpuPixel) -> [f32; 3] {
 }
 
 /// One band's direct or diffuse indirect part as a frame of its own (Y21).
-fn split_frame(
+pub(crate) fn split_frame(
     width: u32,
     height: u32,
     traced: &[layout::GpuPixel],
@@ -3465,13 +3469,13 @@ impl Progress {
     }
 
     /// One more sample is done.
-    fn advance(&self) {
+    pub(crate) fn advance(&self) {
         let done = self.done().saturating_add(1).min(self.total);
         self.done.store(done, Ordering::Relaxed);
     }
 
     /// The refusal a cancelled run reports, in the samples it took and the samples it owed.
-    fn refusal(&self) -> FinalError {
+    pub(crate) fn refusal(&self) -> FinalError {
         FinalError::Cancelled { samples: self.done(), total: self.total }
     }
 }
@@ -3510,6 +3514,33 @@ pub(crate) struct MixData {
 }
 
 impl Accumulation {
+    /// Assembles one finished run from the parts the CPU backend computes (Y92).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        width: u32,
+        height: u32,
+        samples: u32,
+        sums: Vec<[f32; 4]>,
+        denoised: Vec<[f32; 3]>,
+        single: Option<Vec<[f32; 3]>>,
+        mix: Option<MixData>,
+        aovs: Vec<(Aov, Image)>,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            samples,
+            sums,
+            denoised,
+            single,
+            wavelet: None,
+            detail_samples: None,
+            detail_guides: None,
+            mix,
+            aovs,
+        }
+    }
+
     /// The image the filter made, which is the picture a render writes.
     pub fn into_image(self) -> Result<Image, FinalError> {
         Image::from_linear(self.width, self.height, &self.denoised)

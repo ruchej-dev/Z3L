@@ -9143,3 +9143,68 @@ fn the_rt_integrator_ab_probe_measures_samples_and_rays_per_second() {
     assert!(software_time > std::time::Duration::ZERO);
     assert!(rt_time > std::time::Duration::ZERO);
 }
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_cpu_backend_matches_the_gpu_software_backend_within_tolerance_and_is_measured() {
+    // Y92: the standalone CPU path tracer and the WGSL software BVH trace the same frame, lights
+    // and materials. Compare the raw linear pictures physically (not bit for bit) and measure the
+    // CPU rate on the small fixture.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the CPU backend against");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(32, 24, 16).expect("a small fixture");
+    let base = Settings::default_for(request).expect("settings").without_denoise().with_retire(false);
+    let light_ids = crate::LightIds::default();
+    let input =
+        |camera: Camera| Input { frame: &frame, camera, revisions: crate::Revisions::at(92), light_ids: &light_ids };
+
+    let mut tracer = Tracer::new(&device).expect("the software integrator compiles");
+    assert!(tracer.set_trace_backend(crate::TraceBackend::Software));
+    let gpu_progress = Progress::new(request.samples());
+    let gpu_snapshots = Snapshots::new();
+    let gpu = run(&mut tracer, &device, &queue, input(camera), &base, &gpu_progress, &gpu_snapshots)
+        .expect("the GPU software fixture renders");
+    let reference = gpu.raw().linear().to_vec();
+
+    let cpu_settings = base.with_backend(crate::Backend::Cpu);
+    let cpu_progress = Progress::new(request.samples());
+    let cpu_snapshots = Snapshots::new();
+    let started = std::time::Instant::now();
+    let cpu =
+        crate::run_cpu(input(camera), &cpu_settings, &cpu_progress, &cpu_snapshots).expect("the CPU fixture renders");
+    let elapsed = started.elapsed();
+    let picture = cpu.raw().linear();
+
+    assert_eq!(picture.len(), reference.len());
+    let mut squared = 0.0f64;
+    let mut reference_squared = 0.0f64;
+    let mut absolute = 0.0f64;
+    for (a, b) in picture.iter().zip(&reference) {
+        for channel in 0..3 {
+            let difference = f64::from(a[channel]) - f64::from(b[channel]);
+            squared += difference * difference;
+            reference_squared += f64::from(b[channel]) * f64::from(b[channel]);
+            absolute += difference.abs();
+        }
+    }
+    let values = (picture.len() * 3) as f64;
+    let rmse = (squared / values).sqrt();
+    let reference_rms = (reference_squared / values).sqrt();
+    let tolerance = 0.05 * reference_rms.max(0.02) + 0.002;
+    println!(
+        "CPU vs GPU software (32x24, 16 spp): CPU {:.3} s ({:.0} samples/s), RMSE {:.5}, mean abs {:.5}, reference RMS {:.5}",
+        elapsed.as_secs_f64(),
+        f64::from(request.samples()) * request.pixels() as f64 / elapsed.as_secs_f64().max(1.0e-9),
+        rmse,
+        absolute / values,
+        reference_rms
+    );
+    assert!(
+        rmse <= tolerance,
+        "the CPU backend differs from the GPU physical picture: RMSE {rmse:.5} > {tolerance:.5}"
+    );
+    assert!(elapsed.as_secs_f64() < 30.0, "the small CPU fixture took {:.3} s", elapsed.as_secs_f64());
+}
