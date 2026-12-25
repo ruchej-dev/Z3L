@@ -748,6 +748,71 @@ mod tests {
     }
 
     #[test]
+    fn both_radii_on_an_edge_and_several_edges_build_a_closed_body() {
+        // X184: a both-radii profile opens a horizontal shelf at the bottom of its band when the
+        // band does not reach face B; the shelf joint slides along the adjacent unprofiled edge.
+        // The mesh stitches that T-junction instead of leaving the panel unbuildable.
+        for (top, bottom, shift) in [
+            (3, 3, model::ThicknessShift::ZERO),
+            (3, 3, model::ThicknessShift::HALF),
+            (3, 3, model::ThicknessShift::ONE),
+            (6, 6, model::ThicknessShift::ZERO),
+            (9, 9, model::ThicknessShift::ZERO),
+            (9, 9, model::ThicknessShift::ONE),
+        ] {
+            let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+            let mut project = Project::new(root).expect("project");
+            let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+            let panel_id = project
+                .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+                .expect("add panel");
+            let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+            let profile =
+                model::EdgeProfile::postform(target, millimetres(top), millimetres(bottom), shift).expect("profile");
+            project.set_panel_profile(panel_id, profile).expect("set profile");
+            let panel = project.panel(panel_id).expect("panel").clone();
+            let measured = geometry(&panel);
+            let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS)
+                .unwrap_or_else(|error| panic!("top {top} bottom {bottom} shift {shift:?}: {error:?}"));
+            assert!(plan.solid().expect("solid").base().mesh().is_some(), "the profile is an analytic mesh");
+            let base = 100.0 * 50.0 * 18.0;
+            let removed = base - volume(&plan);
+            let expected =
+                100.0 * (top as f64).powi(2).mul_add(1.0, (bottom as f64).powi(2)) * (1.0 - std::f64::consts::PI / 4.0);
+            assert!(
+                (removed - expected).abs() < expected * 0.05,
+                "top {top} bottom {bottom} removes about {expected} mm3, not {removed}"
+            );
+        }
+
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        for edge in RectEdge::ALL {
+            let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: edge.id() } };
+            let profile =
+                model::EdgeProfile::postform(target, millimetres(4), millimetres(2), model::ThicknessShift::HALF)
+                    .expect("both-radii profile");
+            project.set_panel_profile(panel_id, profile).expect("the edge takes the profile");
+        }
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("all four edges build a closed body");
+        assert!(plan.solid().expect("solid").base().mesh().is_some());
+        let base = 100.0 * 50.0 * 18.0;
+        let removed = base - volume(&plan);
+        let quarter = |radius: f64| radius * radius * (1.0 - std::f64::consts::PI / 4.0);
+        let expected = (100.0 + 100.0 + 50.0 + 50.0) * (quarter(4.0) + quarter(2.0));
+        assert!(
+            (removed - expected).abs() < expected * 0.08,
+            "four both-radii edges remove about {expected} mm3, not {removed}"
+        );
+    }
+
+    #[test]
     fn a_contour_ring_with_a_straight_and_a_curved_segment_takes_a_whole_path_roundover() {
         // N40: a rounded worktop ring with a straight and a quarter-arc segment takes one
         // whole-contour profile; the body builds through the analytic mesh with no missing panel.
