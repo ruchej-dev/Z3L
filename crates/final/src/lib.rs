@@ -73,8 +73,8 @@ pub use image::{
 };
 pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, RenderTiming, Revisions, Settings, run};
 pub use metadata::{
-    CameraMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY, METADATA_VERSION, RenderMetadata,
-    read_image_metadata,
+    AdapterMetadata, CameraMetadata, DeviceMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY,
+    METADATA_VERSION, RenderBackend, RenderMetadata, read_image_metadata,
 };
 
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
@@ -90,6 +90,16 @@ pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
 
 /// The GPU load value a fresh render records, in percent: full speed (Y64).
 pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 100;
+
+/// The opt-in perf gate's floor for the 32x24 reference-bench fixture's trace rate (Y87).
+///
+/// The floor is a regression alarm for a hardware run, not a cross-device benchmark promise: the
+/// measured RTX 5060 Ti rate is around 1.2M samples/s, so a tenfold traversal/integrator collapse
+/// fails while any working GPU (including software BVH) clears it.
+pub const PERF_GATE_MIN_TRACE_SAMPLES_PER_SECOND: f64 = 100_000.0;
+
+/// The opt-in perf gate's ceiling for the same 32x24 benchmark's wall time, in seconds (Y87).
+pub const PERF_GATE_MAX_WALL_SECONDS: f64 = 5.0;
 pub use look::{Curve, Look};
 pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};

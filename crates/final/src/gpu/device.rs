@@ -60,17 +60,46 @@ pub struct DeviceProbe {
 }
 
 impl DeviceProbe {
-    /// One line naming the adapter, backend, feature and fallback that a log or a report reads.
+    /// One line naming the adapter, vendor, backend, feature, smoke result and fallback that a log
+    /// or a report reads (Y87).
     pub fn sentence(&self) -> String {
         let info = &self.adapter;
-        let path = match &self.fallback {
-            Some(reason) => format!("{} ({reason})", self.backend.word()),
-            None => self.backend.word().to_owned(),
+        let smoke = match (&self.fallback, self.backend) {
+            (None, TraceBackend::RayQuery) => "ray query smoke passed".to_owned(),
+            (Some(reason), _) => format!("ray query smoke not used: {reason}"),
+            (None, TraceBackend::Software) => "ray query smoke not run".to_owned(),
         };
         format!(
-            "{} [{:?}, driver {} {}], EXPERIMENTAL_RAY_QUERY supported={}, tracing path: {}",
-            info.name, info.backend, info.driver, info.driver_info, self.ray_query_supported, path
+            "{} [{:?}, vendor 0x{:04x}, device 0x{:04x}, driver {} {}], \
+             EXPERIMENTAL_RAY_QUERY supported={}, {}, tracing path: {}",
+            info.name,
+            info.backend,
+            info.vendor,
+            info.device,
+            info.driver,
+            info.driver_info,
+            self.ray_query_supported,
+            smoke,
+            self.backend.word()
         )
+    }
+
+    /// The deterministic device facts a saved render records (Y87).
+    pub fn device_metadata(&self) -> crate::metadata::DeviceMetadata {
+        crate::metadata::DeviceMetadata {
+            backend: self.render_backend(),
+            adapter: crate::metadata::AdapterMetadata::from_info(&self.adapter),
+            ray_query_supported: self.ray_query_supported,
+            ray_query_enabled: self.backend == TraceBackend::RayQuery,
+        }
+    }
+
+    /// The saved-render backend word of the path the probe accepted.
+    pub fn render_backend(&self) -> crate::metadata::RenderBackend {
+        match self.backend {
+            TraceBackend::RayQuery => crate::metadata::RenderBackend::GpuRt,
+            TraceBackend::Software => crate::metadata::RenderBackend::GpuSoftware,
+        }
     }
 }
 

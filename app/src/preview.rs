@@ -46,12 +46,16 @@ pub(crate) fn with_ray_query(mut configuration: egui_wgpu::WgpuConfiguration) ->
             let info = adapter.get_info();
             log::info!(
                 target: "z3l::render",
-                "window device: {} [{:?}, driver {} {}], EXPERIMENTAL_RAY_QUERY supported={}",
+                "window device: {} [{:?}, vendor 0x{:04x}, device 0x{:04x}, driver {} {}], \
+                 EXPERIMENTAL_RAY_QUERY supported={}, requested tracing path: {}",
                 info.name,
                 info.backend,
+                info.vendor,
+                info.device,
                 info.driver,
                 info.driver_info,
-                r#final::ray_query_supported(adapter.features())
+                r#final::ray_query_supported(adapter.features()),
+                r#final::TraceBackend::for_features(adapter.features()).word()
             );
             r#final::gpu::with_ray_query(adapter, base(adapter))
         });

@@ -348,29 +348,60 @@ pub(crate) fn environment_metadata(environment: &model::Environment) -> Environm
     }
 }
 
-/// The metadata record for one rendered picture, shared by `z3l render` and the Render place (Y47).
+/// One adapter's deterministic facts as the batch report's JSON object (Y87).
+fn adapter_json(adapter: &r#final::AdapterMetadata) -> Value {
+    json!({
+        "name": adapter.name,
+        "vendor": adapter.vendor,
+        "device": adapter.device,
+        "api": adapter.api,
+        "driver": adapter.driver,
+        "driver_info": adapter.driver_info,
+    })
+}
+
+/// Everything one rendered picture's metadata record needs from the shell (Y47, Y87).
 ///
-/// The render crate owns the settings half; the shell supplies the application version, the camera,
-/// the scene environment, the rendered area and the frame revision, and corrects the output size
-/// from the plan because a cropped request's traced window is padded around the saved rectangle.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn metadata_of(
-    settings: &Settings,
-    samples_taken: u32,
-    format: Format,
-    look: &r#final::Look,
-    camera: scene::Camera,
-    camera_kind: &str,
-    environment: &model::Environment,
-    plan: &WindowPlan,
-    area: &str,
-    region: Option<model::Id>,
-    revision: u64,
-) -> RenderMetadata {
+/// One value rather than a dozen positional arguments: the render crate owns the settings half,
+/// the shell supplies the application version, camera, environment, area, revision and the
+/// device/backend that traced it, and corrects the output size from the plan because a cropped
+/// request's traced window is padded around the saved rectangle.
+pub(crate) struct MetadataRequest<'a> {
+    pub settings: &'a Settings,
+    pub samples_taken: u32,
+    pub format: Format,
+    pub look: &'a r#final::Look,
+    pub camera: scene::Camera,
+    pub camera_kind: &'a str,
+    pub environment: &'a model::Environment,
+    pub plan: &'a WindowPlan,
+    pub area: &'a str,
+    pub region: Option<model::Id>,
+    pub revision: u64,
+    pub device: r#final::DeviceMetadata,
+}
+
+/// Builds the metadata record for one rendered picture, shared by `z3l render` and the Render place.
+pub(crate) fn metadata_of(request: MetadataRequest<'_>) -> RenderMetadata {
+    let MetadataRequest {
+        settings,
+        samples_taken,
+        format,
+        look,
+        camera,
+        camera_kind,
+        environment,
+        plan,
+        area,
+        region,
+        revision,
+        device,
+    } = request;
     let output = plan.inner.map(|(_, _, rect)| [rect.x, rect.y, rect.width, rect.height]);
     let (width, height) = plan.output_size();
     let mut metadata = RenderMetadata::from_settings(settings, samples_taken, format, look)
         .with_app(crate::build_info::VERSION, crate::build_info::COMMIT)
+        .with_device(device)
         .with_camera(camera, camera_kind)
         .with_environment(environment_metadata(environment))
         .with_area(area, output, region.map(model::Id::get))
@@ -379,6 +410,17 @@ pub(crate) fn metadata_of(
     metadata.height = height;
     metadata.frame_width = plan.request.frame_width();
     metadata.frame_height = plan.request.frame_height();
+    metadata
+}
+
+/// The device facts of one render: the probe's adapter/feature facts and the tracer's actual backend.
+fn device_metadata(probe: &r#final::DeviceProbe, tracer: &Tracer) -> r#final::DeviceMetadata {
+    let mut metadata = probe.device_metadata();
+    metadata.backend = match tracer.trace_backend() {
+        r#final::TraceBackend::RayQuery => r#final::RenderBackend::GpuRt,
+        r#final::TraceBackend::Software => r#final::RenderBackend::GpuSoftware,
+    };
+    metadata.ray_query_enabled = tracer.ray_query_enabled();
     metadata
 }
 
@@ -413,6 +455,7 @@ fn render_one(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     tracer: &mut Tracer,
+    probe: &r#final::DeviceProbe,
 ) -> Result<Rendered, CliError> {
     let camera = camera_of(prepared, args);
     let camera_look = if args.only.is_none() && matches!(args.camera, CameraChoice::Scene) {
@@ -501,19 +544,20 @@ fn render_one(
     } else {
         "full"
     };
-    let metadata = metadata_of(
-        &settings,
-        taken,
-        args.format,
-        &look,
+    let metadata = metadata_of(MetadataRequest {
+        settings: &settings,
+        samples_taken: taken,
+        format: args.format,
+        look: &look,
         camera,
         camera_kind,
-        prepared.session.project().environment(),
-        &plan,
+        environment: prepared.session.project().environment(),
+        plan: &plan,
         area,
-        args.region,
-        prepared.revision,
-    );
+        region: args.region,
+        revision: prepared.revision,
+        device: device_metadata(probe, tracer),
+    });
     Ok(Rendered { image, aovs, samples: taken, metadata, look })
 }
 
@@ -531,9 +575,11 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let started = Instant::now();
     let cpu_started = process_cpu_time();
     let prepared = prepare(args, store)?;
-    let (device, queue) = device()?;
+    let opened = device()?;
+    let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
     let mut tracer = Tracer::new(&device).map_err(describe)?;
-    let Rendered { image, aovs, samples, metadata, look } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let Rendered { image, aovs, samples, metadata, look } =
+        render_one(&prepared, args, &device, &queue, &mut tracer, &probe)?;
     let timing = tracer.last_timing();
     let batches = tracer.last_batch_report();
     // The run draws the picture; writing it is this command's own act, because a headless render has
@@ -563,6 +609,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         bytes
     ));
     lines.push(measured.line("render"));
+    lines.push(format!("render device: {}", probe.sentence()));
     for (aov, picture) in &aovs {
         let path = aov.beside(&args.out);
         r#final::save_aov(picture, *aov, &path).map_err(describe)?;
@@ -612,9 +659,11 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         .map_err(|error| CliError::Render(format!("variant 1 ({}): {error}", first.label)))?;
     std::fs::create_dir_all(&args.out)
         .map_err(|error| CliError::Render(format!("cannot create {}: {error}", args.out.display())))?;
-    let (device, queue) = device()?;
+    let opened = device()?;
+    let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
     let mut tracer = Tracer::new(&device).map_err(describe)?;
     let mut lines = Vec::new();
+    lines.push(format!("render device: {}", probe.sentence()));
     let mut metadata = Vec::new();
     let mut cells = Vec::new();
     for (offset, variant) in variants.iter().enumerate() {
@@ -626,7 +675,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let variant_started = Instant::now();
         let variant_cpu_started = process_cpu_time();
         let Rendered { image, samples, metadata: render_metadata, look, .. } =
-            render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
+            render_one(&prepared, &variant_args, &device, &queue, &mut tracer, &probe)
                 .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
         let measured = Measured {
             wall: variant_started.elapsed(),
@@ -697,6 +746,10 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "look_tone": look.tone_curve(),
             "look_transmission": look.transmission(),
             "look_grain": look.grain(),
+            "backend": render_metadata.backend.word(),
+            "adapter": adapter_json(&render_metadata.adapter),
+            "ray_query_supported": render_metadata.ray_query_supported,
+            "ray_query_enabled": render_metadata.ray_query_enabled,
             "sweep": Value::Object(sweep),
             "timing": measured.json(&format!("variant-{index:03}")),
         }));
@@ -711,6 +764,15 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
     let metadata_document = json!({
         "scene": args.scene.display().to_string(),
         "contact_sheet": "contact-sheet.png",
+        "device": {
+            "backend": match tracer.trace_backend() {
+                r#final::TraceBackend::RayQuery => r#final::RenderBackend::GpuRt,
+                r#final::TraceBackend::Software => r#final::RenderBackend::GpuSoftware,
+            }.word(),
+            "adapter": adapter_json(&r#final::AdapterMetadata::from_info(&probe.adapter)),
+            "ray_query_supported": probe.ray_query_supported,
+            "ray_query_enabled": tracer.ray_query_enabled(),
+        },
         "variants": metadata,
     });
     let metadata_text =
@@ -1237,7 +1299,7 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
 /// The adapter is probed for `EXPERIMENTAL_RAY_QUERY`: the device requests it only when offered,
 /// verifies it with a one-triangle ray-query probe, and falls back to a plain software-BVH device
 /// when the feature, the request, or the probe fails (Y83, ADR 0418).
-fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
+fn device() -> Result<r#final::OpenedDevice, CliError> {
     // Only a test process takes the inter-process test lock; the product command never waits on it (I11).
     #[cfg(test)]
     crate::gpu_lock::gpu_lock().map_err(CliError::Render)?;
@@ -1249,7 +1311,7 @@ fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
     let opened = r#final::open_device(&adapter)
         .map_err(|error| CliError::Render(format!("this machine's device cannot render: {error}")))?;
     log::info!(target: "z3l::render", "final render device: {}", opened.probe.sentence());
-    Ok((opened.device, opened.queue))
+    Ok(opened)
 }
 
 /// The sentence a refusal from `final` carries, which is already written for a person.
@@ -1983,7 +2045,8 @@ mod tests {
         let request = Request::new(1_200, 900, 256).expect("a plate");
         let settings =
             Settings::new(request, 1.0).and_then(|settings| settings.with_environment(0.3)).expect("a render setting");
-        let (device, queue) = device().expect("a device");
+        let opened = device().expect("a device");
+        let (device, queue) = (opened.device, opened.queue);
         let mut tracer = Tracer::new(&device).expect("the tracer");
         let progress = Progress::new(request.samples());
         let snapshots = Snapshots::new();
@@ -2023,7 +2086,8 @@ mod tests {
             .into_iter()
             .find(|id| scene.document().camera(*id).is_some_and(|camera| camera.name() == "Still life"))
             .expect("the still life camera");
-        let (device, queue) = device().expect("a device");
+        let opened = device().expect("a device");
+        let (device, queue) = (opened.device, opened.queue);
         let mut tracer = Tracer::new(&device).expect("the tracer");
         let mut pictures = Vec::new();
         for (name, focus_mm) in [("glass", 1_850.0), ("brass", 1_650.0)] {
@@ -2148,19 +2212,32 @@ mod tests {
             .expect("settings");
         let environment = model::Environment::hdri("studio room.hdr", units::Degrees::from_millidegrees(45_000), 2.0)
             .expect("an HDRI");
-        let metadata = metadata_of(
-            &settings,
-            7,
-            Format::Png8,
-            &r#final::Look::new(),
+        let metadata = metadata_of(MetadataRequest {
+            settings: &settings,
+            samples_taken: 7,
+            format: Format::Png8,
+            look: &r#final::Look::new(),
             camera,
-            "fit",
-            &environment,
-            &plan,
-            "crop",
-            None,
-            9,
-        );
+            camera_kind: "fit",
+            environment: &environment,
+            plan: &plan,
+            area: "crop",
+            region: None,
+            revision: 9,
+            device: r#final::DeviceMetadata {
+                backend: r#final::RenderBackend::GpuRt,
+                adapter: r#final::AdapterMetadata {
+                    name: "Test GPU".to_owned(),
+                    vendor: 0x10de,
+                    device: 0x2d04,
+                    api: "vulkan".to_owned(),
+                    driver: "NVIDIA".to_owned(),
+                    driver_info: "620.85.02".to_owned(),
+                },
+                ray_query_supported: true,
+                ray_query_enabled: true,
+            },
+        });
         assert_eq!((metadata.width, metadata.height), (96, 64), "the saved rectangle, not the padded window");
         assert_eq!((metadata.frame_width, metadata.frame_height), (256, 192));
         assert_eq!((metadata.samples, metadata.samples_requested), (7, 8));
@@ -2179,6 +2256,11 @@ mod tests {
         assert_eq!(metadata.environment.rotation_deg, 45.0);
         assert_eq!(metadata.environment.intensity, 2.0);
         assert_eq!(metadata.app_version, crate::build_info::VERSION);
+        assert_eq!(metadata.backend, r#final::RenderBackend::GpuRt);
+        assert_eq!(metadata.adapter.name, "Test GPU");
+        assert_eq!(metadata.adapter.vendor, 0x10de);
+        assert_eq!(metadata.adapter.api, "vulkan");
+        assert!(metadata.ray_query_supported && metadata.ray_query_enabled);
 
         let sky = environment_metadata(
             &model::Environment::sky(
@@ -2559,6 +2641,11 @@ mod tests {
         assert_eq!(rows[1]["file"], "variant-002.png");
         assert_eq!(rows[1]["samples"], 2);
         assert_eq!(rows[0]["sweep"]["samples"], "1");
+        let device = metadata["device"].as_object().expect("the report names the render device");
+        assert!(matches!(device["backend"].as_str(), Some("gpu-rt" | "gpu-software")), "{device:?}");
+        assert!(device["adapter"]["name"].as_str().is_some_and(|name| !name.is_empty()), "{device:?}");
+        assert_eq!(rows[0]["backend"], device["backend"], "each variant records the backend it ran on");
+        assert_eq!(rows[0]["adapter"], device["adapter"], "each variant records the adapter");
         let timing = rows[0]["timing"].as_object().expect("each variant carries its timing record");
         assert_eq!(timing["samples"], 1);
         assert_eq!(timing["pixels"], 32 * 24);
@@ -2577,6 +2664,17 @@ mod tests {
         assert_eq!((first_meta.width, first_meta.height), (32, 24));
         assert_eq!(first_meta.camera.kind, "fit");
         assert!(!first_meta.denoise, "the base --no-denoise reaches the record");
+        assert_eq!(
+            first_meta.backend.word(),
+            metadata["device"]["backend"].as_str().expect("the report names a backend"),
+            "the embedded record and the batch report agree on the backend"
+        );
+        assert!(!first_meta.adapter.name.is_empty(), "the embedded record names its adapter");
+        assert!(
+            !first_meta.ray_query_enabled || first_meta.backend == r#final::RenderBackend::GpuRt,
+            "the ray-query feature is only enabled on the gpu-rt backend"
+        );
+        assert!(first_meta.adapter.vendor > 0 || first_meta.adapter.api == "gl", "{:?}", first_meta.adapter);
         let (sheet_w, sheet_h, _) = decode_rgba(&out.join("contact-sheet.png"));
         assert_eq!((sheet_w, sheet_h), (CONTACT_CELL.0 * 2, CONTACT_CELL.1));
         assert_eq!(std::fs::read(&scene).expect("the scene reads"), before, "the scene file is unchanged");
@@ -2740,7 +2838,8 @@ mod tests {
         let camera = camera_of(&prepared, &args);
         let mut lighting = prepared.evaluated.frame.lighting.clone();
         lighting.environment = [0.3; 3];
-        let (device, queue) = device().expect("a GPU adapter");
+        let opened = device().expect("a GPU adapter");
+        let (device, queue) = (opened.device, opened.queue);
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
         let request = Request::new(width, height, samples).expect("the kitchen request");
@@ -2874,7 +2973,8 @@ mod tests {
         let camera = camera_of(&prepared, &args);
         let mut lighting = prepared.evaluated.frame.lighting.clone();
         lighting.environment = [0.3; 3];
-        let (device, queue) = device().expect("a GPU adapter");
+        let opened = device().expect("a GPU adapter");
+        let (device, queue) = (opened.device, opened.queue);
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
         let mut render = |samples: u32, keep: bool| {
@@ -3006,10 +3106,11 @@ mod tests {
             );
             return;
         }
-        let Ok((device, queue)) = device() else {
+        let Ok(opened) = device() else {
             println!("this machine has no GPU adapter to measure the glass shadow");
             return;
         };
+        let (device, queue) = (opened.device, opened.queue);
         let samples = 4096u32;
         let (width, height) = (32u32, 32u32);
         let args = RenderArgs {
@@ -3285,10 +3386,11 @@ mod tests {
             );
             return;
         }
-        let Ok((device, queue)) = device() else {
+        let Ok(opened) = device() else {
             println!("this machine has no GPU adapter to measure the learned denoiser on");
             return;
         };
+        let (device, queue) = (opened.device, opened.queue);
         let (width, height) = (160u32, 120u32);
         let args = RenderArgs {
             scene,
@@ -3597,10 +3699,11 @@ mod tests {
             );
             return;
         }
-        let Ok((device, queue)) = device() else {
+        let Ok(opened) = device() else {
             println!("this machine has no GPU adapter to measure the portal mesh on");
             return;
         };
+        let (device, queue) = (opened.device, opened.queue);
         let (width, height) = (160u32, 120u32);
         let args = RenderArgs {
             scene,

@@ -257,8 +257,11 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   The document is read and never written.
   Every picture `render` and `render-batch` write — png, png16 or tiff16 — embeds one deterministic
   `z3l:render` metadata block recording the size, samples, bounces, clamp, denoiser, spectral mode,
-  environment, exposure, look, area, camera and lens, and the build that wrote it; no timestamp is
-  recorded, so the same render writes byte-identical files. `z3l render-info <picture>` prints it.
+  environment, exposure, look, area, camera and lens, the build that wrote it, and the tracing
+  backend (`cpu`, `gpu-software` or `gpu-rt`) with its adapter and ray-query feature facts; no
+  timestamp or wall time is recorded, so the same render writes byte-identical files. Runtime
+  timings are printed by `render`/`render-batch` and recorded in `render-batch`'s `metadata.json`
+  instead. `z3l render-info <picture>` prints the block.
 
 render-info prints the render metadata embedded in a PNG or TIFF picture, one key=value line per
 field; a file without a Z3L record is refused with a sentence naming the file.

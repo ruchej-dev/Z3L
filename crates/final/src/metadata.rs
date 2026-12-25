@@ -25,13 +25,105 @@ use crate::{FinalError, Look, Settings};
 pub const METADATA_KEY: &str = "z3l:render";
 
 /// The version of the line format [`RenderMetadata::encode`] writes.
-pub const METADATA_VERSION: u32 = 3;
+pub const METADATA_VERSION: u32 = 4;
 
 /// The largest metadata block the reader accepts from a file, in bytes.
 ///
 /// A render record is a few kilobytes at most; a hostile chunk claiming megabytes is refused before
 /// an allocation, the same rule every other input-sized buffer follows.
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
+
+/// Which tracing backend produced a saved picture (Y87).
+///
+/// The three words are the product's own: `cpu` names a future CPU path tracer, `gpu-software`
+/// the WGSL software BVH on a GPU, and `gpu-rt` the hardware ray-query path. The backend is
+/// chosen at runtime from the adapter feature bits and the smoke probe, never from a vendor name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderBackend {
+    /// A CPU path tracer (not implemented in this tree yet; accepted in the record's vocabulary).
+    Cpu,
+    /// The software BVH traced in WGSL on a GPU.
+    #[default]
+    GpuSoftware,
+    /// Hardware ray query through wgpu's experimental API on a GPU.
+    GpuRt,
+}
+
+impl RenderBackend {
+    /// The word the canonical metadata block records.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::GpuSoftware => "gpu-software",
+            Self::GpuRt => "gpu-rt",
+        }
+    }
+
+    /// Parses one backend word from a metadata block.
+    pub fn parse(text: &str) -> Result<Self, FinalError> {
+        match text {
+            "cpu" => Ok(Self::Cpu),
+            "gpu-software" => Ok(Self::GpuSoftware),
+            "gpu-rt" => Ok(Self::GpuRt),
+            other => Err(metadata_error(format!("`backend={other}` is not cpu, gpu-software or gpu-rt"))),
+        }
+    }
+}
+
+/// The adapter that traced a render, as wgpu reports it (Y87).
+///
+/// These are deterministic facts of one machine and driver, not timings: the same render on the
+/// same adapter writes the same record, which keeps a saved picture's block byte-identical.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdapterMetadata {
+    /// The adapter's reported name.
+    pub name: String,
+    /// The PCI vendor id wgpu reports (for example 0x10de NVIDIA or 0x1002 AMD).
+    pub vendor: u32,
+    /// The PCI device id wgpu reports.
+    pub device: u32,
+    /// The graphics API word (`vulkan`, `metal`, `dx12`, `gl`, ...).
+    pub api: String,
+    /// The driver name.
+    pub driver: String,
+    /// The driver information string.
+    pub driver_info: String,
+}
+
+impl AdapterMetadata {
+    /// Builds the record from wgpu's own adapter description.
+    pub fn from_info(info: &wgpu::AdapterInfo) -> Self {
+        Self {
+            name: info.name.clone(),
+            vendor: info.vendor,
+            device: info.device,
+            api: format!("{:?}", info.backend).to_ascii_lowercase(),
+            driver: info.driver.clone(),
+            driver_info: info.driver_info.clone(),
+        }
+    }
+
+    /// One short sentence naming the adapter, API, vendor/device and driver for a report or a log.
+    pub fn sentence(&self) -> String {
+        format!(
+            "{} [{} vendor 0x{:04x} device 0x{:04x}, driver {} {}]",
+            self.name, self.api, self.vendor, self.device, self.driver, self.driver_info
+        )
+    }
+}
+
+/// The device and tracing backend facts a saved render records (Y87).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceMetadata {
+    /// The tracing backend that actually produced the picture.
+    pub backend: RenderBackend,
+    /// The adapter that drew it.
+    pub adapter: AdapterMetadata,
+    /// Whether the adapter advertised `EXPERIMENTAL_RAY_QUERY`.
+    pub ray_query_supported: bool,
+    /// Whether the opened device enabled `EXPERIMENTAL_RAY_QUERY`.
+    pub ray_query_enabled: bool,
+}
 
 /// The camera a render was drawn from: position, framing, projection and lens.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +231,14 @@ pub struct RenderMetadata {
     pub app_version: String,
     /// The commit the application was built from, when the build carries one.
     pub app_commit: String,
+    /// Which tracing backend produced the picture (Y87).
+    pub backend: RenderBackend,
+    /// The adapter that traced the picture (Y87).
+    pub adapter: AdapterMetadata,
+    /// Whether the adapter advertised `EXPERIMENTAL_RAY_QUERY` (Y87).
+    pub ray_query_supported: bool,
+    /// Whether the opened device enabled `EXPERIMENTAL_RAY_QUERY` (Y87).
+    pub ray_query_enabled: bool,
     /// The file format the picture was written in.
     pub format: Format,
     /// Output picture width in pixels.
@@ -256,6 +356,10 @@ impl RenderMetadata {
         Self {
             app_version: String::new(),
             app_commit: String::new(),
+            backend: RenderBackend::GpuSoftware,
+            adapter: AdapterMetadata::default(),
+            ray_query_supported: false,
+            ray_query_enabled: false,
             format,
             width: request.width(),
             height: request.height(),
@@ -314,6 +418,15 @@ impl RenderMetadata {
     pub fn with_app(mut self, version: impl Into<String>, commit: impl Into<String>) -> Self {
         self.app_version = version.into();
         self.app_commit = commit.into();
+        self
+    }
+
+    /// Records the tracing backend, adapter and ray-query feature facts that produced the picture.
+    pub fn with_device(mut self, device: DeviceMetadata) -> Self {
+        self.backend = device.backend;
+        self.adapter = device.adapter;
+        self.ray_query_supported = device.ray_query_supported;
+        self.ray_query_enabled = device.ray_query_enabled;
         self
     }
 
@@ -395,6 +508,15 @@ impl RenderMetadata {
         line("z3l_render", METADATA_VERSION.to_string());
         line("app_version", escape(&self.app_version));
         line("app_commit", escape(&self.app_commit));
+        line("backend", self.backend.word().to_owned());
+        line("adapter_name", escape(&self.adapter.name));
+        line("adapter_vendor", self.adapter.vendor.to_string());
+        line("adapter_device", self.adapter.device.to_string());
+        line("adapter_api", escape(&self.adapter.api));
+        line("adapter_driver", escape(&self.adapter.driver));
+        line("adapter_driver_info", escape(&self.adapter.driver_info));
+        line("ray_query_supported", self.ray_query_supported.to_string());
+        line("ray_query_enabled", self.ray_query_enabled.to_string());
         line("format", self.format.name().to_owned());
         line("width", self.width.to_string());
         line("height", self.height.to_string());
@@ -503,6 +625,17 @@ impl RenderMetadata {
         }
         let app_version = unescape(next("app_version")?, "app_version")?;
         let app_commit = unescape(next("app_commit")?, "app_commit")?;
+        let backend = RenderBackend::parse(next("backend")?)?;
+        let adapter = AdapterMetadata {
+            name: unescape(next("adapter_name")?, "adapter_name")?,
+            vendor: parse_u32(next("adapter_vendor")?, "adapter_vendor")?,
+            device: parse_u32(next("adapter_device")?, "adapter_device")?,
+            api: unescape(next("adapter_api")?, "adapter_api")?,
+            driver: unescape(next("adapter_driver")?, "adapter_driver")?,
+            driver_info: unescape(next("adapter_driver_info")?, "adapter_driver_info")?,
+        };
+        let ray_query_supported = parse_bool(next("ray_query_supported")?, "ray_query_supported")?;
+        let ray_query_enabled = parse_bool(next("ray_query_enabled")?, "ray_query_enabled")?;
         let format_word = next("format")?;
         let format = match format_word {
             "png" => Format::Png8,
@@ -598,6 +731,10 @@ impl RenderMetadata {
         Ok(Self {
             app_version,
             app_commit,
+            backend,
+            adapter,
+            ray_query_supported,
+            ray_query_enabled,
             format,
             width,
             height,
@@ -661,7 +798,7 @@ impl RenderMetadata {
         };
         format!(
             "Z3L {}: {}x{} ({}x{} frame), {} of {} samples, exposure {}, studio {}, {}, bounces {}, \
-             denoise {} ({} levels, strength {}), {}, GPU load {}%, look {}, area {}",
+             denoise {} ({} levels, strength {}), {}, GPU load {}%, backend {}, look {}, area {}",
             self.app_version,
             self.width,
             self.height,
@@ -678,6 +815,7 @@ impl RenderMetadata {
             self.denoise_strength,
             if self.spectral { "spectral" } else { "RGB" },
             self.gpu_load_limit,
+            self.backend.word(),
             self.look_curve,
             self.area,
         )
@@ -922,6 +1060,19 @@ mod tests {
             .expect("grain");
         RenderMetadata::from_settings(&settings, 31, Format::Png8, &look)
             .with_app("0.1.0", "abc123")
+            .with_device(DeviceMetadata {
+                backend: RenderBackend::GpuRt,
+                adapter: AdapterMetadata {
+                    name: "Test GPU".to_owned(),
+                    vendor: 0x1002,
+                    device: 0x7550,
+                    api: "vulkan".to_owned(),
+                    driver: "AMD open-source driver".to_owned(),
+                    driver_info: "Mesa RADV".to_owned(),
+                },
+                ray_query_supported: true,
+                ray_query_enabled: true,
+            })
             .with_camera(camera, "scene")
             .with_environment(EnvironmentMetadata {
                 kind: "hdri".to_owned(),
@@ -944,11 +1095,28 @@ mod tests {
         assert_eq!(parsed, metadata);
         let second = parsed.encode();
         assert_eq!(encoded, second, "encoding the parsed record is byte-identical");
-        assert!(encoded.contains("z3l_render=3\n"));
+        assert!(encoded.contains("z3l_render=4\n"));
+        assert!(encoded.contains("backend=gpu-rt\n"));
+        assert!(encoded.contains("adapter_vendor=4098\n"));
+        assert!(encoded.contains("ray_query_supported=true\n"));
         assert!(encoded.contains("denoise=true\n"));
         assert!(encoded.contains("gpu_load_limit=60\n"));
         assert!(encoded.contains("camera_kind=scene\n"));
         assert!(encoded.contains("environment_path=studio%20room%2050%25.hdr\n"));
+    }
+
+    #[test]
+    fn the_backend_words_are_the_three_the_record_promises() {
+        for (word, backend) in [
+            ("cpu", RenderBackend::Cpu),
+            ("gpu-software", RenderBackend::GpuSoftware),
+            ("gpu-rt", RenderBackend::GpuRt),
+        ] {
+            assert_eq!(backend.word(), word);
+            assert_eq!(RenderBackend::parse(word).expect("a known backend word"), backend);
+        }
+        let error = RenderBackend::parse("optix").expect_err("a vendor name is not a backend word");
+        assert!(error.to_string().contains("optix") && error.to_string().contains("gpu-rt"), "{error}");
     }
 
     #[test]
@@ -971,9 +1139,9 @@ mod tests {
         let error = RenderMetadata::parse(&bad_number).expect_err("a bad number is refused");
         assert!(error.to_string().contains("bounces"), "{error}");
 
-        let bad_version = encoded.replacen("z3l_render=3", "z3l_render=4", 1);
+        let bad_version = encoded.replacen("z3l_render=4", "z3l_render=5", 1);
         let error = RenderMetadata::parse(&bad_version).expect_err("another version is refused");
-        assert!(error.to_string().contains("version 4") && error.to_string().contains("version 3"), "{error}");
+        assert!(error.to_string().contains("version 5") && error.to_string().contains("version 4"), "{error}");
 
         let extra = format!("{encoded}extra=1\n");
         let error = RenderMetadata::parse(&extra).expect_err("an extra line is refused");
