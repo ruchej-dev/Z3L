@@ -1659,6 +1659,79 @@ mod tests {
         (info.width, info.height, buffer)
     }
 
+    /// The checked-in render recipe folder: fixtures, profiles, gate and reference pictures.
+    fn render_recipe_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipes/render")
+    }
+
+    /// The checked-in light-parity gate record, refusing a missing or unknown key.
+    fn light_parity_gate() -> Value {
+        let path = render_recipe_dir().join("light-parity-gate.json");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let value: Value = serde_json::from_str(&text).expect("the light-parity gate is JSON");
+        let object = value.as_object().expect("the gate is an object");
+        for key in object.keys() {
+            assert!(
+                matches!(key.as_str(), "scene" | "manifest" | "samples" | "reference" | "rmse_limit" | "frozen"),
+                "unknown light-parity gate key `{key}`"
+            );
+        }
+        for key in ["scene", "manifest", "samples", "reference", "rmse_limit", "frozen"] {
+            assert!(object.contains_key(key), "the light-parity gate names `{key}`");
+        }
+        let frozen = object["frozen"].as_object().expect("frozen is an object");
+        for key in frozen.keys() {
+            assert!(
+                matches!(
+                    key.as_str(),
+                    "date"
+                        | "gpu"
+                        | "backend"
+                        | "profile"
+                        | "wall_s"
+                        | "wall_samples_per_second"
+                        | "trace_samples_per_second"
+                        | "build_ms"
+                        | "trace_ms"
+                        | "denoise_ms"
+                        | "min_rate_ratio"
+                ),
+                "unknown light-parity frozen key `{key}`"
+            );
+        }
+        for key in [
+            "date",
+            "gpu",
+            "backend",
+            "profile",
+            "wall_s",
+            "wall_samples_per_second",
+            "trace_samples_per_second",
+            "build_ms",
+            "trace_ms",
+            "denoise_ms",
+            "min_rate_ratio",
+        ] {
+            assert!(frozen.contains_key(key), "the light-parity frozen record names `{key}`");
+        }
+        value
+    }
+
+    /// Normalised RMSE over sRGB colour channels of two RGBA 8-bit pictures.
+    fn png_rmse(left: &[u8], right: &[u8]) -> f64 {
+        assert_eq!(left.len(), right.len(), "two pictures of one size");
+        assert!(left.len().is_multiple_of(4) && !left.is_empty(), "an RGBA picture has pixels");
+        let mut squared = 0.0f64;
+        for (a, b) in left.as_chunks::<4>().0.iter().zip(right.as_chunks::<4>().0) {
+            for channel in 0..3 {
+                let difference = (f64::from(a[channel]) - f64::from(b[channel])) / 255.0;
+                squared += difference * difference;
+            }
+        }
+        (squared / ((left.len() / 4) as f64 * 3.0)).sqrt()
+    }
+
     /// The share of pixels that differ from the background corner by more than five.
     fn subject_share(width: u32, height: u32, pixels: &[u8]) -> f64 {
         let total = f64::from(width) * f64::from(height);
@@ -1903,6 +1976,195 @@ mod tests {
         assert_eq!(lines.len(), 2, "the recipe deletes Sun key and Ceiling fill: {lines:?}");
         assert!(lines.iter().all(|line| line.contains("\"command\":\"node.delete\"")), "{lines:?}");
         assert!(lines[0].contains("123") && lines[1].contains("125"), "{lines:?}");
+    }
+
+    #[test]
+    fn the_light_parity_fixture_has_sun_point_area_and_the_frozen_gate() {
+        // Y95: the frozen light-parity fixture, profile and gate record are one checked-in set.
+        // The code test checks the data before any device is opened; the ignored GPU test below
+        // renders the fixture and asserts the frozen RMSE limit and 90 % throughput floor.
+        let directory = render_recipe_dir();
+        let gate = light_parity_gate();
+        assert_eq!(gate["scene"].as_str(), Some("light-parity.z3l"));
+        assert_eq!(gate["manifest"].as_str(), Some("parity.json"));
+        assert_eq!(gate["reference"].as_str(), Some("light-parity-reference.png"));
+        let samples = gate["samples"].as_u64().expect("the gate names samples");
+        assert_eq!(samples, 512, "the light-parity baseline uses the parity profile's 512 samples");
+        let limit = gate["rmse_limit"].as_f64().expect("the gate names an RMSE limit");
+        assert!(limit > 0.0 && limit <= 0.01, "a tight positive RMSE limit: {limit}");
+        let frozen = &gate["frozen"];
+        assert_eq!(frozen["date"].as_str(), Some("2026-12-26"));
+        assert_eq!(frozen["gpu"].as_str(), Some("NVIDIA GeForce RTX 5060 Ti"));
+        assert_eq!(frozen["backend"].as_str(), Some("gpu-rt"));
+        assert_eq!(frozen["profile"].as_str(), Some("dev"));
+        assert_eq!(frozen["min_rate_ratio"].as_f64(), Some(0.9));
+        assert!(
+            frozen["trace_samples_per_second"].as_f64().is_some_and(|rate| rate > 0.0),
+            "the frozen throughput floor names a positive trace rate"
+        );
+        for key in ["wall_s", "wall_samples_per_second", "build_ms", "trace_ms", "denoise_ms"] {
+            assert!(frozen[key].as_f64().is_some_and(|value| value > 0.0), "frozen `{key}` is positive");
+        }
+
+        let profile: Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.join("parity.json")).expect("the parity manifest reads"),
+        )
+        .expect("the parity manifest is JSON");
+        let base = &profile["base"];
+        assert_eq!(base["size"], serde_json::json!([1920, 1080]));
+        assert_eq!(base["samples"].as_u64(), Some(512));
+        assert_eq!(base["bounces"].as_u64(), Some(12));
+        assert_eq!(base["diffuse_bounces"].as_u64(), Some(6));
+        assert_eq!(base["glossy_bounces"].as_u64(), Some(8));
+        assert_eq!(base["transmission_bounces"].as_u64(), Some(12));
+        assert_eq!(base["clamp"].as_u64(), Some(0));
+        assert_eq!(base["indirect_clamp"].as_u64(), Some(10));
+        assert_eq!(base["exposure"].as_f64(), Some(1.0));
+        assert_eq!(base["camera"].as_str(), Some("scene"));
+        assert_eq!(base["studio"].as_u64(), Some(0));
+        assert_eq!(base["global_light"], false);
+        assert_eq!(base["no_denoise"], false);
+        assert_eq!(base["no_retire"], false);
+
+        let project =
+            SceneFile::read(&directory.join("light-parity.z3l")).expect("the fixture scene reads").into_document();
+        let lights = project.query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light));
+        assert_eq!(lights.len(), 3, "the fixture carries exactly a sun, a point lamp and a rectangular window");
+        let mut kinds = Vec::new();
+        for id in lights {
+            let light = project.light(id).expect("a light node");
+            kinds.push(light.kind());
+            if light.kind() == model::LightKind::Area {
+                assert_eq!(light.size().width().micrometres(), 1_200_000, "the window is 1.2 m wide");
+                assert_eq!(light.size().height().micrometres(), 1_400_000, "and 1.4 m high");
+            }
+        }
+        for kind in [model::LightKind::Sun, model::LightKind::Point, model::LightKind::Area] {
+            assert_eq!(kinds.iter().filter(|candidate| **candidate == kind).count(), 1, "one {kind:?}");
+        }
+        let camera_id = project.active_camera().expect("the fixture has an active camera");
+        let camera = project.camera(camera_id).expect("the active camera is a camera node");
+        assert!(
+            matches!(
+                camera.projection(),
+                model::CameraProjection::Perspective { fov_y } if fov_y.millidegrees() == 50_000
+            ),
+            "the fixture camera is the 50 degree perspective camera"
+        );
+
+        let (width, height, pixels) = decode_png(&directory.join("light-parity-reference.png"));
+        assert_eq!((width, height), (1920, 1080), "the reference is the full parity frame");
+        assert_eq!(pixels.len(), (1920 * 1080 * 4) as usize, "RGBA bytes of one full frame");
+
+        let recipe = std::fs::read_to_string(directory.join("light-parity.jsonl")).expect("the fixture recipe reads");
+        let lines: Vec<&str> = recipe.lines().filter(|line| !line.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 27, "the fixture recipe builds the room, three lights and camera in 27 steps");
+        assert!(recipe.contains("\"kind\":\"sun\"") && recipe.contains("\"kind\":\"point\""));
+        assert!(recipe.contains("\"kind\":\"area\"") && recipe.contains("\"name\":\"Window\""));
+    }
+
+    #[test]
+    #[ignore = "heavy GPU test; run with `cargo test -p app --bin z3l -- --ignored --nocapture`"]
+    fn the_light_parity_baseline_holds_its_quality_and_throughput() {
+        // Y95 T0 gate: render the frozen light-parity fixture under the shared parity profile and
+        // hold it to the stored reference RMSE limit and 90 % of the frozen trace samples/s.
+        let gate = light_parity_gate();
+        let directory = render_recipe_dir();
+        let scene = directory.join(gate["scene"].as_str().expect("the gate names a scene"));
+        let manifest = directory.join(gate["manifest"].as_str().expect("the gate names a manifest"));
+        let samples = gate["samples"].as_u64().expect("the gate names samples").to_string();
+        let out = testkit::scratch_dir("cli-render-light-parity").join("bench");
+        let batch = RenderBatchArgs {
+            scene,
+            out: out.clone(),
+            manifest: Some(manifest),
+            sweeps: vec![SweepSpec { key: "samples".to_owned(), values: vec![samples] }],
+            width: 64,
+            height: 48,
+            samples: 1,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: false,
+            camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
+            no_denoise: true,
+            no_retire: false,
+            denoise_strength: 100.0,
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        if crate::preview::render_state().is_err() {
+            println!("this machine has no GPU adapter to run the light-parity baseline on");
+            return;
+        }
+        perform_batch_with(&batch, None).expect("the light-parity baseline renders");
+        let metadata: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join("metadata.json")).expect("the batch metadata reads"),
+        )
+        .expect("the batch metadata is JSON");
+        let frozen = &gate["frozen"];
+        assert_eq!(
+            metadata["device"]["adapter"]["name"].as_str(),
+            frozen["gpu"].as_str(),
+            "the light-parity baseline was frozen on {}",
+            frozen["gpu"]
+        );
+        assert_eq!(
+            metadata["device"]["backend"].as_str(),
+            frozen["backend"].as_str(),
+            "the light-parity baseline was frozen on the {} backend",
+            frozen["backend"]
+        );
+        let variant = &metadata["variants"][0];
+        assert_eq!(variant["width"].as_u64(), Some(1920));
+        assert_eq!(variant["height"].as_u64(), Some(1080));
+        assert_eq!(variant["samples"].as_u64(), Some(512));
+        let (width, height, pixels) = decode_png(&out.join("variant-001.png"));
+        let (reference_width, reference_height, reference) =
+            decode_png(&directory.join(gate["reference"].as_str().expect("the gate names a reference")));
+        assert_eq!((width, height), (1920, 1080));
+        assert_eq!((width, height), (reference_width, reference_height));
+        let rmse = png_rmse(&pixels, &reference);
+        let limit = gate["rmse_limit"].as_f64().expect("the gate names an RMSE limit");
+        let timing = &variant["timing"];
+        let phase = |name: &str| timing["phases_ms"][name].as_f64().expect("a measured phase");
+        let (build_ms, trace_ms, denoise_ms) = (phase("build"), phase("trace"), phase("denoise"));
+        let measured_samples = timing["samples"].as_f64().expect("measured samples");
+        let measured_pixels = timing["pixels"].as_f64().expect("measured pixels");
+        let trace_rate = measured_samples * measured_pixels / (trace_ms / 1000.0);
+        let wall_rate = timing["samples_per_second"].as_f64().expect("measured wall rate");
+        let wall_s = timing["wall_s"].as_f64().expect("measured wall seconds");
+        let frozen_trace = frozen["trace_samples_per_second"].as_f64().expect("frozen trace rate");
+        let ratio = frozen["min_rate_ratio"].as_f64().expect("frozen rate ratio");
+        let floor = frozen_trace * ratio;
+        println!(
+            "light-parity baseline: {width}x{height} at 512 spp, RMSE {rmse:.6} (limit {limit:.6}); \
+             wall {wall_s:.3} s ({wall_rate:.0} samples/s), build {build_ms:.1} ms, trace {trace_ms:.1} ms \
+             ({trace_rate:.0} samples/s), denoise {denoise_ms:.1} ms; frozen {frozen_trace:.0} samples/s \
+             trace, floor {floor:.0}"
+        );
+        assert!(rmse <= limit, "the light-parity picture RMSE {rmse:.6} is above its stored limit {limit:.6}");
+        assert!(
+            trace_rate >= floor,
+            "the light-parity trace rate {trace_rate:.0} samples/s is below the frozen 90 % floor {floor:.0}"
+        );
+        assert!(build_ms > 0.0 && trace_ms > 0.0 && denoise_ms > 0.0, "the three phases are measured");
     }
 
     #[test]

@@ -1,0 +1,27 @@
+{"command":"object.cuboid.create","as":"floor","params":{"parent":1,"name":"Floor","width":4800000,"depth":4800000,"height":100000,"placement":{"translation":[-2400.0,-2400.0,-100.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"floor"},"material":1000028}}
+{"command":"object.cuboid.create","as":"wall-back-left","params":{"parent":1,"name":"Back wall left","width":1800000,"depth":100000,"height":2800000,"placement":{"translation":[-2400.0,2300.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-back-left"},"material":1000033}}
+{"command":"object.cuboid.create","as":"wall-back-right","params":{"parent":1,"name":"Back wall right","width":1800000,"depth":100000,"height":2800000,"placement":{"translation":[600.0,2300.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-back-right"},"material":1000033}}
+{"command":"object.cuboid.create","as":"wall-back-below","params":{"parent":1,"name":"Window sill wall","width":1200000,"depth":100000,"height":700000,"placement":{"translation":[-600.0,2300.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-back-below"},"material":1000033}}
+{"command":"object.cuboid.create","as":"wall-back-above","params":{"parent":1,"name":"Window head wall","width":1200000,"depth":100000,"height":700000,"placement":{"translation":[-600.0,2300.0,2100.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-back-above"},"material":1000033}}
+{"command":"object.cuboid.create","as":"wall-left","params":{"parent":1,"name":"Left wall","width":100000,"depth":4800000,"height":2800000,"placement":{"translation":[-2400.0,-2400.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-left"},"material":1000033}}
+{"command":"object.cuboid.create","as":"wall-right","params":{"parent":1,"name":"Right wall","width":100000,"depth":4800000,"height":2800000,"placement":{"translation":[2300.0,-2400.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"wall-right"},"material":1000033}}
+{"command":"object.cuboid.create","as":"ceiling","params":{"parent":1,"name":"Ceiling","width":4800000,"depth":4800000,"height":100000,"placement":{"translation":[-2400.0,-2400.0,2800.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"ceiling"},"material":1000052}}
+{"command":"object.cuboid.create","as":"table","params":{"parent":1,"name":"Table","width":1400000,"depth":700000,"height":720000,"placement":{"translation":[-1600.0,-900.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"table"},"material":1000036}}
+{"command":"object.cuboid.create","as":"pillar","params":{"parent":1,"name":"Pillar","width":500000,"depth":500000,"height":950000,"placement":{"translation":[-300.0,-250.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"pillar"},"material":1000035}}
+{"command":"object.cylinder.create","as":"cylinder","params":{"parent":1,"name":"Glossy cylinder","radius":260000,"height":800000,"segments":48,"placement":{"translation":[800.0,-500.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}}}
+{"command":"node.material.set","params":{"node":{"$ref":"cylinder"},"material":1000006}}
+{"command":"light.create","as":"sun","params":{"parent":1,"name":"Sun","placement":{"translation":[-800.0,5500.0,2800.0],"rotation":[0.0,0.0,0.0,1.0]},"kind":"sun","color":[1.0,0.96,0.90],"intensity":2.0,"size":{"width":1000000,"height":1000000},"look_at":[800000,-800000,0]}}
+{"command":"light.create","as":"point","params":{"parent":1,"name":"Point lamp","placement":{"translation":[-500.0,-400.0,2200.0],"rotation":[0.0,0.0,0.0,1.0]},"kind":"point","color":[1.0,0.82,0.64],"intensity":1500.0,"size":{"width":1000000,"height":1000000}}}
+{"command":"light.create","as":"window","params":{"parent":1,"name":"Window","placement":{"translation":[0.0,2350.0,1400.0],"rotation":[0.0,0.0,0.0,1.0]},"kind":"area","color":[0.90,0.95,1.0],"intensity":1200.0,"size":{"width":1200000,"height":1400000},"look_at":[0,0,1400000]}}
+{"command":"camera.create","as":"camera","params":{"parent":1,"name":"Camera","placement":{"translation":[1500.0,-2000.0,1600.0],"rotation":[0.0,0.0,0.0,1.0]},"projection":{"kind":"perspective","fov_y":50000},"look_at":[-200000,600000,900000]}}
+{"command":"scene.active_camera.set","params":{"camera":{"$ref":"camera"}}}
