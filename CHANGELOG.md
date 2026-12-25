@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Final renders now default to the reference profile: 12 total bounces split into 6 diffuse, 8 glossy and 12 transmission, plus an indirect radiance clamp of 10 on the indirect sum while direct light and the separate total sample clamp stay unclamped; the parity benchmark's 32-sample trace time falls about half (14.78 s to 7.19 s, 4.3M to 8.5M samples/s) and bright specks drop from 2191 to 1906 on the 640x360 32-sample probe while matching the reference look; the Render place presets use 12 bounces, the CLI accepts `--diffuse-bounces`, `--glossy-bounces`, `--transmission-bounces` and `--indirect-clamp`, and saved metadata records the profile (Y88, ADR 0420).
+
+- File format: render images and `render-batch` metadata now embed render metadata version 5 with diffuse, glossy and transmission bounce limits and indirect clamp fields, and version-4 render metadata records are refused by name (Y88, ADR 0096).
+
 - Milling records now choose their router bit in the shared item picker with search, diameter and cutting-length filters, a preview of kind, diameter and cutting length (plus kerf or point angle when carried), and a one-undo `panel.machining.update` that keeps the offset and still names a missing cutter id; a groove row now names the blade kerf or router diameter and pass count that cuts its width, or refuses readably and lists the park's blade kerfs and bit diameters, while a groove stores no tool and no schema changes (U260).
 
 - Fastener lines now choose their catalogue record in the shared item picker: the record button opens a searchable, previewed browser filtered to the fastener kind, missing kinds still show the readable no-fastener sentence, and picking a record only updates the draft until Apply writes one command; the Against row replaces its ComboBox with an inline search over the boards that really stand against the end, offers No second board, and keeps Escape in the picker while draft changes write nothing (U259).

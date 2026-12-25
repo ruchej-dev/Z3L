@@ -340,6 +340,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:light-mix-per-light-channels-and-recomposition` | map | Light mix (per-light channels and recomposition) | `plan/map.md` |
 | `map:live-camera-view-and-render-frame` | map | Live camera view and render frame | `plan/map.md` |
 | `map:live-render-pane-a-viewport-leaf-content-mode` | map | Live render pane (a viewport leaf content mode) | `plan/map.md` |
+| `map:lobe-bounce-budgets-and-indirect-clamp` | map | Lobe bounce budgets and indirect clamp | `plan/map.md` |
 | `map:local-control-channel` | map | Local control channel | `plan/map.md` |
 | `map:loft-surface-construction` | map | Loft surface construction | `plan/map.md` |
 | `map:loft-surfaces-port` | map | Loft surfaces (port) | `plan/map.md` |

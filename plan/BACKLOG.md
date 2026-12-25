@@ -47,17 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y88** Clamp/firefly и бюджет bounce как у эталона
-  Why: Z3L рендерил 24 bounce и clamp 0 (потолок 1e6), из-за чего fireflies вокруг окна не
-   гасятся, качество хуже, а время выше; Cycles — 12 max/6 diffuse, clamp indirect 10.
-  Shape: привести бюджет к целевым значениям 12 max/6 diffuse (и согласовать glossy/
-   transmission) через настройки/дефолты с явным тестом и обновлением констант
-   `DEFAULT_BOUNCES`; включить clamp indirect ~10 по умолчанию/в пресете качества с проверкой
-   энергии/цвета и тестом на firefly; измерить влияние на скорость и качество на общем
-   бенчмарке Y82; не ломать существующие golden/device тесты без явного обновления ожиданий.
-  Done: дефолт/пресет даёт 12/6 и clamp 10; fireflies подавлены без потери средней яркости;
-   замеры до/после записаны; тесты обновлены и зелёные.
-  `files: crates/final/src/job.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y89** Adaptive sampling: реальное раннее завершение сэмплов
   Why: замер Z3L линейный 64→128→256 spp; `retire` (MIN_SAMPLES=32, TARGET_RELATIVE_ERROR=
    0.02, RETIRE_CONFIDENCE) почти не срабатывает на эталонной сцене, тогда как Cycles adaptive
@@ -219,6 +208,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y88** Clamp/firefly и бюджет bounce как у эталона
+  Why: Z3L рендерил 24 bounce и clamp 0 (потолок 1e6), из-за чего fireflies вокруг окна не
+   гасятся, качество хуже, а время выше; Cycles — 12 max/6 diffuse, clamp indirect 10.
+  Shape: привести бюджет к целевым значениям 12 max/6 diffuse (и согласовать glossy/
+   transmission) через настройки/дефолты с явным тестом и обновлением констант
+   `DEFAULT_BOUNCES`; включить clamp indirect ~10 по умолчанию/в пресете качества с проверкой
+   энергии/цвета и тестом на firefly; измерить влияние на скорость и качество на общем
+   бенчмарке Y82; не ломать существующие golden/device тесты без явного обновления ожиданий.
+  Done: дефолт/пресет даёт 12/6 и clamp 10; fireflies подавлены без потери средней яркости;
+   замеры до/после записаны; тесты обновлены и зелёные.
+  `files: crates/final/src/job.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs` — `415dae1`
 
 - `[x]` **U260** Milling cutter picker and groove park-answer details without storing a tool in the document
   Why: The milling cutter_picker is a ComboBox over ToolClass::Router with only name and
