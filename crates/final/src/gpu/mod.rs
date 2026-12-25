@@ -420,8 +420,12 @@ struct Band {
     mix: wgpu::Buffer,
     /// The band's own uniform: its rows are its own, and one submit dispatches every band at once.
     uniform: wgpu::Buffer,
-    /// Group zero of the integrator for this band: that uniform and the frame's buffers.
+    /// Group zero of the software integrator for this band: that uniform and the frame's buffers.
     frame: wgpu::BindGroup,
+    /// Group zero of the RT integrator: the same bindings without the software BVH nodes (Y85).
+    rt_frame: Option<wgpu::BindGroup>,
+    /// Group two of the RT integrator: the TLAS and combined table words (Y85).
+    rt_acceleration: Option<wgpu::BindGroup>,
     /// Group one of the integrator: the accumulator it adds into and the light-mix buffer.
     tracing: wgpu::BindGroup,
     /// Group zero of the reduce pass: that buffer read, and the block it is averaged by.
@@ -613,6 +617,157 @@ fn within_pinned_budget(bytes: u64) -> bool {
 
 /// The tracer's state on the device: its pipelines, the selective scene caches and one reusable
 /// run cache.
+/// The compiled hardware ray-query integrator beside the always-present software one (Y85).
+///
+/// Both pipelines run the same WGSL integrator; the RT variant replaces the traversal functions and
+/// adds group 2 (the TLAS and the combined mapping/template/instance-key table). Keeping both lets a
+/// user or a test switch backends on one tracer without recompiling and leaves the software BVH as
+/// the fallback when the experimental pipeline cannot be created.
+struct RtIntegrator {
+    pipeline: wgpu::ComputePipeline,
+    photon_pipeline: wgpu::ComputePipeline,
+    /// Group 0 of the RT variant: the same frame bindings as the software scene layout except the
+    /// BVH `nodes` buffer, which the RT traversal never reads (this keeps the stage at 8 storage
+    /// bindings including the table buffer in group 2).
+    scene_layout: wgpu::BindGroupLayout,
+    /// Group 2: binding 0 is the TLAS, binding 1 the table words.
+    layout: wgpu::BindGroupLayout,
+}
+
+/// The RT variant of `shader.wgsl`: the same integrator with `enable wgpu_ray_query;`, the
+/// software traversal block replaced by `trace_rt.wgsl`, and the unused `nodes` binding removed so
+/// the stage stays within the eight storage bindings when group 2 adds the table words (Y85).
+pub(crate) fn rt_shader_source() -> String {
+    const BEGIN: &str = "// Z3L_TRACE_SOFTWARE_BEGIN";
+    const END: &str = "// Z3L_TRACE_SOFTWARE_END";
+    const NODES: &str = "@group(0) @binding(2) var<storage, read> nodes: array<Node>;";
+    let software = include_str!("shader.wgsl");
+    let traversal = include_str!("trace_rt.wgsl");
+    let Some(start) = software.find(BEGIN) else { return software.to_owned() };
+    let Some(offset) = software[start..].find(END) else { return software.to_owned() };
+    let end = start.saturating_add(offset);
+    let mut source = String::with_capacity(software.len().saturating_add(traversal.len()));
+    source.push_str("enable wgpu_ray_query;\n");
+    source.push_str(&software[..start]);
+    source.push_str(traversal);
+    source.push_str(&software[end..]);
+    source.replace(NODES, "// The RT variant omits the software BVH node buffer; group 2 carries the TLAS and tables.")
+}
+
+/// Compiles the hardware ray-query variant and its three-group layouts, or answers `None` when the
+/// device, driver or validator refuses it, leaving the software BVH as the integrator (Y85).
+fn build_rt_integrator(device: &wgpu::Device, image_layout: &wgpu::BindGroupLayout) -> Option<RtIntegrator> {
+    if !ray_query_supported(device.features()) {
+        return None;
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let built = {
+        let storage = |read_only: bool| wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Z3L final render RT scene layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniform>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(false),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Z3L final render RT acceleration layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Z3L final render RT integrator"),
+            source: wgpu::ShaderSource::Wgsl(rt_shader_source().into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Z3L final render RT pipeline layout"),
+            bind_group_layouts: &[Some(&scene_layout), Some(image_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Z3L final render RT pipeline"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let photon_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Z3L final render RT photon pipeline layout"),
+            bind_group_layouts: &[Some(&scene_layout), None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let photon_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Z3L final render RT photon pipeline"),
+            layout: Some(&photon_layout),
+            module: &module,
+            entry_point: Some("photons"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        Some(RtIntegrator { pipeline, photon_pipeline, scene_layout, layout })
+    };
+    let refusal = pollster::block_on(scope.pop());
+    if refusal.is_some() {
+        return None;
+    }
+    built
+}
+
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
     photon_pipeline: wgpu::ComputePipeline,
@@ -651,6 +806,12 @@ pub struct Tracer {
     last_timing: RenderTiming,
     /// Whether the device the tracer borrows enabled hardware ray query (Y83).
     ray_query: bool,
+    /// The compiled RT pipelines when the device and shader support them (Y85).
+    rt_integrator: Option<RtIntegrator>,
+    /// The tracing backend the next render uses; RT by default when the pipelines exist (Y85).
+    backend: TraceBackend,
+    /// The RT table offsets carried in the uniform for the current scene (Y85).
+    rt_uniform: [u32; 4],
     /// The hardware-ray-tracing acceleration structures for the current geometry (Y84).
     rt: Option<rt::RtScene>,
     /// How many BLAS objects the RT scene built over the tracer's life (Y84).
@@ -846,6 +1007,8 @@ impl Tracer {
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let uniform_size = std::mem::size_of::<Uniform>() as u64;
         let uniform_stride = uniform_size.div_ceil(alignment).saturating_mul(alignment);
+        let rt_integrator = build_rt_integrator(device, &image_layout);
+        let backend = if rt_integrator.is_some() { TraceBackend::RayQuery } else { TraceBackend::Software };
         Ok(Self {
             pipeline,
             photon_pipeline,
@@ -874,6 +1037,9 @@ impl Tracer {
             last_prepare: Duration::ZERO,
             last_timing: RenderTiming::default(),
             ray_query: ray_query_supported(device.features()),
+            rt_integrator,
+            backend,
+            rt_uniform: [0; 4],
             rt: None,
             blas_builds: 0,
             tlas_builds: 0,
@@ -884,10 +1050,41 @@ impl Tracer {
 
     /// Whether the borrowed device enabled hardware ray query (Y83).
     ///
-    /// The integrator still traces with the software BVH until Y85 wires the ray-query shader;
-    /// this records the capability the device opened with so that stage selects by feature.
+    /// Since Y85 the integrator uses it when the RT pipelines compiled; `trace_backend` reports
+    /// which path the next render takes and `rt_integrator_available` whether the RT shader exists.
     pub fn ray_query_enabled(&self) -> bool {
         self.ray_query
+    }
+
+    /// Whether the hardware ray-query integrator compiled for this device (Y85).
+    pub fn rt_integrator_available(&self) -> bool {
+        self.rt_integrator.is_some()
+    }
+
+    /// The tracing backend the next render takes: the hardware ray-query shader when it is
+    /// available and selected, otherwise the software BVH (Y85).
+    pub fn trace_backend(&self) -> TraceBackend {
+        self.backend
+    }
+
+    /// Selects the tracing backend for A/B comparison (Y85). Selecting [`TraceBackend::RayQuery`]
+    /// when the device has no compiled RT integrator is refused and leaves the current backend in
+    /// place; the software BVH is always accepted.
+    pub fn set_trace_backend(&mut self, backend: TraceBackend) -> bool {
+        match backend {
+            TraceBackend::Software => {
+                self.backend = TraceBackend::Software;
+                true
+            }
+            TraceBackend::RayQuery => {
+                if self.rt_integrator.is_some() {
+                    self.backend = TraceBackend::RayQuery;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     /// How many BLAS objects the hardware-ray-tracing scene has built (Y84).
@@ -914,11 +1111,12 @@ impl Tracer {
     /// Rebuilds whatever part of the RT scene its topology, vertex, transform and material keys say
     /// changed, returning the bytes uploaded into its GPU buffers (Y84).
     fn update_rt(&mut self, device: &wgpu::Device, tree: &Bvh, material: u64) -> Result<u64, FinalError> {
-        if !self.ray_query {
+        if !self.ray_query || self.rt_integrator.is_none() {
             return Ok(0);
         }
         let scene = self.rt.get_or_insert_with(rt::RtScene::new);
         let update = scene.prepare(device, tree, material)?;
+        self.rt_uniform = scene.layout();
         self.blas_builds = self.blas_builds.saturating_add(update.blas_builds);
         self.tlas_builds = self.tlas_builds.saturating_add(update.tlas_builds);
         self.rt_mapping_builds = self.rt_mapping_builds.saturating_add(update.mapping_builds);
@@ -1878,6 +2076,13 @@ impl Tracer {
             bytes = bytes.saturating_add(uniform_bytes);
             let frame = self.scene_frame_bind_group(device, scene, photons, &band_uniform);
             binds = binds.saturating_add(1);
+            let (rt_frame, rt_acceleration) = self.rt_bind_groups(device, scene, photons, &band_uniform);
+            if rt_frame.is_some() {
+                binds = binds.saturating_add(1);
+            }
+            if rt_acceleration.is_some() {
+                binds = binds.saturating_add(1);
+            }
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Z3L final render reduce uniform"),
                 contents: bytemuck::bytes_of(&layout::ReduceUniform {
@@ -1899,7 +2104,18 @@ impl Tracer {
             if let Some(error) = pollster::block_on(scope.pop()) {
                 return Err(FinalError::Device { reason: format!("the accumulator does not fit the device: {error}") });
             }
-            bands.push(Band { first_row, rows, accumulator, mix, uniform: band_uniform, frame, tracing, reading });
+            bands.push(Band {
+                first_row,
+                rows,
+                accumulator,
+                mix,
+                uniform: band_uniform,
+                frame,
+                rt_frame,
+                rt_acceleration,
+                tracing,
+                reading,
+            });
             first_row = first_row.saturating_add(rows.max(1));
         }
         let picture_size = std::mem::size_of::<[f32; 4]>() as u64 * snapshot.pixels().max(1);
@@ -1950,6 +2166,55 @@ impl Tracer {
         })
     }
 
+    /// The two RT bind groups of one band when the device has a compiled RT integrator and a built
+    /// scene: group 0 without the software node buffer and group 2 with the TLAS and table words
+    /// (Y85). `None` on the software path.
+    fn rt_bind_groups(
+        &self,
+        device: &wgpu::Device,
+        scene: &FrameResources<'_>,
+        photons: &wgpu::Buffer,
+        band_uniform: &wgpu::Buffer,
+    ) -> (Option<wgpu::BindGroup>, Option<wgpu::BindGroup>) {
+        let Some(integrator) = self.rt_integrator.as_ref() else {
+            return (None, None);
+        };
+        let Some(rt) = self.rt.as_ref() else {
+            return (None, None);
+        };
+        let (Some(tlas), Some(tables)) = (rt.tlas(), rt.tables_buffer()) else {
+            return (None, None);
+        };
+        let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Z3L final render band RT scene"),
+            layout: &integrator.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: band_uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<Uniform>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: scene.material._faces.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: scene.material._tables.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: scene.light._scene_data.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: scene.material._emitters.as_entire_binding() },
+            ],
+        });
+        let acceleration = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Z3L final render RT acceleration"),
+            layout: &integrator.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: tlas.as_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tables.as_entire_binding() },
+            ],
+        });
+        (Some(frame), Some(acceleration))
+    }
+
     /// Recreates only the scene bind groups of a cached run when a scene buffer was replaced.
     fn bind_scene_frames(
         &self,
@@ -1962,6 +2227,15 @@ impl Tracer {
         for band in &mut accumulators.bands {
             band.frame = self.scene_frame_bind_group(device, scene, photons, &band.uniform);
             binds = binds.saturating_add(1);
+            let (rt_frame, rt_acceleration) = self.rt_bind_groups(device, scene, photons, &band.uniform);
+            if rt_frame.is_some() {
+                binds = binds.saturating_add(1);
+            }
+            if rt_acceleration.is_some() {
+                binds = binds.saturating_add(1);
+            }
+            band.rt_frame = rt_frame;
+            band.rt_acceleration = rt_acceleration;
         }
         binds
     }
@@ -2033,6 +2307,7 @@ impl Tracer {
         report: &mut BatchReport,
     ) -> Result<(), FinalError> {
         let counts = (scene.geometry.face_count, scene.geometry.node_count);
+        let rt = if self.backend == TraceBackend::RayQuery { self.rt_integrator.as_ref() } else { None };
         let quality = layout::Quality {
             bounces: watch.bounces,
             sample_clamp: watch.sample_clamp,
@@ -2051,6 +2326,7 @@ impl Tracer {
             tile: [0; 4],
             volume: watch.volume,
             has_transmissive: scene.material.has_transmissive,
+            rt: self.rt_uniform,
         };
         if plan.photons
             && photons.cells[3] == 1
@@ -2078,8 +2354,20 @@ impl Tracer {
                     label: Some("Z3L final render photons"),
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(&self.photon_pipeline);
-                pass.set_bind_group(0, &first.frame, &[0]);
+                if let Some(rt) = rt {
+                    let (Some(frame), Some(acceleration)) = (first.rt_frame.as_ref(), first.rt_acceleration.as_ref())
+                    else {
+                        return Err(FinalError::Device {
+                            reason: "the RT photon pass has no bound scene or acceleration group".to_owned(),
+                        });
+                    };
+                    pass.set_pipeline(&rt.photon_pipeline);
+                    pass.set_bind_group(0, frame, &[0]);
+                    pass.set_bind_group(2, acceleration, &[]);
+                } else {
+                    pass.set_pipeline(&self.photon_pipeline);
+                    pass.set_bind_group(0, &first.frame, &[0]);
+                }
                 pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
             }
             let submission = queue.submit([encoder.finish()]);
@@ -2175,7 +2463,6 @@ impl Tracer {
                             label: Some("Z3L final render tile batch"),
                             timestamp_writes: None,
                         });
-                        pass.set_pipeline(&self.pipeline);
                         for (slot, job) in chunk.iter().enumerate() {
                             let band = &accumulators.bands[job.band];
                             let mut band_quality = quality;
@@ -2194,8 +2481,23 @@ impl Tracer {
                             let offset = self.uniform_stride.saturating_mul(slot as u64);
                             let dynamic = u32::try_from(offset).unwrap_or(u32::MAX);
                             queue.write_buffer(&band.uniform, offset, bytemuck::bytes_of(&uniform));
-                            pass.set_bind_group(0, &band.frame, &[dynamic]);
-                            pass.set_bind_group(1, &band.tracing, &[]);
+                            if let Some(rt) = rt {
+                                let (Some(frame), Some(acceleration)) =
+                                    (band.rt_frame.as_ref(), band.rt_acceleration.as_ref())
+                                else {
+                                    return Err(FinalError::Device {
+                                        reason: "the RT integrator has no bound scene or acceleration group".to_owned(),
+                                    });
+                                };
+                                pass.set_pipeline(&rt.pipeline);
+                                pass.set_bind_group(0, frame, &[dynamic]);
+                                pass.set_bind_group(1, &band.tracing, &[]);
+                                pass.set_bind_group(2, acceleration, &[]);
+                            } else {
+                                pass.set_pipeline(&self.pipeline);
+                                pass.set_bind_group(0, &band.frame, &[dynamic]);
+                                pass.set_bind_group(1, &band.tracing, &[]);
+                            }
                             let workgroups = |extent: u32| extent.div_ceil(8).max(1);
                             pass.dispatch_workgroups(workgroups(job.width), workgroups(job.height), 1);
                         }
@@ -2253,9 +2555,24 @@ impl Tracer {
                                     label: Some("Z3L final render sample tile"),
                                     timestamp_writes: None,
                                 });
-                                pass.set_pipeline(&self.pipeline);
-                                pass.set_bind_group(0, &band.frame, &[0]);
-                                pass.set_bind_group(1, &band.tracing, &[]);
+                                if let Some(rt) = rt {
+                                    let (Some(frame), Some(acceleration)) =
+                                        (band.rt_frame.as_ref(), band.rt_acceleration.as_ref())
+                                    else {
+                                        return Err(FinalError::Device {
+                                            reason: "the RT integrator has no bound scene or acceleration group"
+                                                .to_owned(),
+                                        });
+                                    };
+                                    pass.set_pipeline(&rt.pipeline);
+                                    pass.set_bind_group(0, frame, &[0]);
+                                    pass.set_bind_group(1, &band.tracing, &[]);
+                                    pass.set_bind_group(2, acceleration, &[]);
+                                } else {
+                                    pass.set_pipeline(&self.pipeline);
+                                    pass.set_bind_group(0, &band.frame, &[0]);
+                                    pass.set_bind_group(1, &band.tracing, &[]);
+                                }
                                 let workgroups = |extent: u32| extent.div_ceil(8).max(1);
                                 pass.dispatch_workgroups(workgroups(tile_width), workgroups(tile_height), 1);
                             }

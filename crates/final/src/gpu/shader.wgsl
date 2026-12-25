@@ -309,6 +309,10 @@ struct Uniform {
     // pane interface loop; zero lets the any-hit traversal treat every face as opaque and skip
     // material and normal evaluation. y, z, w unused.
     scene_flags: vec4<u32>,
+    // The hardware ray-tracing scene tables (Y85): x the template table's first word, y the template
+    // count, z the instance-key table's first word, w the instance count, all in one storage buffer.
+    // Zero for the software variant and for a scene with no acceleration structures.
+    rt: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -720,6 +724,7 @@ fn hit_face(hit: Hit) -> Face {
     return world_face(hit.face, hit.instance);
 }
 
+// Z3L_TRACE_SOFTWARE_BEGIN
 // The nearest hit of one template subtree in its own frame.
 fn trace_template(template_root: u32, ray: Ray, t_max: f32, decline: bool) -> Hit {
     var miss: Hit;
@@ -1179,6 +1184,7 @@ fn trace_any_hit(ray: Ray, t_max: f32) -> bool {
     return false;
 }
 
+// Z3L_TRACE_SOFTWARE_END
 // ---------------------------------------------------------------------------------------------------
 // The lobes: `bsdf.rs`, word for word.
 // ---------------------------------------------------------------------------------------------------

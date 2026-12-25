@@ -491,6 +491,10 @@ pub(crate) struct Uniform {
     /// pane interface loop; zero lets the any-hit traversal treat every face as opaque and skip
     /// material and normal evaluation. `y`, `z`, `w` unused.
     pub(crate) scene_flags: [u32; 4],
+    /// The hardware ray-tracing tables (Y85): `x` the template table's first word, `y` its template
+    /// count, `z` the instance-key table's first word, `w` its instance count. All zero on the
+    /// software path or with no acceleration structures.
+    pub(crate) rt: [u32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -1142,6 +1146,8 @@ pub(crate) struct Quality {
     /// Whether any face of the frame may be a transmissive pane (Y77); false lets shadow rays use
     /// the opaque any-hit traversal.
     pub(crate) has_transmissive: bool,
+    /// The hardware ray-tracing table offsets (Y85); zero on the software path.
+    pub(crate) rt: [u32; 4],
 }
 
 impl Default for Quality {
@@ -1164,6 +1170,7 @@ impl Default for Quality {
             tile: [0; 4],
             volume: crate::Volume::default(),
             has_transmissive: false,
+            rt: [0; 4],
         }
     }
 }
@@ -1778,6 +1785,7 @@ pub(crate) fn uniform_quality(
         volume_color: volume_words.1,
         volume_shape: volume_words.2,
         scene_flags: [u32::from(quality.has_transmissive), 0, 0, 0],
+        rt: quality.rt,
     })
 }
 
