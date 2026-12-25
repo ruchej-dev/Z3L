@@ -498,6 +498,11 @@ pub(crate) struct Uniform {
     /// The path budget (Y88): `x` the diffuse bounce limit, `y` the glossy one, `z` the
     /// transmission one, `w` the indirect radiance ceiling in linear units.
     pub(crate) budget: [f32; 4],
+    /// The emitting-face bundle's bounding sphere (Y90): `xyz` the centre, `w` the radius.
+    pub(crate) emitter_bundle: [f32; 4],
+    /// The unified light selector's scalar energies (Y90): `x` the emitting faces' total flux,
+    /// `y` the environment map's approximate irradiance, `z` and `w` unused.
+    pub(crate) light_weights: [f32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -664,6 +669,10 @@ pub(crate) struct Emitters {
     pub(crate) instance_bases: Vec<u32>,
     /// The emitting faces' total emitted flux per linear channel, in the tracer's units (Y33).
     pub(crate) flux: [f64; 3],
+    /// The bounding sphere of every logical emitter (Y90): `xyz` centre, `w` radius.
+    pub(crate) bundle: [f32; 4],
+    /// The logical emitters' total luminosity weight times PI (Y90).
+    pub(crate) energy: f32,
 }
 
 /// The power weight and flux contribution of one emitting face, or `None` when it is not an emitter.
@@ -780,7 +789,48 @@ pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
             0,
         ]);
     }
-    Ok(Emitters { table, slots, instance_bases, flux })
+    // The emitting faces as one spatial bundle for the unified light selector (Y90): the bounding
+    // sphere of every logical emitter in world space and their summed flux weight. A template's
+    // face is placed by its instance transform, so an instance's emitters sit at their own places.
+    let mut low = DVec3::splat(f64::INFINITY);
+    let mut high = DVec3::splat(f64::NEG_INFINITY);
+    let mut energy = 0.0f64;
+    for &(face_index, instance_index, weight) in &logical {
+        let Some(face) = faces.get(face_index as usize) else { continue };
+        let corners = [face.triangle.v0, face.triangle.v1, face.triangle.v2];
+        let placed = if bvh.is_instanced() {
+            let transform = bvh.instances().get(instance_index as usize).map(|instance| instance.transform);
+            match transform {
+                Some(transform) => [
+                    transform.transform_point3(corners[0]),
+                    transform.transform_point3(corners[1]),
+                    transform.transform_point3(corners[2]),
+                ],
+                None => corners,
+            }
+        } else {
+            corners
+        };
+        if placed.iter().any(|corner| !corner.is_finite()) {
+            continue;
+        }
+        for corner in placed {
+            low = low.min(corner);
+            high = high.max(corner);
+        }
+        energy += f64::from(weight);
+    }
+    let (bundle, energy) = if energy.is_finite() && energy > 0.0 && low.is_finite() && high.is_finite() {
+        let centre = (low + high) * 0.5;
+        let radius = (high - low).length() * 0.5;
+        (
+            [centre.x as f32, centre.y as f32, centre.z as f32, radius.max(0.0) as f32],
+            (energy * std::f64::consts::PI).min(f32::MAX as f64) as f32,
+        )
+    } else {
+        ([0.0; 4], 0.0)
+    };
+    Ok(Emitters { table, slots, instance_bases, flux, bundle, energy })
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
@@ -940,6 +990,9 @@ pub(crate) struct TableFields {
     pub(crate) portal_table: [[u32; 4]; MAX_AREAS],
     /// Bit `i` is set when compacted area light `i` has a portal mesh.
     pub(crate) portal_mask: u32,
+    /// The HDRI map's approximate irradiance (Y90): mean luminance over the sphere times its
+    /// intensity and PI, the weight the unified light selector gives the environment source.
+    pub(crate) environment_energy: f32,
 }
 
 /// Packs the render's environment map, photometry and portal tables into their own shared buffer
@@ -979,6 +1032,20 @@ pub(crate) fn scene_tables(
             weights.push((luminance * theta.sin()).max(0.0));
         }
         let alias_start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+        let mut luminance_sum = 0.0f64;
+        let mut solid_angle_sum = 0.0f64;
+        for (index, texel) in image.texels().iter().enumerate() {
+            let row = (index / width as usize) as f32 + 0.5;
+            let theta = row / height as f32 * std::f32::consts::PI;
+            let weight = f64::from(theta.sin()).max(0.0);
+            let luminance =
+                (0.2126 * f64::from(texel[0]) + 0.7152 * f64::from(texel[1]) + 0.0722 * f64::from(texel[2])).max(0.0);
+            luminance_sum += luminance * weight;
+            solid_angle_sum += weight;
+        }
+        let average = if solid_angle_sum > 0.0 { luminance_sum / solid_angle_sum } else { 0.0 };
+        let intensity = if map.intensity().is_finite() { f64::from(map.intensity()).max(0.0) } else { 0.0 };
+        fields.environment_energy = (average * intensity * std::f64::consts::PI).min(f32::MAX as f64) as f32;
         let alias = crate::light::AliasTable::build(&weights);
         let count = alias.as_ref().map_or(0, |table| table.len());
         if let Some(table) = &alias {
@@ -1159,6 +1226,9 @@ pub(crate) struct Quality {
     pub(crate) has_transmissive: bool,
     /// The hardware ray-tracing table offsets (Y85); zero on the software path.
     pub(crate) rt: [u32; 4],
+    /// The emitting faces' bounding sphere and total flux weight (Y90).
+    pub(crate) emitter_bundle: [f32; 4],
+    pub(crate) emitter_energy: f32,
 }
 
 impl Default for Quality {
@@ -1186,6 +1256,8 @@ impl Default for Quality {
             volume: crate::Volume::default(),
             has_transmissive: false,
             rt: [0; 4],
+            emitter_bundle: [0.0; 4],
+            emitter_energy: 0.0,
         }
     }
 }
@@ -1810,6 +1882,17 @@ pub(crate) fn uniform_quality(
             } else {
                 crate::MAX_SAMPLE_CLAMP
             },
+        ],
+        emitter_bundle: quality.emitter_bundle,
+        light_weights: [
+            if quality.emitter_energy.is_finite() { quality.emitter_energy.max(0.0) } else { 0.0 },
+            if quality.tables.environment_energy.is_finite() {
+                quality.tables.environment_energy.max(0.0)
+            } else {
+                0.0
+            },
+            0.0,
+            0.0,
         ],
     })
 }
@@ -2737,5 +2820,46 @@ mod tests {
         let off = Quality { retire: false, ..Quality::default() };
         let packed_off = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, off).expect("a uniform");
         assert_eq!(packed_off.strip[2], 0, "the switch off tells the shader to retire no pixel");
+    }
+
+    #[test]
+    fn the_emitter_bundle_and_environment_energy_reach_the_light_selector() {
+        // Y90: the unified selector needs one spatial bundle and energy for the emitting faces and an
+        // approximate irradiance for an HDRI map; the uniform carries both beside the map energy.
+        let mut emitter = face(
+            DVec3::new(-100.0, 0.0, 200.0),
+            DVec3::new(100.0, 0.0, 200.0),
+            DVec3::new(0.0, 100.0, 300.0),
+            [0.0; 3],
+        );
+        emitter.surface.emission = [1.0, 0.5, 0.25];
+        emitter.surface.emission_strength = 2.0;
+        let tree = bvh(vec![emitter]);
+        let packed = emitters(&tree).expect("the emitter packs");
+        assert_eq!(packed.bundle[0..3], [0.0, 50.0, 250.0]);
+        assert!(packed.bundle[3] > 100.0, "the bundle encloses the triangle");
+        assert!(packed.energy > 0.0, "the emitter has a positive selection energy");
+
+        let image = scene::HdriImage::new(2, 1, vec![[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]).expect("a white map");
+        let map = scene::EnvironmentMap::new(image, 0.0, 2.0).expect("a map");
+        let (_, fields) = scene_tables(&scene::Lighting::default(), Some(&map)).expect("the tables pack");
+        assert!(
+            (fields.environment_energy - 2.0 * std::f32::consts::PI).abs() < 1.0e-3,
+            "{:?}",
+            fields.environment_energy
+        );
+
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let quality = Quality {
+            tables: fields,
+            emitter_bundle: packed.bundle,
+            emitter_energy: packed.energy,
+            ..Quality::default()
+        };
+        let uniform = uniform_quality(camera, &scene::Lighting::default(), request(), (0, 0), (0, 10), 0, quality)
+            .expect("a uniform");
+        assert_eq!(uniform.emitter_bundle, packed.bundle);
+        assert_eq!(uniform.light_weights[0], packed.energy);
+        assert!((uniform.light_weights[1] - fields.environment_energy).abs() < 1.0e-6);
     }
 }

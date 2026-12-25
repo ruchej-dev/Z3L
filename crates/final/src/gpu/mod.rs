@@ -487,6 +487,9 @@ struct MaterialCache {
     _tables: wgpu::Buffer,
     decor_base: [u32; 4],
     emissive_flux: [f64; 3],
+    /// The emitting faces' bounding sphere and summed flux weight for the light selector (Y90).
+    emitter_bundle: [f32; 4],
+    emitter_energy: f32,
     /// Whether any uploaded face may be transmissive (Y77), read by the shadow any-hit path.
     has_transmissive: bool,
 }
@@ -1342,6 +1345,8 @@ impl Tracer {
                 _tables: tables_buffer,
                 decor_base,
                 emissive_flux: emitters.flux,
+                emitter_bundle: emitters.bundle,
+                emitter_energy: emitters.energy,
                 has_transmissive,
             },
             bytes.max(1),
@@ -2339,6 +2344,8 @@ impl Tracer {
             volume: watch.volume,
             has_transmissive: scene.material.has_transmissive,
             rt: self.rt_uniform,
+            emitter_bundle: scene.material.emitter_bundle,
+            emitter_energy: scene.material.emitter_energy,
         };
         if plan.photons
             && photons.cells[3] == 1

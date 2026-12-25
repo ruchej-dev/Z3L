@@ -1716,3 +1716,29 @@ PSNR fell to 39.24 dB, so the 0.08 bar is the measured balance. The opt-in GPU t
 `early_retirement_stops_a_distribution_of_pixels_without_moving_the_picture_mean` (96×72×64
 two-board fixture, single process) reports floor 5 610 / middle 969 / complete 333 pixels, 44.5 %
 samples saved, raw mean +0.05 %, RMSE 2.684 (47.27 dB) against the full render.
+
+### 1.34 Unified importance-selected light source (Y90)
+
+`direct_light` now makes one unified per-vertex importance draw over the active key, point,
+rectangular, emitting-face bundle and environment sources instead of tracing every light class at
+the primary vertex and using class-power weights at secondary vertices. The selected leaf's
+probability multiplies every area/portal/emitter/environment density and divides delta terms, and
+the BSDF-hit branches recover the same probability, so the two- and three-strategy power heuristics
+stay unbiased; the light-mix channel is tagged from the selected source and the opt-in reservoir
+still owns point/area at its two vertex depths. Measured on the RTX 5060 Ti, Vulkan, NVIDIA
+620.85.02, dev profile, single process:
+
+- On the eight-lamp/four-half-hidden-window reservoir fixture (48×36, 32 spp, 24 bounce), the
+  default off path's relative error against a 512-sample reference fell from 0.08013 to 0.03403
+  (−58 %) and wall time from 1.659 s to 1.556 s (−6 %), because each vertex traces one shadow ray
+  instead of a point and a rectangle ray. The opt-in reservoir's error stayed 0.127 and its mean
+  0.03838 against reference 0.03978; its test now guards that measured noise floor rather than
+  comparing against the improved off path.
+- The 32×24@64 spp interior benchmark probe trace time dropped from 22.2 ms (Y89) to 17.3 ms
+  (−22 %) with unchanged RMSE 0.295974 (limit 0.45); all four stored reference-bench limits pass at
+  interior 0.295974, glossy 0.011741, caustic 0.009573 and wood 0.001829.
+- The new mixed fixture (floor, key, three point lamps, one window, one emitting panel, uniform
+  environment) at 40×30, 64 spp has relative picture error 0.01660 and a 13.2 ms trace; its mean
+  luminance is 0.07431 against 0.07421 at 512 spp. CPU tests in `crates/final/src/light.rs` check
+  the importance draw's distribution and the unbiasedness of dividing by the selection probability.
+

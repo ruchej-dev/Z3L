@@ -316,6 +316,11 @@ struct Uniform {
     // The path budget (Y88): x diffuse bounce limit, y glossy bounce limit, z transmission bounce
     // limit, w indirect radiance ceiling in linear units.
     budget: vec4<f32>,
+    // The emitting-face bundle's bounding sphere (Y90): xyz the centre, w the radius.
+    emitter_bundle: vec4<f32>,
+    // The unified light selector's scalar energies (Y90): x the emitting faces' total flux,
+    // y the environment map's approximate irradiance, z and w unused.
+    light_weights: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -3494,6 +3499,7 @@ fn environment_light(
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
+    probability: f32,
     env_pick: vec2<f32>,
     env_uv: vec2<f32>,
     inside: bool,
@@ -3501,9 +3507,13 @@ fn environment_light(
     hit_distance: f32,
 ) -> vec3<f32> {
     var result = vec3<f32>(0.0);
+    if (!(probability > 0.0)) {
+        return result;
+    }
     let absorption = medium_absorption(material, inside);
     if (camera.sky_zenith.w > 0.5) {
-        // The sky's sun is a delta emitter, traced at every vertex with no share to divide by.
+        // The sky's sun is a delta emitter inside the sky source: divided by the source selection
+        // probability, with no BSDF strategy able to draw its exact direction.
         let to_sun = safe_normalize(camera.sky_sun.xyz);
         if (dot(to_sun, to_sun) > 0.5) {
             let local = to_local(frame, to_sun);
@@ -3511,7 +3521,7 @@ fn environment_light(
                 let origin = position + surface_offset(geometric, hit_distance);
                 let through = visibility(origin, to_sun, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
-                result = result + value * through * local.z * spectral_colour(camera.sky_sun_irradiance.xyz);
+                result = result + value * through * local.z * spectral_colour(camera.sky_sun_irradiance.xyz) / probability;
             }
         }
         // The sky dome: a cosine-weighted direction around the shading normal.
@@ -3520,26 +3530,28 @@ fn environment_light(
             let direction = to_world(frame, local_dir);
             let radiance = spectral_colour(sky_dome_radiance(direction));
             let pdf = local_dir.z / PI;
-            if (pdf > 0.0) {
+            let source_density = probability * pdf;
+            if (source_density > 0.0) {
                 let origin = position + surface_offset(geometric, hit_distance);
                 let through = visibility(origin, direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local_dir, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local_dir, inside);
-                let mis = select(balance(pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * through * local_dir.z * radiance * (mis / pdf);
+                let mis = select(balance(source_density, bsdf_density), 1.0, direct_only(material));
+                result = result + value * through * local_dir.z * radiance * (mis / source_density);
             }
         }
     } else if (camera.environment_map.z > 0.5) {
         let sample = sample_environment_map(env_pick, env_uv);
-        if (sample.valid && sample.pdf > 0.0) {
+        let source_density = probability * sample.pdf;
+        if (sample.valid && source_density > 0.0) {
             let local = to_local(frame, sample.direction);
             if (local.z > 0.0) {
                 let origin = position + surface_offset(geometric, hit_distance);
                 let through = visibility(origin, sample.direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local, inside);
-                let mis = select(balance(sample.pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * through * local.z * spectral_colour(sample.radiance) * (mis / sample.pdf);
+                let mis = select(balance(source_density, bsdf_density), 1.0, direct_only(material));
+                result = result + value * through * local.z * spectral_colour(sample.radiance) * (mis / source_density);
             }
         }
     }
@@ -3891,7 +3903,7 @@ fn portal_light(
     wo: vec3<f32>,
     position: vec3<f32>,
     picked: u32,
-    share: f32,
+    probability: f32,
     portal_pick: f32,
     portal_uv: vec2<f32>,
     inside: bool,
@@ -3946,8 +3958,8 @@ fn portal_light(
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
-    let light_pdf = share * portal_density;
-    let area_density = share * area_pdf(picked, hit, position);
+    let light_pdf = probability * portal_density;
+    let area_density = probability * area_pdf(picked, hit, position);
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     // The shadow ray crosses a pane now, so the rectangle and portal strategies can find the same
     // light the BSDF sample finds; their densities belong in this vertex's weight.
@@ -4060,9 +4072,9 @@ fn emitted_radiance(face: Face, point: vec3<f32>, to_viewer: vec3<f32>, distance
 
 // The solid-angle density of the emitting-face strategy at `point` seen from `from`: the share the
 // alias table gave the face, uniform over its area, converted through the geometry.
-fn emitter_pdf(face: Face, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
+fn emitter_pdf(face: Face, point: vec3<f32>, seen_from: vec3<f32>, group_probability: f32) -> f32 {
     let slot = face.emitter.y;
-    if (slot == 0u) {
+    if (slot == 0u || !(group_probability > 0.0)) {
         return 0.0;
     }
     let share = emitter_share(slot);
@@ -4079,7 +4091,7 @@ fn emitter_pdf(face: Face, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     if (!(cosine > 1.0e-6)) {
         return 0.0;
     }
-    return share * distance_squared / (area * cosine);
+    return group_probability * share * distance_squared / (area * cosine);
 }
 
 // One emitting face drawn by emitted power: a uniform point on its triangle, the radiance it sends
@@ -4090,18 +4102,18 @@ fn emitter_light(
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
+    group_probability: f32,
     pick: vec2<f32>,
     corners: vec2<f32>,
     inside: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
 ) -> vec3<f32> {
-    let slot = pick_emitter(pick);
-    if (slot == NO_LIGHT || slot > emitter_count()) {
+    if (!(group_probability > 0.0) || !(emitter_count() > 0u)) {
         return vec3<f32>(0.0);
     }
-    let share = emitter_share(slot);
-    if (!(share > 0.0)) {
+    let slot = pick_emitter(pick);
+    if (slot == NO_LIGHT || slot > emitter_count() || !(emitter_share(slot) > 0.0)) {
         return vec3<f32>(0.0);
     }
     let face = world_face(emitter_face(slot), emitter_instance(slot));
@@ -4143,7 +4155,7 @@ fn emitter_light(
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
-    let pdf = emitter_pdf(face, light_point, position);
+    let pdf = emitter_pdf(face, light_point, position, group_probability);
     if (!(pdf > 0.0)) {
         return vec3<f32>(0.0);
     }
@@ -4160,6 +4172,8 @@ struct DirectLight {
     area: vec3<f32>,
     emitter: vec3<f32>,
     environment: vec3<f32>,
+    // The light-mix channel of the selected source (Y90): zero folds into the world channel.
+    channel: u32,
 };
 
 // Adds one contribution to a light-mix channel when the mix is on (Y27); `channel` zero is the
@@ -4170,7 +4184,8 @@ fn mix_add(mix: ptr<function, array<vec3<f32>, MIX_CHANNELS>>, channel: u32, val
     }
 }
 
-// The key light's direct term at one vertex (Y78 factored out of direct_light).
+// The key light's direct term at one vertex (Y78 factored out of direct_light). Its selection
+// probability divides a delta source, which no BSDF direction can find (Y90).
 fn key_light_term(
     material: Material,
     frame: Frame,
@@ -4179,8 +4194,9 @@ fn key_light_term(
     inside: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
+    probability: f32,
 ) -> vec3<f32> {
-    if (!(camera.key.w > 0.5)) {
+    if (!(camera.key.w > 0.5) || !(probability > 0.0)) {
         return vec3<f32>(0.0);
     }
     let local = to_local(frame, camera.key_direction.xyz);
@@ -4190,28 +4206,27 @@ fn key_light_term(
     let value = bsdf_eval(material, wo, local, inside);
     let origin = position + surface_offset(geometric, hit_distance);
     let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
-    return value * through * local.z * spectral_colour(camera.key.xyz);
+    return value * through * local.z * spectral_colour(camera.key.xyz) / probability;
 }
 
-// One point light's direct term, drawn by emitted power (Y78 factored out of direct_light).
+// One point light's direct term at one vertex, with the unified selector's probability (Y90).
 fn point_light_term(
     material: Material,
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
-    u: vec2<f32>,
+    picked: u32,
+    probability: f32,
     inside: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
 ) -> vec3<f32> {
-    let picked = pick_point_light(u);
-    if (picked == NO_LIGHT || picked >= camera.counts.w) {
+    if (picked >= camera.counts.w || !(probability > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let share = point_share(picked);
     let to_light = camera.point_position[picked].xyz - position;
     let distance_squared = dot(to_light, to_light);
-    if (!(share > 0.0) || !(distance_squared > 0.0)) {
+    if (!(distance_squared > 0.0)) {
         return vec3<f32>(0.0);
     }
     let distance = sqrt(distance_squared);
@@ -4227,262 +4242,327 @@ fn point_light_term(
     let value = bsdf_eval(material, wo, local, inside);
     let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6 / (4.0 * PI * distance_squared);
     let ies = point_ies_weight(picked, -direction);
-    let mis = balance(1.0 / share, 0.0);
-    return value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * (mis / share);
+    // A point light is a delta source: its BSDF density is zero, so its MIS weight is one.
+    return value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies / probability;
 }
 
-// The class weights of the secondary-bounce stochastic NEE (Y78): each active light family's
-// emitted power (or a positive fallback when only its count is known), so one class can be drawn
-// instead of tracing all five shadow rays per bounce.
-struct NeeWeights {
-    key: f32,
-    point: f32,
-    area: f32,
-    emitter: f32,
-    environment: f32,
+// The unified per-vertex source selection (Y90): every active source leaf carries its local
+// irradiance-like importance — emitted energy divided by distance and multiplied by the receiver
+// and light cosines where a single emitter has a real direction. One cumulative draw picks exactly
+// one source; the shader returns the conditional probability of the leaf it picked, so both the
+// estimate and the MIS density of every strategy divide by the true selection probability.
+const SOURCE_KEY: u32 = 0u;
+const SOURCE_POINT: u32 = 1u;
+const SOURCE_AREA: u32 = 2u;
+const SOURCE_EMITTER: u32 = 3u;
+const SOURCE_ENVIRONMENT: u32 = 4u;
+
+struct LightChoice {
+    kind: u32,
+    index: u32,
+    probability: f32,
 };
 
-fn nee_weights(skip_light_samples: bool, frame: Frame, position: vec3<f32>) -> NeeWeights {
-    let normal = safe_normalize(frame.normal);
-    var key_weight = 0.0;
-    if (camera.key.w > 0.5) {
-        let cosine = max(dot(normal, camera.key_direction.xyz), 0.0);
-        key_weight = max(luminance_of(camera.key.xyz), 0.0) * cosine;
+fn key_source_weight(normal: vec3<f32>) -> f32 {
+    if (!(camera.key.w > 0.5)) {
+        return 0.0;
     }
-    var point_weight = 0.0;
-    if (!skip_light_samples) {
-        let count = min(camera.counts.w, MAX_POINT_LIGHTS);
-        for (var index = 0u; index < count; index = index + 1u) {
-            let colour = camera.point_colour[index];
-            let to_light = camera.point_position[index].xyz - position;
-            let distance_squared = dot(to_light, to_light);
-            if (distance_squared > 0.0) {
-                let direction = to_light * inverseSqrt(distance_squared);
-                let cosine = max(dot(normal, direction), 0.0);
-                point_weight = point_weight
-                    + max(luminance_of(colour.rgb), 0.0) * max(colour.a, 0.0) * LIGHT_EXPOSURE * 1.0e6
-                        * cosine / (4.0 * PI * distance_squared);
-            }
-        }
-    }
-    var area_weight = 0.0;
-    if (!skip_light_samples) {
-        let count = min(camera.area_count.x, MAX_AREA_LIGHTS);
-        for (var index = 0u; index < count; index = index + 1u) {
-            let value = camera.area_radiance[index];
-            let to_light = camera.area_origin[index].xyz - position;
-            let distance_squared = dot(to_light, to_light);
-            if (distance_squared > 0.0) {
-                let direction = to_light * inverseSqrt(distance_squared);
-                let cosine = max(dot(normal, direction), 0.0);
-                let light_cosine = max(dot(area_normal(index), -direction), 0.0);
-                area_weight = area_weight
-                    + max(luminance_of(value.rgb), 0.0) * LIGHT_EXPOSURE * max(value.a, 0.0)
-                        * cosine * light_cosine / distance_squared;
-            }
-        }
-    }
-    var emitter_weight = 0.0;
-    if (emitter_count() > 0u) {
-        emitter_weight = min(f32(emitter_count()), 8.0) * 0.1;
-    }
-    var environment_weight = 0.0;
-    if (camera.sky_zenith.w > 0.5) {
-        environment_weight = max(luminance_of(camera.sky_zenith.xyz), 0.0) * PI
-            + max(luminance_of(camera.sky_sun_irradiance.xyz), 0.0);
-    } else if (camera.environment_map.z > 0.5) {
-        environment_weight = max(camera.environment_map.y, 0.0) * 0.5;
-    }
-    if (camera.sky_zenith.w > 0.5 || camera.environment_map.z > 0.5) {
-        environment_weight = max(environment_weight, 1.0e-3);
-    }
-    return NeeWeights(key_weight, point_weight, area_weight, emitter_weight, environment_weight);
+    let cosine = max(dot(normal, camera.key_direction.xyz), 0.0);
+    return max(luminance_of(camera.key.xyz), 0.0) * cosine;
 }
 
-// The direct light one vertex receives from the key light, one point light drawn by emitted power,
-// one rectangle drawn by emitted power and sampled by solid angle, and one emitting face drawn by
-// emitted power. `skip_light_samples` keeps the key light, the emitting faces and the environment
-// and leaves the point and rectangular draws out: a reservoir vertex estimates those itself (Y29),
-// and the draws above are still taken so the sampler's sequence is the same either way.
+fn point_source_weight(index: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (index >= min(camera.counts.w, MAX_POINT_LIGHTS)) {
+        return 0.0;
+    }
+    let colour = camera.point_colour[index];
+    let to_light = camera.point_position[index].xyz - position;
+    let distance_squared = dot(to_light, to_light);
+    if (!(distance_squared > 0.0) || !(colour.a > 0.0)) {
+        return 0.0;
+    }
+    let direction = to_light * inverseSqrt(distance_squared);
+    let cosine = max(dot(normal, direction), 0.0);
+    if (!(cosine > 0.0)) {
+        return 0.0;
+    }
+    return max(luminance_of(colour.rgb), 0.0) * colour.a * LIGHT_EXPOSURE * 1.0e6
+        * cosine / (4.0 * PI * distance_squared);
+}
+
+fn area_source_weight(index: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (index >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+        return 0.0;
+    }
+    let value = camera.area_radiance[index];
+    let to_light = camera.area_origin[index].xyz - position;
+    let distance_squared = dot(to_light, to_light);
+    if (!(distance_squared > 0.0) || !(value.a > 0.0)) {
+        return 0.0;
+    }
+    let direction = to_light * inverseSqrt(distance_squared);
+    let light_cosine = max(dot(area_normal(index), -direction), 0.0);
+    if (!(light_cosine > 0.0)) {
+        return 0.0;
+    }
+    // A large face can be in front of the receiver while its centre sits just behind the receiver's
+    // normal; keep a positive floor so no part of the area loses its support and biases the estimate.
+    let cosine = max(max(dot(normal, direction), 0.0), 0.05);
+    return max(luminance_of(value.rgb), 0.0) * LIGHT_EXPOSURE * value.a
+        * cosine * light_cosine / distance_squared;
+}
+
+fn emitter_source_weight(position: vec3<f32>) -> f32 {
+    if (emitter_count() == 0u || !(camera.light_weights.x > 0.0)) {
+        return 0.0;
+    }
+    let bundle = camera.emitter_bundle;
+    let distance = length(position - bundle.xyz);
+    let near = max(distance - bundle.w, 0.0);
+    let falloff = max(near * near, max(bundle.w * bundle.w, 1.0));
+    return camera.light_weights.x / (PI * falloff);
+}
+
+fn environment_source_weight(normal: vec3<f32>) -> f32 {
+    if (camera.sky_zenith.w > 0.5) {
+        let dome = max(luminance_of(camera.sky_zenith.xyz), 0.0) * PI;
+        let sun_direction = safe_normalize(camera.sky_sun.xyz);
+        let sun_cosine = max(dot(normal, sun_direction), 0.0);
+        let sun = max(luminance_of(camera.sky_sun_irradiance.xyz), 0.0) * sun_cosine;
+        return max(dome + sun, 0.0);
+    }
+    if (camera.environment_map.z > 0.5) {
+        return max(camera.light_weights.y, 0.0);
+    }
+    return 0.0;
+}
+
+fn light_source_weight(kind: u32, index: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (kind == SOURCE_KEY) {
+        return key_source_weight(normal);
+    }
+    if (kind == SOURCE_POINT) {
+        return point_source_weight(index, position, normal);
+    }
+    if (kind == SOURCE_AREA) {
+        return area_source_weight(index, position, normal);
+    }
+    if (kind == SOURCE_EMITTER) {
+        return emitter_source_weight(position);
+    }
+    if (kind == SOURCE_ENVIRONMENT) {
+        return environment_source_weight(normal);
+    }
+    return 0.0;
+}
+
+fn light_total_weight(position: vec3<f32>, normal: vec3<f32>, include_point_area: bool) -> f32 {
+    var total = key_source_weight(normal);
+    if (include_point_area) {
+        let points = min(camera.counts.w, MAX_POINT_LIGHTS);
+        for (var index = 0u; index < points; index = index + 1u) {
+            total = total + point_source_weight(index, position, normal);
+        }
+        let areas = min(camera.area_count.x, MAX_AREA_LIGHTS);
+        for (var index = 0u; index < areas; index = index + 1u) {
+            total = total + area_source_weight(index, position, normal);
+        }
+    }
+    total = total + emitter_source_weight(position);
+    total = total + environment_source_weight(normal);
+    return select(0.0, total, total > 0.0 && total < 1.0e38);
+}
+
+fn light_source_probability(
+    kind: u32,
+    index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    include_point_area: bool,
+) -> f32 {
+    if (!include_point_area && (kind == SOURCE_POINT || kind == SOURCE_AREA)) {
+        return 0.0;
+    }
+    let total = light_total_weight(position, normal, include_point_area);
+    if (!(total > 0.0)) {
+        return 0.0;
+    }
+    let weight = light_source_weight(kind, index, position, normal);
+    if (!(weight > 0.0)) {
+        return 0.0;
+    }
+    return clamp(weight / total, 0.0, 1.0);
+}
+
+fn pick_light_source(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    include_point_area: bool,
+    u: f32,
+) -> LightChoice {
+    let total = light_total_weight(position, normal, include_point_area);
+    if (!(total > 0.0)) {
+        return LightChoice(NO_LIGHT, 0u, 0.0);
+    }
+    let goal = clamp(u, 0.0, 0.999999) * total;
+    var cumulative = 0.0;
+    var last = LightChoice(NO_LIGHT, 0u, 0.0);
+    var weight = key_source_weight(normal);
+    if (weight > 0.0) {
+        cumulative = cumulative + weight;
+        last = LightChoice(SOURCE_KEY, 0u, weight / total);
+        if (goal < cumulative) {
+            return LightChoice(SOURCE_KEY, 0u, clamp(weight / total, 0.0, 1.0));
+        }
+    }
+    if (include_point_area) {
+        let points = min(camera.counts.w, MAX_POINT_LIGHTS);
+        for (var index = 0u; index < points; index = index + 1u) {
+            weight = point_source_weight(index, position, normal);
+            if (weight > 0.0) {
+                cumulative = cumulative + weight;
+                last = LightChoice(SOURCE_POINT, index, weight / total);
+                if (goal < cumulative) {
+                    return LightChoice(SOURCE_POINT, index, clamp(weight / total, 0.0, 1.0));
+                }
+            }
+        }
+        let areas = min(camera.area_count.x, MAX_AREA_LIGHTS);
+        for (var index = 0u; index < areas; index = index + 1u) {
+            weight = area_source_weight(index, position, normal);
+            if (weight > 0.0) {
+                cumulative = cumulative + weight;
+                last = LightChoice(SOURCE_AREA, index, weight / total);
+                if (goal < cumulative) {
+                    return LightChoice(SOURCE_AREA, index, clamp(weight / total, 0.0, 1.0));
+                }
+            }
+        }
+    }
+    weight = emitter_source_weight(position);
+    if (weight > 0.0) {
+        cumulative = cumulative + weight;
+        last = LightChoice(SOURCE_EMITTER, 0u, weight / total);
+        if (goal < cumulative) {
+            return LightChoice(SOURCE_EMITTER, 0u, clamp(weight / total, 0.0, 1.0));
+        }
+    }
+    weight = environment_source_weight(normal);
+    if (weight > 0.0) {
+        cumulative = cumulative + weight;
+        last = LightChoice(SOURCE_ENVIRONMENT, 0u, weight / total);
+        if (goal < cumulative) {
+            return LightChoice(SOURCE_ENVIRONMENT, 0u, clamp(weight / total, 0.0, 1.0));
+        }
+    }
+    return last;
+}
+
+// The direct light one vertex receives (Y90): the unified selector draws exactly one source by
+// its local importance, and that source's analytic estimator runs with its selection probability
+// in its density and MIS weight. `include_point_area` is false when the reservoir estimates the
+// point and rectangle classes itself (Y29), leaving the key, emitting faces and environment in the
+// selector.
 fn direct_light(
     material: Material,
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
-    u: vec2<f32>,
-    pick: vec2<f32>,
-    across_down: vec2<f32>,
+    source_u: f32,
+    area_uv: vec2<f32>,
     portal_pick: f32,
     portal_uv: vec2<f32>,
     emitter_pick: vec2<f32>,
     emitter_corners: vec2<f32>,
     env_pick: vec2<f32>,
     env_uv: vec2<f32>,
+    include_point_area: bool,
     inside: bool,
-    skip_light_samples: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
 ) -> DirectLight {
-    var key_term = vec3<f32>(0.0);
-    // The sun: a delta emitter, traced at every vertex, with no share to divide by.
-    if (camera.key.w > 0.5) {
-        let local = to_local(frame, camera.key_direction.xyz);
-        if (local.z > 0.0) {
-            let value = bsdf_eval(material, wo, local, inside);
-            let origin = position + surface_offset(geometric, hit_distance);
-            let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
-            key_term = value * through * local.z * spectral_colour(camera.key.xyz);
-        }
+    let zero = DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0u);
+    let choice = pick_light_source(position, frame.normal, include_point_area, source_u);
+    if (choice.kind == NO_LIGHT || !(choice.probability > 0.0)) {
+        return zero;
     }
-    var point_term = vec3<f32>(0.0);
-    // One point light, drawn by emitted power. Every way out of this block is a *continue*, not a
-    // return: the rectangles below are a second strategy and must run whatever the draw landed on.
-    if (!skip_light_samples) {
-        let picked = pick_point_light(u);
-        if (picked != NO_LIGHT && picked < camera.counts.w) {
-            let share = point_share(picked);
-            let to_light = camera.point_position[picked].xyz - position;
-            let distance_squared = dot(to_light, to_light);
-            if (share > 0.0 && distance_squared > 0.0) {
-                let distance = sqrt(distance_squared);
-                let direction = to_light / distance;
-                let local = to_local(frame, direction);
-                if (local.z > 0.0) {
-                    let offset = surface_offset(geometric, hit_distance);
-                    let origin = position + offset;
-                    let reach = surface_reach(distance, offset, direction);
-                    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
-                    let value = bsdf_eval(material, wo, local, inside);
-                    // A point light's radiant power is watts: the irradiance it gives a surface is
-                    // `power / (4 PI d^2)`, and it is never cut off at a range (ADR 0039).
-                    // The distance is in millimetres and the power in watts over square metres: the
-                    // exposure converts one square metre to a million square millimetres and brings the
-                    // key light and the lamps to one scale (`scene::LIGHT_EXPOSURE`).
-                    let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
-                        / (4.0 * PI * distance_squared);
-                    let ies = point_ies_weight(picked, -direction);
-                    let mis = balance(1.0 / share, 0.0);
-                    point_term = value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * (mis / share);
-                }
-            }
-        }
-    }
-    var area_term = vec3<f32>(0.0);
-    if (!skip_light_samples) {
-        area_term = area_light(
+    if (choice.kind == SOURCE_KEY) {
+        let term = key_light_term(
             material,
             frame,
             wo,
             position,
-            pick,
-            across_down,
+            inside,
+            geometric,
+            hit_distance,
+            choice.probability,
+        );
+        return DirectLight(term, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), camera.mix.y);
+    }
+    if (choice.kind == SOURCE_POINT) {
+        let term = point_light_term(
+            material,
+            frame,
+            wo,
+            position,
+            choice.index,
+            choice.probability,
+            inside,
+            geometric,
+            hit_distance,
+        );
+        let channel = camera.point_mix[choice.index / 4u][choice.index % 4u];
+        return DirectLight(vec3<f32>(0.0), term, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), channel);
+    }
+    if (choice.kind == SOURCE_AREA) {
+        let term = area_light(
+            material,
+            frame,
+            wo,
+            position,
+            choice.index,
+            choice.probability,
+            area_uv,
             portal_pick,
             portal_uv,
             inside,
             geometric,
             hit_distance,
         );
+        let channel = camera.area_mix[choice.index % 4u];
+        return DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), term, vec3<f32>(0.0), vec3<f32>(0.0), channel);
     }
-    return DirectLight(
-        key_term,
-        point_term,
-        area_term,
-        emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside, geometric, hit_distance),
-        environment_light(material, frame, wo, position, env_pick, env_uv, inside, geometric, hit_distance),
-    );
-}
-
-
-// The stochastic secondary-bounce variant of direct_light (Y78): one active class by vertex
-// contribution weights, scaled by its inverse selection probability.
-fn direct_light_stochastic(
-    material: Material,
-    frame: Frame,
-    wo: vec3<f32>,
-    position: vec3<f32>,
-    u: vec2<f32>,
-    pick: vec2<f32>,
-    across_down: vec2<f32>,
-    portal_pick: f32,
-    portal_uv: vec2<f32>,
-    emitter_pick: vec2<f32>,
-    emitter_corners: vec2<f32>,
-    env_pick: vec2<f32>,
-    env_uv: vec2<f32>,
-    inside: bool,
-    skip_light_samples: bool,
-    stochastic: bool,
-    class_u: u32,
-    geometric: vec3<f32>,
-    hit_distance: f32,
-) -> DirectLight {
-    let weights = nee_weights(skip_light_samples, frame, position);
-    let total = weights.key + weights.point + weights.area + weights.emitter + weights.environment;
-    if (!stochastic || !(total > 0.0)) {
-        return DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    if (choice.kind == SOURCE_EMITTER) {
+        let term = emitter_light(
+            material,
+            frame,
+            wo,
+            position,
+            choice.probability,
+            emitter_pick,
+            emitter_corners,
+            inside,
+            geometric,
+            hit_distance,
+        );
+        return DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), term, vec3<f32>(0.0), 0u);
     }
-    let goal = clamp(rand01(class_u), 0.0, 0.999999) * total;
-    var key_term = vec3<f32>(0.0);
-    var point_term = vec3<f32>(0.0);
-    var area_term = vec3<f32>(0.0);
-    var emitter_term = vec3<f32>(0.0);
-    var environment_term = vec3<f32>(0.0);
-    var boundary = weights.key;
-    if (goal < boundary && weights.key > 0.0) {
-        key_term = key_light_term(material, frame, wo, position, inside, geometric, hit_distance)
-            * (total / weights.key);
-    } else {
-        boundary = boundary + weights.point;
-        if (goal < boundary && weights.point > 0.0) {
-            point_term = point_light_term(material, frame, wo, position, u, inside, geometric, hit_distance)
-                * (total / weights.point);
-        } else {
-            boundary = boundary + weights.area;
-            if (goal < boundary && weights.area > 0.0) {
-                area_term = area_light(
-                    material,
-                    frame,
-                    wo,
-                    position,
-                    pick,
-                    across_down,
-                    portal_pick,
-                    portal_uv,
-                    inside,
-                    geometric,
-                    hit_distance,
-                ) * (total / weights.area);
-            } else {
-                boundary = boundary + weights.emitter;
-                if (goal < boundary && weights.emitter > 0.0) {
-                    emitter_term = emitter_light(
-                        material,
-                        frame,
-                        wo,
-                        position,
-                        emitter_pick,
-                        emitter_corners,
-                        inside,
-                        geometric,
-                        hit_distance,
-                    ) * (total / weights.emitter);
-                } else if (weights.environment > 0.0) {
-                    environment_term = environment_light(
-                        material,
-                        frame,
-                        wo,
-                        position,
-                        env_pick,
-                        env_uv,
-                        inside,
-                        geometric,
-                        hit_distance,
-                    ) * (total / weights.environment);
-                }
-            }
-        }
+    if (choice.kind == SOURCE_ENVIRONMENT) {
+        let term = environment_light(
+            material,
+            frame,
+            wo,
+            position,
+            choice.probability,
+            env_pick,
+            env_uv,
+            inside,
+            geometric,
+            hit_distance,
+        );
+        return DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), term, 0u);
     }
-    return DirectLight(key_term, point_term, area_term, emitter_term, environment_term);
+    return zero;
 }
 
 // The light one rectangular emitter gives a vertex: a point on its face, the shadow ray to it, and
@@ -4493,7 +4573,8 @@ fn area_light(
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
-    pick: vec2<f32>,
+    picked: u32,
+    probability: f32,
     across_down: vec2<f32>,
     portal_pick: f32,
     portal_uv: vec2<f32>,
@@ -4501,12 +4582,7 @@ fn area_light(
     geometric: vec3<f32>,
     hit_distance: f32,
 ) -> vec3<f32> {
-    let picked = pick_area_light(pick);
-    if (picked == NO_LIGHT || picked >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
-        return vec3<f32>(0.0);
-    }
-    let share = area_share_of(picked);
-    if (!(share > 0.0)) {
+    if (picked >= min(camera.area_count.x, MAX_AREA_LIGHTS) || !(probability > 0.0)) {
         return vec3<f32>(0.0);
     }
     // The portal sample is drawn before the rectangle's own sample is tested: the rectangle sample
@@ -4520,7 +4596,7 @@ fn area_light(
             wo,
             position,
             picked,
-            share,
+            probability,
             portal_pick,
             portal_uv,
             inside,
@@ -4557,7 +4633,7 @@ fn area_light(
     }
     let value = bsdf_eval(material, wo, local, inside);
     let ies = area_ies_weight(picked, -direction);
-    let pdf = share * density;
+    let pdf = probability * density;
     if (!portal_has(picked)) {
         let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
         return value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
@@ -4565,7 +4641,7 @@ fn area_light(
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
-    let portal_density = share * portal_pdf(picked, point, position);
+    let portal_density = probability * portal_pdf(picked, point, position);
     let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
     let area_part = value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     return area_part + portal_part;
@@ -5781,9 +5857,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var diffuse_bounces = 0u;
     var glossy_bounces = 0u;
     var transmission_bounces = 0u;
-    // The shading normal of the vertex the current ray was scattered from, for the sky's
-    // cosine-weighted NEE density when this ray escapes (Y32).
+    // The shading normal and position of the vertex the current ray was scattered from, for the
+    // sky's cosine-weighted NEE density when this ray escapes (Y32) and for the unified selector's
+    // probability at that vertex when the ray finds a light or the environment (Y90).
     var last_normal = vec3<f32>(0.0, 0.0, 1.0);
+    var last_position = vec3<f32>(0.0);
     // The density of the surface sample that produced the current ray, which is what a rectangle the
     // ray walks into is weighted against: the path could have been found by a light sample too (L2).
     var previous_pdf = 0.0;
@@ -5809,14 +5887,27 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // that estimated its light with a reservoir (Y29) sampled the same face with the class
             // share and the portal mixture density, so the two weights add to one pointwise.
             let area_density = area_pdf(index, point, ray.origin);
-            var light_pdf = area_share_of(index) * area_density;
-            var weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
-            if (reservoir_active && bounce >= 1u && bounce <= reservoir_slots) {
-                light_pdf = area_share_of(index) * camera.reservoir_share.y * area_density;
-                weight = balance(previous_pdf, light_pdf);
-            } else if (bounce > 0u && portal_has(index)) {
-                let portal_pdf_value = area_share_of(index) * portal_pdf(index, point, ray.origin);
-                weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
+            var weight = 1.0;
+            if (bounce > 0u) {
+                if (reservoir_active && bounce <= reservoir_slots) {
+                    let light_pdf = area_share_of(index) * camera.reservoir_share.y * area_density;
+                    weight = balance(previous_pdf, light_pdf);
+                } else {
+                    let probability = light_source_probability(
+                        SOURCE_AREA,
+                        index,
+                        last_position,
+                        last_normal,
+                        true,
+                    );
+                    let light_pdf = probability * area_density;
+                    if (portal_has(index)) {
+                        let portal_pdf_value = probability * portal_pdf(index, point, ray.origin);
+                        weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
+                    } else {
+                        weight = balance(previous_pdf, light_pdf);
+                    }
+                }
             }
             let ies = area_ies_weight(index, -ray.direction);
             let term = throughput * spectral_colour(camera.area_radiance[index].rgb) * LIGHT_EXPOSURE * ies * weight;
@@ -5835,11 +5926,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // does not build, the HDRI map, or the physical sky (Y32).
             var env_weight = 1.0;
             if (bounce > 0u) {
+                let reduced = reservoir_active && bounce <= reservoir_slots;
+                let probability = light_source_probability(
+                    SOURCE_ENVIRONMENT,
+                    0u,
+                    last_position,
+                    last_normal,
+                    !reduced,
+                );
                 if (camera.environment_map.z > 0.5) {
-                    env_weight = balance(previous_pdf, environment_pdf(ray.direction));
+                    env_weight = balance(previous_pdf, probability * environment_pdf(ray.direction));
                 } else if (camera.sky_zenith.w > 0.5) {
                     let sky_pdf = max(dot(last_normal, ray.direction), 0.0) / PI;
-                    env_weight = balance(previous_pdf, sky_pdf);
+                    env_weight = balance(previous_pdf, probability * sky_pdf);
                 }
             }
             let term = throughput * spectral_colour(environment_radiance(ray.direction)) * env_weight;
@@ -5869,7 +5968,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         } else {
             let emission = emitted_radiance(face, position, -ray.direction, hit.t);
-            let light_pdf = emitter_pdf(face, position, ray.origin);
+            let reduced = reservoir_active && bounce <= reservoir_slots;
+            let probability = light_source_probability(
+                SOURCE_EMITTER,
+                0u,
+                last_position,
+                last_normal,
+                !reduced,
+            );
+            let light_pdf = emitter_pdf(face, position, ray.origin, probability);
             let term = throughput * emission * balance(previous_pdf, light_pdf);
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
@@ -5891,10 +5998,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let bounce_pair = (bounce % 4u) * 4u;
         let u = sample_pair(0u, sample, bounce_seed);
         let pick = sample_1d(2u, sample, bounce_seed);
-        // The rectangle's two draws: which window, and where on its face. They are their own pair of
-        // dimensions so the light sample is not correlated with the surface's own (L2).
-        let area_pick = sample_pair(bounce_pair + 2u, sample, bounce_seed);
+        // The rectangle's point on its face is its own pair of dimensions so the light sample is
+        // not correlated with the surface's own (L2); the unified selector picks the source itself
+        // from its own dimension (Y90).
         let area_point_uv = sample_pair(bounce_pair + 3u, sample, bounce_seed);
+        let source_u = sample_1d(4u, sample, bounce_seed);
         // The emitting face's draws are their own pair under their own seed (Y18).
         let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
         let emitter_pick = sample_pair(bounce_pair + 0u, sample, emitter_seed);
@@ -5918,53 +6026,35 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let use_reservoir = reservoir_active && bounce < reservoir_slots;
         let material_key = select(0u, material_id_of(face), use_reservoir);
         guide_visibility_active = bounce == 0u;
-        var direct_light_parts = DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
-        if (bounce >= 1u && reservoir_active) {
-            direct_light_parts = direct_light_stochastic(
-                material,
-                frame,
-                wo,
-                position,
-                u,
-                area_pick,
-                area_point_uv,
-                portal_pick,
-                portal_uv,
-                emitter_pick,
-                emitter_corners,
-                env_pick,
-                env_uv,
-                inside,
-                use_reservoir,
-                true,
-                hash(bounce_seed ^ 0x68e31da4u),
-                hit.geometric,
-                hit.t,
-            );
-        } else {
-            direct_light_parts = direct_light(
-                material,
-                frame,
-                wo,
-                position,
-                u,
-                area_pick,
-                area_point_uv,
-                portal_pick,
-                portal_uv,
-                emitter_pick,
-                emitter_corners,
-                env_pick,
-                env_uv,
-                inside,
-                use_reservoir,
-                hit.geometric,
-                hit.t,
-            );
-        };
+        var direct_light_parts = DirectLight(
+            vec3<f32>(0.0),
+            vec3<f32>(0.0),
+            vec3<f32>(0.0),
+            vec3<f32>(0.0),
+            vec3<f32>(0.0),
+            0u,
+        );
+        direct_light_parts = direct_light(
+            material,
+            frame,
+            wo,
+            position,
+            source_u,
+            area_point_uv,
+            portal_pick,
+            portal_uv,
+            emitter_pick,
+            emitter_corners,
+            env_pick,
+            env_uv,
+            !use_reservoir,
+            inside,
+            hit.geometric,
+            hit.t,
+        );
         guide_visibility_active = false;
         // The reservoir replaces the point and rectangle terms at its two vertex depths (Y29); the
-        // key light, the emitting faces and the environment keep their own terms above.
+        // unified selector leaves those classes out of its distribution there.
         var point_part = direct_light_parts.point;
         var area_part = direct_light_parts.area;
         if (use_reservoir) {
@@ -5994,29 +6084,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         radiance = radiance + direct;
         if (indirect_path) { indirect_sum = indirect_sum + direct; } else { direct_sum = direct_sum + direct; }
         if (mix_count > 0u) {
-            mix_add(&mix_sums, camera.mix.y, throughput * direct_light_parts.key);
+            let direct_only_term = ((((vec3<f32>(0.0) + direct_light_parts.key) + direct_light_parts.point)
+                + direct_light_parts.area) + direct_light_parts.emitter) + direct_light_parts.environment;
+            mix_add(&mix_sums, direct_light_parts.channel, throughput * direct_only_term);
             if (use_reservoir) {
                 mix_add(&mix_sums, 0u, throughput * point_part);
-            } else {
-                let point_picked = pick_point_light(u);
-                if (point_picked != NO_LIGHT && point_picked < camera.counts.w) {
-                    mix_add(
-                        &mix_sums,
-                        camera.point_mix[point_picked / 4u][point_picked % 4u],
-                        throughput * direct_light_parts.point,
-                    );
-                } else {
-                    mix_add(&mix_sums, 0u, throughput * direct_light_parts.point);
-                }
-                let area_picked = pick_area_light(area_pick);
-                if (area_picked != NO_LIGHT && area_picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
-                    mix_add(&mix_sums, camera.area_mix[area_picked % 4u], throughput * direct_light_parts.area);
-                } else {
-                    mix_add(&mix_sums, 0u, throughput * direct_light_parts.area);
-                }
             }
-            mix_add(&mix_sums, 0u, throughput * direct_light_parts.emitter);
-            mix_add(&mix_sums, 0u, throughput * direct_light_parts.environment);
         }
         // The photon map carries the diffuse indirect light: direct NEE stays as it was, then the
         // gather of the frozen photon grid replaces the diffuse continuation and ends the path, so
@@ -6032,6 +6105,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         last_normal = frame.normal;
+        last_position = position;
         material.channel = spectral_channel;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
