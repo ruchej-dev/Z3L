@@ -9,17 +9,20 @@
 //! preview of the highlighted record.
 //!
 //! The host writes nothing: it reports the record a person picked and the owner dispatches its one
-//! command. Its search text, family, highlighted row and rectangle are view state of the owner and
-//! never reach the session or the document. Escape clears an active query or family first and closes
-//! on the next press; Enter in the focused search field takes the highlighted row when it is still
-//! among the visible rows, otherwise the first visible row, and the close button closes unwritten.
+//! command. Its search text, family, highlighted row, size and rectangle are view state of the owner
+//! and never reach the session or the document. The window opens at a fixed outer size owned by the
+//! picker, centered over the scene and clamped to it; a bottom-right grip resizes it within bounds,
+//! and the columns, wrapping filter bar and bounded scroll areas adapt so a long name never changes
+//! its size. Escape clears an active query or family first and closes on the next press; Enter in the
+//! focused search field takes the highlighted row when it is still among the visible rows, otherwise
+//! the first visible row, and the close button closes unwritten.
 
 use catalog::{
     BoardView, Catalogue, Kind, KindCode, NomenclatureItem, PropertyValue, Query, Sort, ToolClass, ToolView, Trait,
 };
 use egui::{
-    Align, Align2, Button, Context, Key, Layout, Margin, Modifiers, Order, Rect, Response, RichText, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, Vec2,
+    Align, Align2, Button, Context, CursorIcon, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 use model::ItemId;
 use text::{Lang, Message};
@@ -28,18 +31,77 @@ use units::Length;
 use crate::catalogue::kind_label;
 use crate::theme;
 
-/// The widest the window grows, in points.
-const MAX_WIDTH: f32 = 760.0;
-/// The narrowest the window shrinks to, in points.
-const MIN_WIDTH: f32 = 380.0;
-/// The tallest the window grows, in points.
-const MAX_HEIGHT: f32 = 520.0;
-/// The shortest the window shrinks to, in points.
-const MIN_HEIGHT: f32 = 280.0;
+/// The outer width the window opens at, in points.
+const DEFAULT_WIDTH: f32 = 760.0;
+/// The outer height the window opens at, in points.
+const DEFAULT_HEIGHT: f32 = 520.0;
+/// The narrowest the window shrinks to by hand, in points.
+const MIN_WIDTH: f32 = 420.0;
+/// The shortest the window shrinks to by hand, in points.
+const MIN_HEIGHT: f32 = 340.0;
+/// The free margin the window keeps from the scene edges, in points.
+const EDGE_MARGIN: f32 = 16.0;
 /// The height of one record row, in points.
 const ROW_HEIGHT: f32 = 24.0;
 /// The frame's inner margin, in points.
 const MARGIN: f32 = 12.0;
+/// The frame's hairline stroke width, in points.
+const FRAME_STROKE: f32 = 1.0;
+/// The horizontal gap between two body columns, in points.
+const COLUMN_GAP: f32 = 6.0;
+/// The width of a vertical rule between columns, in points.
+const RULE_WIDTH: f32 = 1.0;
+/// The narrowest the family column may be, in points.
+const FAMILY_MIN_WIDTH: f32 = 96.0;
+/// The widest the family column may be, in points.
+const FAMILY_MAX_WIDTH: f32 = 160.0;
+/// The narrowest the preview column may be, in points.
+const PREVIEW_MIN_WIDTH: f32 = 120.0;
+/// The widest the preview column may be, in points.
+const PREVIEW_MAX_WIDTH: f32 = 220.0;
+/// The narrowest the record list column may be, in points.
+const LIST_MIN_WIDTH: f32 = 120.0;
+/// The side of the visible bottom-right resize grip mark, in points.
+const GRIP_SIZE: f32 = 14.0;
+/// The side of the clickable resize target, at least the 24 pt minimum, in points.
+const GRIP_TARGET: f32 = 24.0;
+/// How far the resize target sits inside the window frame, in points.
+const GRIP_INSET: f32 = 2.0;
+
+/// The body columns of the picker window: what fits at its inner width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    family: f32,
+    list: f32,
+    preview: f32,
+    show_family: bool,
+    show_preview: bool,
+}
+
+/// The body columns that fit `inner_width`, dropping a column when the scene is too narrow.
+fn columns(inner_width: f32, has_families: bool) -> Columns {
+    let inner_width = inner_width.max(0.0);
+    let one_rule = 2.0 * COLUMN_GAP + RULE_WIDTH;
+    if has_families {
+        let family = (inner_width * 0.24).clamp(FAMILY_MIN_WIDTH, FAMILY_MAX_WIDTH).floor();
+        let preview = (inner_width * 0.28).clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH).floor();
+        let list = inner_width - 2.0 * one_rule - family - preview;
+        if list >= LIST_MIN_WIDTH {
+            return Columns { family, list, preview, show_family: true, show_preview: true };
+        }
+        let list = inner_width - one_rule - family;
+        if list >= LIST_MIN_WIDTH {
+            return Columns { family, list, preview: 0.0, show_family: true, show_preview: false };
+        }
+        return Columns { family: 0.0, list: inner_width, preview: 0.0, show_family: false, show_preview: false };
+    }
+    let preview = (inner_width * 0.28).clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH).floor();
+    let list = inner_width - one_rule - preview;
+    if list >= LIST_MIN_WIDTH {
+        return Columns { family: 0.0, list, preview, show_family: false, show_preview: true };
+    }
+    Columns { family: 0.0, list: inner_width, preview: 0.0, show_family: false, show_preview: false }
+}
 
 /// One selectable family on the left: a kind code, a tool class or another closed grouping.
 pub(crate) type FamilyKey = u64;
@@ -166,9 +228,10 @@ pub(crate) fn family_kind(key: FamilyKey) -> Option<KindCode> {
     u16::try_from(key).ok().and_then(KindCode::new)
 }
 
-/// The shared picker's view state: whether it is up, the current record, the filter and the row in
-/// the preview. It lives in the card that opened it and never in the session or the document.
-#[derive(Debug, Default)]
+/// The shared picker's view state: whether it is up, the current record, the filter, the row in
+/// the preview and the window size the person left it at. It lives in the card that opened it and
+/// never in the session or the document.
+#[derive(Debug)]
 pub(crate) struct ItemPicker {
     open: bool,
     current: Option<ItemId>,
@@ -181,9 +244,56 @@ pub(crate) struct ItemPicker {
     rows: Vec<PickerRow>,
     rect: Option<Rect>,
     target: Option<String>,
+    size: Vec2,
+    pos: Option<Pos2>,
+}
+
+impl Default for ItemPicker {
+    fn default() -> Self {
+        Self {
+            open: false,
+            current: None,
+            query: String::new(),
+            family: None,
+            preview: None,
+            focus_pending: false,
+            scroll_pending: false,
+            dirty: false,
+            rows: Vec::new(),
+            rect: None,
+            target: None,
+            size: Vec2::new(DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            pos: None,
+        }
+    }
 }
 
 impl ItemPicker {
+    /// The smallest and largest outer size the window may take inside `scene`.
+    fn size_bounds(scene: Rect) -> (Vec2, Vec2) {
+        let max =
+            Vec2::new((scene.width() - 2.0 * EDGE_MARGIN).max(1.0), (scene.height() - 2.0 * EDGE_MARGIN).max(1.0));
+        let min = Vec2::new(MIN_WIDTH.min(max.x), MIN_HEIGHT.min(max.y));
+        (min, max)
+    }
+
+    /// The outer size the window draws at, clamped to the scene.
+    fn outer_size(&self, scene: Rect) -> Vec2 {
+        let (min, max) = Self::size_bounds(scene);
+        Vec2::new(self.size.x.clamp(min.x, max.x), self.size.y.clamp(min.y, max.y))
+    }
+
+    /// The top-left corner of the window: centered until the person resizes it.
+    fn outer_origin(&self, scene: Rect, size: Vec2) -> Pos2 {
+        let right = (scene.max.x - size.x).max(scene.min.x);
+        let bottom = (scene.max.y - size.y).max(scene.min.y);
+        let wanted = match self.pos {
+            Some(pos) => pos,
+            None => egui::pos2(scene.center().x - size.x / 2.0, scene.center().y - size.y / 2.0),
+        };
+        egui::pos2(wanted.x.clamp(scene.min.x, right), wanted.y.clamp(scene.min.y, bottom))
+    }
+
     /// Opens the picker on `current`, with a fresh query and no family chosen.
     pub(crate) fn open(&mut self, current: Option<ItemId>) {
         self.open = true;
@@ -197,6 +307,7 @@ impl ItemPicker {
         self.rows.clear();
         self.rect = None;
         self.target = None;
+        self.pos = None;
     }
 
     /// Sets the name the title names while the picker is open.
@@ -217,6 +328,7 @@ impl ItemPicker {
         self.focus_pending = false;
         self.scroll_pending = false;
         self.target = None;
+        self.pos = None;
     }
 
     /// Whether the picker is up.
@@ -299,10 +411,13 @@ impl ItemPicker {
             }
         }
 
-        let outer_width = (scene.width() - 32.0).clamp(MIN_WIDTH.min(scene.width()), MAX_WIDTH);
-        let outer_height = (scene.height() - 32.0).clamp(MIN_HEIGHT.min(scene.height()), MAX_HEIGHT);
-        let inner_width = (outer_width - MARGIN * 2.0).max(260.0);
-        let inner_height = (outer_height - MARGIN * 2.0).max(200.0);
+        let size = self.outer_size(scene);
+        let outer_width = size.x;
+        let outer_height = size.y;
+        let chrome = 2.0 * (MARGIN + FRAME_STROKE);
+        let inner_width = (outer_width - chrome).max(0.0);
+        let inner_height = (outer_height - chrome).max(0.0);
+        let top_left = self.outer_origin(scene, size);
         let mut query = std::mem::take(&mut self.query);
         let mut family = self.family;
         let mut preview = self.preview;
@@ -311,33 +426,37 @@ impl ItemPicker {
         let mut rows = std::mem::take(&mut self.rows);
         let mut close = false;
         let mut chosen = None;
+        let mut resize_delta = Vec2::ZERO;
+        let mut resize_origin = None;
 
         let drawn = egui::Area::new(egui::Id::unique(words.id))
             .order(Order::Middle)
-            .pivot(Align2::CENTER_CENTER)
-            .fixed_pos(scene.center())
+            .pivot(Align2::LEFT_TOP)
+            .fixed_pos(top_left)
             .constrain_to(scene)
             .show(ctx, |ui| {
                 let frame = egui::Frame::new()
                     .fill(theme::surface(ui))
-                    .stroke(Stroke::new(1.0, theme::line(ui)))
+                    .stroke(Stroke::new(FRAME_STROKE, theme::line(ui)))
                     .corner_radius(egui::CornerRadius::same(theme::RADIUS))
                     .inner_margin(Margin::same(MARGIN as i8));
-                frame.show(ui, |ui| {
+                let framed = frame.show(ui, |ui| {
                     ui.set_width(inner_width);
-                    ui.set_min_height(inner_height);
+                    ui.set_height(inner_height);
                     ui.horizontal(|ui| {
-                        let title = match self.target.as_deref() {
-                            Some(name) if !name.trim().is_empty() => words.title_for.with(lang, [name]),
-                            _ => words.title.text(lang).to_owned(),
-                        };
-                        ui.label(RichText::new(title).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if crate::icons::icon_button(ui, crate::icons::actions::DISMISS, Message::Close.text(lang))
                                 .clicked()
                             {
                                 close = true;
                             }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let title = match self.target.as_deref() {
+                                    Some(name) if !name.trim().is_empty() => words.title_for.with(lang, [name]),
+                                    _ => words.title.text(lang).to_owned(),
+                                };
+                                ui.add(Label::new(RichText::new(title).strong()).truncate());
+                            });
                         });
                     });
                     ui.separator();
@@ -350,28 +469,27 @@ impl ItemPicker {
                         }
                         ui.separator();
                     }
-                    let body_height = (ui.available_height()).max(120.0);
+                    let body_height = ui.available_height().max(0.0);
                     let has_families = !families.is_empty();
-                    let family_width = if has_families { (inner_width * 0.24).clamp(96.0, 160.0) } else { 0.0 };
-                    let preview_width = (inner_width * 0.30).clamp(120.0, 220.0);
-                    let list_width = (inner_width - family_width - preview_width - 24.0).max(120.0);
+                    let layout = columns(inner_width, has_families);
                     let mut rebuild = false;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if has_families {
+                        ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                        if layout.show_family {
                             ui.allocate_ui_with_layout(
-                                Vec2::new(family_width, body_height),
+                                Vec2::new(layout.family, body_height),
                                 Layout::top_down(Align::LEFT),
                                 |ui| {
-                                    ui.set_width(family_width);
+                                    ui.set_width(layout.family);
                                     ScrollArea::vertical()
                                         .id_salt((words.id, "families"))
                                         .auto_shrink([false, false])
                                         .max_height(body_height)
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 2.0;
-                                            if ui.selectable_label(family.is_none(), words.all.text(lang)).clicked()
-                                                && family.is_some()
+                                            let all = family.is_none();
+                                            if plain_row_button(ui, words.all.text(lang).to_owned(), all).1.clicked()
+                                                && !all
                                             {
                                                 family = None;
                                                 preview = None;
@@ -379,7 +497,9 @@ impl ItemPicker {
                                             }
                                             for group in &families {
                                                 let selected = family == Some(group.key);
-                                                if ui.selectable_label(selected, &group.label).clicked() && !selected {
+                                                if plain_row_button(ui, group.label.clone(), selected).1.clicked()
+                                                    && !selected
+                                                {
                                                     family = Some(group.key);
                                                     preview = None;
                                                     rebuild = true;
@@ -388,13 +508,13 @@ impl ItemPicker {
                                         });
                                 },
                             );
-                            ui.separator();
+                            ui.add(egui::Separator::default().vertical().spacing(RULE_WIDTH));
                         }
                         ui.allocate_ui_with_layout(
-                            Vec2::new(list_width, body_height),
+                            Vec2::new(layout.list, body_height),
                             Layout::top_down(Align::LEFT),
                             |ui| {
-                                ui.set_width(list_width);
+                                ui.set_width(layout.list);
                                 let search = ui.add(
                                     TextEdit::singleline(&mut query)
                                         .hint_text(words.search.text(lang))
@@ -434,78 +554,106 @@ impl ItemPicker {
                                         .or_else(|| rows.first().map(|row| row.id));
                                 }
                                 if rows.is_empty() {
-                                    ui.label(RichText::new(words.no_match.text(lang)).color(theme::text_dim(ui)));
+                                    ui.add(
+                                        Label::new(RichText::new(words.no_match.text(lang)).color(theme::text_dim(ui)))
+                                            .wrap(),
+                                    );
+                                } else {
+                                    let highlighted = preview
+                                        .filter(|id| rows.iter().any(|row| row.id == *id))
+                                        .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
+                                        .or_else(|| rows.first().map(|row| row.id));
+                                    let remaining = ui.available_height().max(0.0);
+                                    ScrollArea::vertical()
+                                        .id_salt((words.id, "rows"))
+                                        .auto_shrink([false, false])
+                                        .max_height(remaining)
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            for row in &rows {
+                                                let selected = highlighted == Some(row.id);
+                                                let (row_rect, response) = record_row_button(ui, row, selected);
+                                                if selected {
+                                                    let bar = Rect::from_min_size(
+                                                        row_rect.min,
+                                                        Vec2::new(2.0, row_rect.height()),
+                                                    );
+                                                    ui.painter().rect_filled(bar, 1, theme::accent(ui));
+                                                    if scroll_pending {
+                                                        response.scroll_to_me(Some(Align::Center));
+                                                    }
+                                                }
+                                                let response = response.on_hover_text(row.name.clone());
+                                                if response.hovered() {
+                                                    preview = Some(row.id);
+                                                }
+                                                if response.clicked() {
+                                                    chosen = Some(row.id);
+                                                }
+                                            }
+                                        });
                                 }
-                                let highlighted = preview
-                                    .filter(|id| rows.iter().any(|row| row.id == *id))
-                                    .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
-                                    .or_else(|| rows.first().map(|row| row.id));
-                                ScrollArea::vertical()
-                                    .id_salt((words.id, "rows"))
-                                    .auto_shrink([false, false])
-                                    .max_height((body_height - 34.0).max(80.0))
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        for row in &rows {
-                                            let selected = highlighted == Some(row.id);
-                                            let label = RichText::new(row.name.clone());
-                                            let button = |ui: &mut Ui| {
-                                                ui.add(
-                                                    Button::new(label)
-                                                        .selected(selected)
-                                                        .truncate()
-                                                        .min_size(Vec2::new(ui.available_width(), ROW_HEIGHT)),
-                                                )
-                                            };
-                                            let response = match &row.swatch {
-                                                Some(swatch) => {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                                        draw_swatch(ui, swatch);
-                                                        button(ui)
-                                                    })
-                                                    .inner
-                                                }
-                                                None => button(ui),
-                                            };
-                                            if selected {
-                                                let bar = Rect::from_min_size(
-                                                    response.rect.min,
-                                                    Vec2::new(2.0, response.rect.height()),
-                                                );
-                                                ui.painter().rect_filled(bar, 1, theme::accent(ui));
-                                                if scroll_pending {
-                                                    response.scroll_to_me(Some(Align::Center));
-                                                }
-                                            }
-                                            if response.hovered() {
-                                                preview = Some(row.id);
-                                            }
-                                            if response.clicked() {
-                                                chosen = Some(row.id);
-                                            }
-                                        }
-                                    });
                             },
                         );
-                        ui.separator();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(preview_width, body_height),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.set_width(preview_width);
-                                let shown = preview
-                                    .filter(|id| rows.iter().any(|row| row.id == *id))
-                                    .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
-                                    .or_else(|| rows.first().map(|row| row.id));
-                                let content = shown.and_then(|id| source.preview(catalogue, id, lang));
-                                show_preview(ui, content.as_ref(), words.preview_empty.text(lang));
-                            },
-                        );
+                        if layout.show_preview {
+                            ui.add(egui::Separator::default().vertical().spacing(RULE_WIDTH));
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(layout.preview, body_height),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(layout.preview);
+                                    let shown = preview
+                                        .filter(|id| rows.iter().any(|row| row.id == *id))
+                                        .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
+                                        .or_else(|| rows.first().map(|row| row.id));
+                                    let content = shown.and_then(|id| source.preview(catalogue, id, lang));
+                                    ScrollArea::vertical()
+                                        .id_salt((words.id, "preview"))
+                                        .auto_shrink([false, false])
+                                        .max_height(body_height)
+                                        .show(ui, |ui| {
+                                            show_preview(ui, content.as_ref(), words.preview_empty.text(lang));
+                                        });
+                                },
+                            );
+                        }
                     });
                 });
+                let outer = framed.response.rect;
+                let grip_rect = Rect::from_min_max(
+                    outer.max - Vec2::splat(GRIP_INSET + GRIP_TARGET),
+                    outer.max - Vec2::splat(GRIP_INSET),
+                );
+                let grip = ui
+                    .interact(grip_rect, ui.scope_id().with("resize_grip"), Sense::click_and_drag())
+                    .on_hover_cursor(CursorIcon::ResizeNwSe);
+                let ink = if grip.hovered() || grip.dragged() { theme::text(ui) } else { theme::text_dim(ui) };
+                let mark = Rect::from_min_max(grip_rect.max - Vec2::splat(GRIP_SIZE), grip_rect.max);
+                let painter = ui.painter_at(mark);
+                let corner = mark.max - Vec2::splat(3.0);
+                for step in [3.0, 6.0, 9.0] {
+                    painter.line_segment(
+                        [egui::pos2(corner.x - step, corner.y), egui::pos2(corner.x, corner.y - step)],
+                        Stroke::new(1.0, ink),
+                    );
+                }
+                if grip.dragged() {
+                    resize_delta += grip.drag_delta();
+                    resize_origin = Some(outer.min);
+                }
             });
 
+        if resize_delta != Vec2::ZERO {
+            let (min, max) = Self::size_bounds(scene);
+            let current = self.outer_size(scene);
+            self.size = Vec2::new(
+                (current.x + resize_delta.x).clamp(min.x, max.x),
+                (current.y + resize_delta.y).clamp(min.y, max.y),
+            );
+            if let Some(origin) = resize_origin {
+                self.pos = Some(origin);
+            }
+        }
         self.query = query;
         self.family = family;
         self.preview = preview;
@@ -526,28 +674,60 @@ impl ItemPicker {
 /// Draws the preview column: the highlighted record's own facts, or its empty caption.
 pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: &str) {
     let Some(preview) = preview else {
-        ui.label(RichText::new(empty).color(theme::text_dim(ui)));
+        ui.add(Label::new(RichText::new(empty).color(theme::text_dim(ui))).wrap());
         return;
     };
     if let Some(swatch) = &preview.swatch {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             draw_swatch(ui, swatch);
-            ui.label(RichText::new(preview.name.clone()).strong());
+            let name = ui.add(Label::new(RichText::new(preview.name.clone()).strong()).truncate());
+            name.on_hover_text(preview.name.clone());
         });
     } else {
-        ui.label(RichText::new(preview.name.clone()).strong());
+        let name = ui.add(Label::new(RichText::new(preview.name.clone()).strong()).truncate());
+        name.on_hover_text(preview.name.clone());
     }
     ui.add_space(6.0);
     for line in &preview.lines {
-        ui.label(RichText::new(line.caption.clone()).color(theme::text_dim(ui)));
-        ui.label(line.value.clone());
+        ui.add(Label::new(RichText::new(line.caption.clone()).color(theme::text_dim(ui))).wrap());
+        ui.add(Label::new(RichText::new(line.value.clone())).wrap());
         ui.add_space(4.0);
     }
     if let Some(note) = &preview.note {
         ui.add_space(4.0);
-        ui.label(RichText::new(note.clone()).color(theme::text_dim(ui)));
+        ui.add(Label::new(RichText::new(note.clone()).color(theme::text_dim(ui))).wrap());
     }
+}
+
+/// One left-aligned, truncated row button spanning the column, answering its rect and response.
+fn plain_row_button(ui: &mut Ui, label: String, selected: bool) -> (Rect, Response) {
+    let width = ui.available_width().max(0.0);
+    let row = ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), Layout::top_down(Align::LEFT), |ui| {
+        ui.add(Button::new(RichText::new(label)).selected(selected).truncate().min_size(Vec2::new(width, ROW_HEIGHT)))
+    });
+    (row.response.rect, row.inner)
+}
+
+/// One record row: optional colour chip, then a left-aligned truncated button spanning the rest.
+fn record_row_button(ui: &mut Ui, row: &PickerRow, selected: bool) -> (Rect, Response) {
+    let width = ui.available_width().max(0.0);
+    let label = RichText::new(row.name.clone());
+    let allocated = ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), Layout::top_down(Align::LEFT), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if let Some(swatch) = &row.swatch {
+                draw_swatch(ui, swatch);
+            }
+            let button_width = ui.available_width().max(0.0);
+            ui.allocate_ui_with_layout(Vec2::new(button_width, ROW_HEIGHT), Layout::top_down(Align::LEFT), |ui| {
+                ui.add(Button::new(label).selected(selected).truncate().min_size(Vec2::new(button_width, ROW_HEIGHT)))
+            })
+            .inner
+        })
+        .inner
+    });
+    (allocated.response.rect, allocated.inner)
 }
 
 /// Draws a 16 pt colour or initial chip for a picker row or preview, with no picture assets.
@@ -1698,5 +1878,374 @@ mod tests {
         closed.textures_delta.clear();
         assert!(!picker.is_open(), "the second Escape closes without a write");
         assert!(chosen.is_none());
+    }
+
+    #[test]
+    fn selecting_a_long_named_row_never_changes_the_picker_width() {
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let long = format!("Oak veneered chipboard with very long workshop name {}", "supercalifragilistic ".repeat(3));
+        assert!(long.chars().count() <= 120, "the catalogue name limit");
+        let catalogue = catalog::Starter::new()
+            .board("chipboard", 1, "Oak", "chipboard", mm(18))
+            .decor("oak")
+            .in_sheet((mm(2800), mm(2070)))
+            .board("chipboard", 2, &long, "chipboard", mm(18))
+            .decor("oak")
+            .in_sheet((mm(2800), mm(2070)))
+            .catalogue()
+            .expect("a valid sample catalogue");
+        let mut source = crate::material_picker::BoardSource::default();
+        let rows = source.rows(&catalogue, None, "");
+        assert_eq!(rows.len(), 2, "two boards are offered: {rows:?}");
+        let short = rows.iter().find(|row| row.name == "Oak").map(|row| row.id).expect("the short board");
+        let long_id = rows.iter().find(|row| row.name == long).map(|row| row.id).expect("the long board");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut picker = ItemPicker::default();
+        picker.open(Some(short));
+        picker.set_target(Some(long.clone()));
+        let mut frame = |picker: &mut ItemPicker, events: Vec<egui::Event>| -> Rect {
+            let mut chosen = None;
+            let mut output =
+                context.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+                    chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+                });
+            output.textures_delta.clear();
+            assert!(chosen.is_none(), "moving the preview chooses nothing");
+            picker.rect().expect("the picker drew a rectangle")
+        };
+        let _ = frame(&mut picker, vec![]);
+        let before = frame(&mut picker, vec![]);
+        assert_eq!(
+            (before.width(), before.height()),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            "the picker opens at its stored size: {before:?}"
+        );
+        assert_eq!(picker.preview, Some(short), "the current board previews first");
+        let moved = frame(&mut picker, vec![key_event(Key::ArrowDown)]);
+        assert_eq!(picker.preview, Some(long_id), "the arrow moves the preview to the long-named board");
+        assert_eq!(
+            moved.width(),
+            before.width(),
+            "a long preview name must not widen the picker: before {before:?}, after {moved:?}"
+        );
+        assert_eq!(moved.height(), before.height(), "nor change its height: before {before:?}, after {moved:?}");
+    }
+
+    fn painted_text_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let rect = Rect::from_min_size(text.pos, text.galley.size());
+                    out.push((text.galley.text().to_owned(), rect));
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn long_board_catalogue() -> Catalogue {
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let long = format!("Oak veneered chipboard with very long workshop name {}", "supercalifragilistic ".repeat(3));
+        catalog::Starter::new()
+            .board("chipboard", 1, "Oak", "chipboard", mm(18))
+            .decor("oak")
+            .in_sheet((mm(2800), mm(2070)))
+            .board("chipboard", 2, &long, "chipboard", mm(18))
+            .decor("oak")
+            .in_sheet((mm(2800), mm(2070)))
+            .catalogue()
+            .expect("a valid sample catalogue")
+    }
+
+    fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn dragging_the_resize_grip_resizes_within_bounds_and_reflows() {
+        let catalogue = long_board_catalogue();
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let scene = screen();
+        let mut source = crate::material_picker::BoardSource::default();
+        let rows = source.rows(&catalogue, None, "");
+        let current = rows.first().map(|row| row.id).expect("a board");
+        let mut picker = ItemPicker::default();
+        picker.open(Some(current));
+        let mut draw = |picker: &mut ItemPicker, events: Vec<egui::Event>| -> (Rect, Vec<(String, Rect)>) {
+            let mut chosen = None;
+            let mut output =
+                context.run_ui(egui::RawInput { screen_rect: Some(scene), events, ..Default::default() }, |ui| {
+                    chosen = picker.show(ui.ctx(), &catalogue, scene, &mut source);
+                });
+            output.textures_delta.clear();
+            assert!(chosen.is_none(), "resizing chooses nothing");
+            (picker.rect().expect("the picker drew a rectangle"), painted_text_rects(&output.shapes))
+        };
+        let _ = draw(&mut picker, vec![]);
+        let (before, _) = draw(&mut picker, vec![]);
+        assert_eq!((before.width(), before.height()), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        let grip = before.max - Vec2::splat(20.0);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(grip)]);
+        let _ = draw(&mut picker, vec![pointer_button(grip, true)]);
+        let moved = grip + Vec2::new(60.0, 40.0);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(moved)]);
+        let _ = draw(&mut picker, vec![pointer_button(moved, false)]);
+        let (grown, _) = draw(&mut picker, vec![]);
+        assert!(
+            (grown.width() - (before.width() + 60.0)).abs() <= 1.0,
+            "the width follows the grip drag: {before:?} -> {grown:?}"
+        );
+        assert!(
+            (grown.height() - (before.height() + 40.0)).abs() <= 1.0,
+            "the height follows the grip drag: {before:?} -> {grown:?}"
+        );
+        assert!(
+            (grown.min.x - before.min.x).abs() <= 0.5 && (grown.min.y - before.min.y).abs() <= 0.5,
+            "the top-left corner stays put while the grip resizes: {before:?} -> {grown:?}"
+        );
+
+        // Drag far past the minimum: the window stops at its own bounds.
+        let grip = grown.max - Vec2::splat(20.0);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(grip)]);
+        let _ = draw(&mut picker, vec![pointer_button(grip, true)]);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+        let _ = draw(&mut picker, vec![pointer_button(egui::pos2(1.0, 1.0), false)]);
+        let (small, _) = draw(&mut picker, vec![]);
+        assert_eq!((small.width(), small.height()), (MIN_WIDTH, MIN_HEIGHT), "the minimum size holds: {small:?}");
+
+        // The narrow layout keeps every column and every text row inside the window.
+        let (small, texts) = draw(&mut picker, vec![]);
+        for word in ["All materials", "Thickness", "Kind", "Oak"] {
+            assert!(
+                texts.iter().any(|(text, rect)| text == word && small.contains_rect(*rect)),
+                "`{word}` is drawn inside the narrow picker: {texts:?}"
+            );
+        }
+        for (text, rect) in &texts {
+            assert!(
+                rect.min.x >= small.min.x - 0.5 && rect.max.x <= small.max.x + 0.5,
+                "`{text}` stays inside the window horizontally: {rect:?} in {small:?}"
+            );
+        }
+
+        // Drag far past the maximum: the window fills the scene less its margin.
+        let grip = small.max - Vec2::splat(20.0);
+        let far = egui::pos2(scene.max.x + 400.0, scene.max.y + 400.0);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(grip)]);
+        let _ = draw(&mut picker, vec![pointer_button(grip, true)]);
+        let _ = draw(&mut picker, vec![egui::Event::PointerMoved(far)]);
+        let _ = draw(&mut picker, vec![pointer_button(far, false)]);
+        let (large, texts) = draw(&mut picker, vec![]);
+        assert_eq!(
+            (large.width(), large.height()),
+            (scene.width() - 2.0 * EDGE_MARGIN, scene.height() - 2.0 * EDGE_MARGIN),
+            "the maximum fills the scene with its margin: {large:?}"
+        );
+        assert!(scene.contains_rect(large), "the resized window stays inside the scene: {large:?} in {scene:?}");
+        for (text, rect) in &texts {
+            assert!(
+                rect.min.x >= large.min.x - 0.5 && rect.max.x <= large.max.x + 0.5,
+                "`{text}` stays inside the enlarged window horizontally: {rect:?} in {large:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn picker_text_is_left_aligned_in_both_themes() {
+        let catalogue = long_board_catalogue();
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.set_theme(preference);
+            crate::set_language(&context, Lang::En);
+            let scene = screen();
+            let mut source = crate::material_picker::BoardSource::default();
+            let rows = source.rows(&catalogue, None, "");
+            let mut picker = ItemPicker::default();
+            picker.open(Some(rows[0].id));
+            let mut frame = |picker: &mut ItemPicker| -> Vec<(String, Rect)> {
+                let mut output =
+                    context.run_ui(egui::RawInput { screen_rect: Some(scene), ..Default::default() }, |ui| {
+                        let _ = picker.show(ui.ctx(), &catalogue, scene, &mut source);
+                    });
+                output.textures_delta.clear();
+                painted_text_rects(&output.shapes)
+            };
+            let _ = frame(&mut picker);
+            let texts = frame(&mut picker);
+            let rect_of = |word: &str| -> Rect {
+                texts
+                    .iter()
+                    .find(|(text, _)| text == word)
+                    .map(|(_, rect)| *rect)
+                    .unwrap_or_else(|| panic!("`{word}` is drawn in {preference:?}: {texts:?}"))
+            };
+            let oak = rect_of("Oak");
+            let long_row = texts
+                .iter()
+                .find(|(text, _)| text.starts_with("Oak veneered chipboard with very long"))
+                .map(|(_, rect)| *rect)
+                .expect("the long row draws its name");
+            assert!(
+                (oak.min.x - long_row.min.x).abs() <= 0.75,
+                "every row name starts at one left edge in {preference:?}: {:?} vs {:?}",
+                oak.min,
+                long_row.min
+            );
+            let kind = rect_of("Kind");
+            let preview = |word: &str| -> Option<Rect> {
+                texts
+                    .iter()
+                    .filter(|(text, _)| text == word)
+                    .map(|(_, rect)| *rect)
+                    .find(|rect| (rect.min.x - kind.min.x).abs() <= 0.75)
+            };
+            let name = texts
+                .iter()
+                .filter(|(text, _)| text == "Oak")
+                .map(|(_, rect)| *rect)
+                .find(|rect| rect.min.x > kind.min.x)
+                .expect("the preview names the highlighted board beside its swatch");
+            let value = preview("Chipboard").expect("the preview value sits beside its caption");
+            assert!(
+                (kind.min.x - value.min.x).abs() <= 0.75,
+                "preview captions and values share one left edge in {preference:?}: {:?} {:?}",
+                kind.min,
+                value.min
+            );
+            assert!(
+                name.min.x > kind.min.x && name.min.x <= kind.min.x + 30.0,
+                "the preview name sits at the left of its swatch row in {preference:?}: {:?} vs {:?}",
+                name.min,
+                kind.min
+            );
+            let picker_rect = picker.rect().expect("the picker rect");
+            let left = picker_rect.min.x + MARGIN + FRAME_STROKE;
+            let thickness = rect_of("Thickness");
+            assert!(
+                (thickness.min.x - left).abs() <= 1.0,
+                "the filter bar's labels start at the left margin in {preference:?}: {:?} vs {left}",
+                thickness.min
+            );
+        }
+    }
+
+    fn source_picker_rect<S: PickerSource>(
+        catalogue: &Catalogue,
+        source: &mut S,
+        lang: Lang,
+    ) -> (Rect, Vec<(String, Rect)>) {
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, lang);
+        let scene = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let mut picker = ItemPicker::default();
+        picker.open(None);
+        let mut frame = || -> (Rect, Vec<(String, Rect)>) {
+            let mut output = context.run_ui(egui::RawInput { screen_rect: Some(scene), ..Default::default() }, |ui| {
+                let _ = picker.show(ui.ctx(), catalogue, scene, source);
+            });
+            output.textures_delta.clear();
+            (picker.rect().expect("the picker drew a rectangle"), painted_text_rects(&output.shapes))
+        };
+        let _ = frame();
+        frame()
+    }
+
+    #[test]
+    fn every_picker_source_keeps_the_fixed_window_and_its_text_inside() {
+        let catalogue = directory();
+        for lang in [Lang::En, Lang::Ru] {
+            let mut board = crate::material_picker::BoardSource::default();
+            let (rect, texts) = source_picker_rect(&catalogue, &mut board, lang);
+            assert_eq!((rect.width(), rect.height()), (DEFAULT_WIDTH, DEFAULT_HEIGHT), "board picker in {lang:?}");
+            for (text, text_rect) in &texts {
+                assert!(
+                    text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
+                    "board text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
+                );
+            }
+            let mut banding = BandingSource::default();
+            let (rect, texts) = source_picker_rect(&catalogue, &mut banding, lang);
+            assert_eq!((rect.width(), rect.height()), (DEFAULT_WIDTH, DEFAULT_HEIGHT), "banding picker in {lang:?}");
+            assert!(texts.iter().any(|(text, _)| text.contains("edge") || text.contains("кром")), "{texts:?}");
+            for (text, text_rect) in &texts {
+                assert!(
+                    text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
+                    "banding text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
+                );
+            }
+            let mut cutter = ToolSource::of_class(ToolClass::Router);
+            let (rect, texts) = source_picker_rect(&catalogue, &mut cutter, lang);
+            assert_eq!((rect.width(), rect.height()), (DEFAULT_WIDTH, DEFAULT_HEIGHT), "cutter picker in {lang:?}");
+            assert!(texts.iter().any(|(text, _)| text.contains("straight") || text.contains("мм")));
+            for (text, text_rect) in &texts {
+                assert!(
+                    text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
+                    "cutter text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
+                );
+            }
+            let mut fastener = FastenerSource::default();
+            let (rect, texts) = source_picker_rect(&catalogue, &mut fastener, lang);
+            assert_eq!((rect.width(), rect.height()), (DEFAULT_WIDTH, DEFAULT_HEIGHT), "fastener picker in {lang:?}");
+            assert!(texts.iter().any(|(text, _)| text.to_lowercase().contains("dowel")));
+            for (text, text_rect) in &texts {
+                assert!(
+                    text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
+                    "fastener text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_narrowest_window_with_the_long_filter_bar_stays_inside_its_bounds() {
+        let catalogue = long_board_catalogue();
+        for (lang, preference) in [(Lang::Ru, egui::ThemePreference::Light), (Lang::En, egui::ThemePreference::Dark)] {
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.set_theme(preference);
+            crate::set_language(&context, lang);
+            let scene = screen();
+            let mut source = crate::material_picker::BoardSource::default();
+            let mut picker = ItemPicker::default();
+            picker.open(None);
+            picker.size = Vec2::new(MIN_WIDTH, MIN_HEIGHT);
+            let mut frame = || -> (Rect, Vec<(String, Rect)>) {
+                let mut output =
+                    context.run_ui(egui::RawInput { screen_rect: Some(scene), ..Default::default() }, |ui| {
+                        let _ = picker.show(ui.ctx(), &catalogue, scene, &mut source);
+                    });
+                output.textures_delta.clear();
+                (picker.rect().expect("the picker drew a rectangle"), painted_text_rects(&output.shapes))
+            };
+            let _ = frame();
+            let (rect, texts) = frame();
+            assert_eq!(
+                (rect.width(), rect.height()),
+                (MIN_WIDTH, MIN_HEIGHT),
+                "the narrowest window keeps its exact size in {lang:?}/{preference:?}: {rect:?}"
+            );
+            for (text, text_rect) in &texts {
+                assert!(
+                    text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
+                    "narrow text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
+                );
+            }
+        }
     }
 }

@@ -153,16 +153,23 @@ fn body(ui: &mut Ui, picker: &mut ClassPicker, current: ClassCode, rows: &[Class
 }
 
 /// One clickable row: indented by its tree level and marked when it is the current class.
+///
+/// The button is drawn in a left-aligned vertical child so its text sits at the row's left edge
+/// inside the fixed popup width (a horizontal parent would centre the text in egui's button style).
 fn class_row(ui: &mut Ui, depth: u8, text: &str, code: ClassCode, current: ClassCode, scroll: &mut bool) -> bool {
     ui.horizontal(|ui| {
         ui.add_space(f32::from(depth) * INDENT);
-        let width = ui.available_width();
-        let response = ui.add(
-            Button::new(RichText::new(text))
-                .selected(code == current)
-                .truncate()
-                .min_size(Vec2::new(width, ROW_HEIGHT)),
-        );
+        let width = ui.available_width().max(0.0);
+        let response = ui
+            .allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), egui::Layout::top_down(Align::LEFT), |ui| {
+                ui.add(
+                    Button::new(RichText::new(text))
+                        .selected(code == current)
+                        .truncate()
+                        .min_size(Vec2::new(width, ROW_HEIGHT)),
+                )
+            })
+            .inner;
         if code == current {
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
@@ -184,7 +191,12 @@ fn class_row(ui: &mut Ui, depth: u8, text: &str, code: ClassCode, current: Class
 fn family_caption(ui: &mut Ui, family: &ClassRow, lang: Lang) {
     let code = ClassCode::from_code(family.code()).map(|code| code.to_string()).unwrap_or_default();
     ui.add_space(4.0);
-    ui.label(RichText::new(format!("{code}   {}", family.label().text(lang))).strong().color(theme::text_dim(ui)));
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("{code}   {}", family.label().text(lang))).strong().color(theme::text_dim(ui)),
+        )
+        .wrap(),
+    );
 }
 
 /// The families and classes a query leaves visible, in registry order.
@@ -533,5 +545,168 @@ mod tests {
         let family = visible_rows(model::registry(), "Интерьер", Lang::Ru);
         assert_eq!(family.first().map(|family| family.family.slug()), Some("interior"));
         assert_eq!(family.first().map(|family| family.classes.len()), Some(6), "six interior classes");
+    }
+
+    fn painted_text_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    out.push((text.galley.text().to_owned(), rect));
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_class_picker_rows_are_left_aligned_and_stay_within_its_width() {
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.set_theme(preference);
+            crate::set_language(&ctx, Lang::En);
+            let mut picker = ClassPicker::default();
+            picker.start();
+            let mut texts = Vec::new();
+            let mut area = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let anchor = ui.add(Button::new("Class"));
+                        let _ = picker.show(ui, &anchor, ClassCode::UNCLASSIFIED, model::registry());
+                    },
+                );
+                texts = painted_text_rects(&output.shapes);
+                area = ctx.memory(|memory| memory.area_rect(egui::Id::unique("properties.class_picker")));
+                output.textures_delta.clear();
+            }
+            let area = area.expect("the popup area drew");
+            assert!(
+                area.width() <= WIDTH + 16.0,
+                "the popup stays near its approved width in {preference:?}: {area:?}"
+            );
+            for (text, rect) in &texts {
+                if *text == "Class" {
+                    continue;
+                }
+                assert!(
+                    rect.min.x >= area.min.x - 0.5 && rect.max.x <= area.max.x + 0.5,
+                    "class picker text `{text}` stays inside the popup in {preference:?}: {rect:?} in {area:?}"
+                );
+            }
+            let rows = visible_rows(model::registry(), "", Lang::En);
+            let codes: Vec<(ClassCode, u8)> = rows
+                .iter()
+                .flat_map(|family| family.classes.iter().map(|(row, depth)| (*row, *depth)))
+                .filter_map(|(row, depth)| Some((ClassCode::from_code(row.code())?, depth)))
+                .collect();
+            let depth_one: Vec<String> =
+                codes.iter().filter(|(_, depth)| *depth == 1).take(2).map(|(code, _)| format!("{code}   ")).collect();
+            let depth_two = codes
+                .iter()
+                .find(|(_, depth)| *depth == 2)
+                .map(|(code, _)| format!("{code}   "))
+                .expect("the registry has a variant row");
+            let x_of = |prefix: &str| -> f32 {
+                texts.iter().find(|(text, _)| text.starts_with(prefix)).map(|(_, rect)| rect.min.x).unwrap_or_else(
+                    || {
+                        panic!(
+                            "the row `{prefix}` is drawn in {preference:?}: {:?}",
+                            texts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>()
+                        )
+                    },
+                )
+            };
+            assert!(depth_one.len() == 2, "two type rows are listed");
+            let first = x_of(&depth_one[0]);
+            let second = x_of(&depth_one[1]);
+            let nested = x_of(&depth_two);
+            assert!(
+                (first - second).abs() <= 0.75,
+                "two rows of one depth share one left edge in {preference:?}: {first} vs {second}"
+            );
+            assert!(
+                nested > first + 6.0,
+                "a nested class is indented left-aligned below its type in {preference:?}: {nested} vs {first}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_class_picker_focuses_search_and_enter_takes_the_first_match() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut picker = ClassPicker::default();
+        picker.start();
+        let mut chosen = None;
+        let frame = |picker: &mut ClassPicker, events: Vec<egui::Event>, chosen: &mut Option<ClassCode>| {
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let anchor = ui.add(Button::new("Class"));
+                    *chosen = picker.show(ui, &anchor, ClassCode::UNCLASSIFIED, model::registry());
+                });
+            let drawn = drawn_text(&output.shapes);
+            output.textures_delta.clear();
+            drawn
+        };
+        frame(&mut picker, vec![], &mut chosen);
+        // The search field requested focus on open, so typed text reaches its query.
+        frame(&mut picker, vec![egui::Event::Text("faucet".to_owned())], &mut chosen);
+        assert_eq!(picker.query, "faucet", "typing lands in the focused search field");
+        let texts = frame(&mut picker, vec![], &mut chosen);
+        assert!(texts.iter().any(|text| text.contains("faucet")), "the filtered row is drawn: {texts:?}");
+        frame(
+            &mut picker,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut chosen,
+        );
+        let faucet = model::registry().iter().find(|row| row.slug() == "faucet").expect("the faucet class");
+        assert_eq!(
+            chosen.and_then(|code| model::registry()
+                .iter()
+                .find(|row| row.code() == code.value())
+                .map(|row| row.slug().to_owned())),
+            Some("faucet".to_owned()),
+            "Enter takes the first matching class: {faucet:?}"
+        );
+        assert!(!picker.open, "a chosen class closes the picker");
+
+        // An unmatched query says so instead of drawing an empty tree.
+        let mut empty = ClassPicker::default();
+        empty.start();
+        empty.query = "zzzz-no-such-class".to_owned();
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let anchor = ui.add(Button::new("Class"));
+            let _ = empty.show(ui, &anchor, ClassCode::UNCLASSIFIED, model::registry());
+        });
+        let empty_texts = drawn_text(&output.shapes);
+        output.textures_delta.clear();
+        assert!(
+            empty_texts.iter().any(|text| text == Message::ClassPickerNoMatch.text(Lang::En)),
+            "the empty tree says no class matches: {empty_texts:?}"
+        );
     }
 }
