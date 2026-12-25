@@ -56,6 +56,7 @@ mod profile;
 mod profile_member;
 mod project;
 mod properties;
+mod prototype;
 mod query;
 mod side;
 mod sweep;
@@ -177,6 +178,12 @@ pub use properties::{
     SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
     SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
     SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+};
+pub use prototype::{
+    Formula, FormulaUnit, MAX_FORMULA_DEPTH, MAX_FORMULA_NODES, MAX_PARAMS_DEPTH, MAX_PROTOTYPE_DERIVED,
+    MAX_PROTOTYPE_KEY_CHARS, MAX_PROTOTYPE_NAME_CHARS, MAX_PROTOTYPE_NUMBER, MAX_PROTOTYPE_PARAMETERS,
+    MAX_PROTOTYPE_STEPS, MechanismBinding, Numeric, PROTOTYPE_SCHEMA, Prototype, PrototypeDerived, PrototypeError,
+    PrototypeParameter, PrototypeParameterType, PrototypeStep, PrototypeValue,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;

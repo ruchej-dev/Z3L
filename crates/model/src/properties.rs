@@ -103,7 +103,8 @@ pub const SOURCE_NAME: &str = "source.name";
 ///
 /// Stored in the reserved [`SYSTEM_PROTOTYPE_KIND`] key as one stable word, so the document names
 /// the role of the instance without the prototype library that holds its recipe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PrototypeKind {
     /// Builds the case, its named planes, its sections and its front layout.
     Case,
