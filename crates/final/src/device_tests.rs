@@ -266,6 +266,11 @@ fn the_rt_integrator_variant_parses_as_wgsl_before_any_device_sees_it() {
     assert!(source.contains("@group(2) @binding(0) var scene_tlas: acceleration_structure;"));
     assert!(source.contains("fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {"));
     assert!(source.contains("fn trace_any_hit(ray: Ray, t_max: f32) -> bool {"));
+    assert!(source.contains("fn visibility_transport("), "the RT visibility path replaces the software loop");
+    assert!(
+        source.contains("RAY_FLAG_TERMINATE_ON_FIRST_HIT"),
+        "the opaque shadow path asks one terminate-on-first-hit query"
+    );
     assert!(!source.contains("\nfn trace_template("), "the software traversal is not duplicated");
     let module = naga::front::wgsl::parse_str(&source).expect("the RT integrator is valid WGSL");
     let mut validator =
@@ -8270,6 +8275,230 @@ fn the_rt_integrator_matches_the_software_bvh_on_a_small_frame() {
         mean
     );
     assert!(max <= 1.0e-2 && mean <= 1.0e-4, "RT and software frames differ: max {max}, mean {mean}");
+}
+
+/// One raw linear frame on one backend with one bounce (Y86), so a shadow measurement can isolate
+/// direct light from the panes.
+fn rt_render_backend_bounces_one(
+    tracer: &mut Tracer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    backend: crate::TraceBackend,
+) -> (Vec<[f32; 3]>, std::time::Duration) {
+    assert!(
+        tracer.set_trace_backend(backend),
+        "backend {} was refused",
+        match backend {
+            crate::TraceBackend::Software => "software BVH",
+            crate::TraceBackend::RayQuery => "hardware ray query",
+        }
+    );
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.retire = false;
+    watch.bounces = 1;
+    let accumulation =
+        tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the backend renders the frame");
+    (linear_of(&accumulation), tracer.last_timing().trace())
+}
+
+/// The largest and mean absolute per-channel difference between two linear pictures (Y86).
+fn rt_parity_difference(left: &[[f32; 3]], right: &[[f32; 3]]) -> (f32, f64) {
+    assert_eq!(left.len(), right.len(), "two backends must draw the same picture");
+    let mut max = 0.0f32;
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (a, b) in left.iter().zip(right) {
+        for channel in 0..3 {
+            let difference = (a[channel] - b[channel]).abs();
+            max = max.max(difference);
+            sum += f64::from(difference);
+            count += 1;
+        }
+    }
+    (max, sum / count.max(1) as f64)
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_opaque_shadow_queries_match_the_software_bvh_for_sun_and_area_lights() {
+    // Y86: a scene with no glass takes the terminate-on-first-hit shadow query for both the key sun
+    // and an area light, and must match the software any-hit traversal pixel for pixel.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the RT opaque shadows on");
+        return;
+    };
+    let mut frame = dark();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1_200.0, -1_200.0, 1_200.0, 1_200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    frame.push(Drawable::new(id(2), plate(-100.0, -100.0, 100.0, 100.0, 500.0), DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0]));
+    frame.lighting.key_direction = DVec3::new(0.5, 0.0, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(800.0, 0.0, 1_000.0),
+        half_width: DVec3::new(100.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 100.0, 0.0),
+        color: [1.0; 3],
+        power: 1_000.0,
+        portal: None,
+    });
+    let camera = look_at(DVec3::new(-200.0, 0.0, 3_000.0), DVec3::new(-200.0, 0.0, 0.0), DVec3::Y)
+        .with_projection(scene::Projection::Orthographic { height: 2_200.0 });
+    let request = Request::new(48, 48, 32).expect("a small opaque shadow frame");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    if !tracer.rt_integrator_available() {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    tracer.prepare(&device, &frame, 861).expect("the opaque shadow frame uploads");
+    let (software, software_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::Software);
+    let (rt, rt_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::RayQuery);
+    let (max, mean) = rt_parity_difference(&software, &rt);
+    println!(
+        "Y86 opaque shadows 48x48 32spp: software {software_time:?}, RT {rt_time:?}, max abs diff {max:.6}, mean abs diff {mean:.6}"
+    );
+    assert!(max <= 1.0e-2 && mean <= 1.0e-4, "opaque RT shadows differ from software: max {max}, mean {mean}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_glass_shadow_queries_match_the_software_bvh_across_thin_and_thick_panes() {
+    // Y86: a scene with glass walks repeated closest-hit queries along one ray, advancing `tmin`
+    // past each interface. A sub-millimetre pane beside a 16 mm tinted pane exercises the
+    // self-intersection advance and multiple panels, and an opaque blocker among them must still
+    // stop the shadow. The RT frame must match the software BVH and the glass must darken the
+    // floor compared with the same frame without panes.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the RT glass shadows on");
+        return;
+    };
+    let mut plain = dark();
+    plain.push(Drawable::new(id(1), plate(-5000.0, -5000.0, 5000.0, 5000.0, 0.0), DMat4::IDENTITY, [1.0; 4]));
+    plain.lighting.key_direction = DVec3::new(0.4, 0.2, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    plain.lighting.key_color = [0.7; 3];
+    plain.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, 1_200.0),
+        half_width: DVec3::new(150.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 150.0, 0.0),
+        color: [1.0; 3],
+        power: 150.0,
+        portal: None,
+    });
+    plain.push(Drawable::new(id(2), plate(-100.0, -100.0, 100.0, 100.0, 700.0), DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0]));
+    let mut glazed = plain.clone();
+    let thin = scene::Surface {
+        roughness: 0.0,
+        ior: 1.5,
+        transmission: 1.0,
+        absorption: [0.004, 0.002, 0.001],
+        ..scene::Surface::MATTE
+    };
+    let thick = scene::Surface {
+        roughness: 0.0,
+        ior: 1.5,
+        transmission: 1.0,
+        absorption: [0.0015, 0.001, 0.0008],
+        ..scene::Surface::MATTE
+    };
+    for drawable in slab(200.0, 0.5, thin) {
+        glazed.push(drawable);
+    }
+    for drawable in slab(230.0, 16.0, thick) {
+        glazed.push(drawable);
+    }
+    let camera = look_at(DVec3::new(0.0, 0.0, 100.0), DVec3::new(0.0, 0.0, 0.0), DVec3::Y)
+        .with_projection(scene::Projection::Orthographic { height: 1_000.0 });
+    let request = Request::new(48, 32, 32).expect("a small glass shadow frame");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    if !tracer.rt_integrator_available() {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    tracer.prepare(&device, &plain, 862).expect("the bare floor frame uploads");
+    let (bare, _) = rt_render_backend_bounces_one(
+        &mut tracer,
+        &device,
+        &queue,
+        &plain,
+        camera,
+        request,
+        crate::TraceBackend::Software,
+    );
+    tracer.prepare(&device, &glazed, 863).expect("the glazed frame uploads");
+    let (software, software_time) = rt_render_backend_bounces_one(
+        &mut tracer,
+        &device,
+        &queue,
+        &glazed,
+        camera,
+        request,
+        crate::TraceBackend::Software,
+    );
+    let (rt, rt_time) = rt_render_backend_bounces_one(
+        &mut tracer,
+        &device,
+        &queue,
+        &glazed,
+        camera,
+        request,
+        crate::TraceBackend::RayQuery,
+    );
+    let (max, mean) = rt_parity_difference(&software, &rt);
+    let bare_mean = picture_mean(&bare);
+    let glass_mean = picture_mean(&software);
+    println!(
+        "Y86 glass shadows 48x32 32spp: bare {bare_mean:?}, glazed {glass_mean:?}; software {software_time:?}, RT {rt_time:?}, max abs diff {max:.6}, mean abs diff {mean:.6}"
+    );
+    assert!(bare_mean[0] > 1.0e-3, "the unglazed floor is lit: {bare_mean:?}");
+    assert!(
+        glass_mean[0] < bare_mean[0] * 0.9 && glass_mean[0] > bare_mean[0] * 0.1,
+        "the panes dim and tint the floor without blacking it out: {glass_mean:?} against {bare_mean:?}"
+    );
+    assert!(max <= 1.0e-2 && mean <= 1.0e-4, "glass RT shadows differ from software: max {max}, mean {mean}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_portal_and_emitter_shadows_match_the_software_bvh() {
+    // Y42/Y37 regression: a portal-lit room and an emitting face ask the same visibility queries
+    // through the RT terminate-on-first-hit path; the two backends must agree.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the RT portal shadows on");
+        return;
+    };
+    let opening = scene::Portal::rectangle(DVec3::ZERO, DVec3::new(250.0, 0.0, 0.0), DVec3::new(0.0, 250.0, 0.0));
+    let (mut frame, camera) = portal_room(Some(opening), 100.0);
+    frame.push(
+        Drawable::new(id(20), sheet(300.0, false), DMat4::from_translation(DVec3::new(0.0, 0.0, -250.0)), [0.0; 4])
+            .with_surface(emitting(2.0, 0.0)),
+    );
+    let request = Request::new(32, 24, 32).expect("a small portal shadow frame");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    if !tracer.rt_integrator_available() {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    tracer.prepare(&device, &frame, 864).expect("the portal frame uploads");
+    let (software, software_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::Software);
+    let (rt, rt_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::RayQuery);
+    let (max, mean) = rt_parity_difference(&software, &rt);
+    println!(
+        "Y86 portal/emitter shadows 32x24 32spp: software {software_time:?}, RT {rt_time:?}, max abs diff {max:.6}, mean abs diff {mean:.6}"
+    );
+    assert!(picture_mean(&software)[0] > 1.0e-4, "the portal and emitter light the room");
+    assert!(max <= 1.0e-2 && mean <= 1.0e-4, "portal/emitter RT shadows differ from software: max {max}, mean {mean}");
 }
 
 #[ignore = "heavy GPU probe; run with `cargo test -p final --lib the_rt_integrator_ab_probe -- --ignored --nocapture`"]

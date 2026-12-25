@@ -1184,6 +1184,72 @@ fn trace_any_hit(ray: Ray, t_max: f32) -> bool {
     return false;
 }
 
+// How much light survives the segment from `origin` along `direction` to `distance`: the software
+// traversal's shadow and pane loop (Y77). A scene with no transmissive pane asks `trace_any_hit`; a
+// scene with glass walks the interfaces with repeated closest-hit traces and accumulates Fresnel and
+// Beer-Lambert absorption (Y86).
+fn visibility_transport(
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    distance: f32,
+    inside: bool,
+    absorption: vec3<f32>,
+) -> vec3<f32> {
+    var through = vec3<f32>(1.0);
+    // No transmissive pane in the frame: the shadow segment is an opaque any-hit test, so no hit
+    // face, normal or material is built at all (Y77).
+    if (camera.scene_flags.x == 0u) {
+        if (!(distance > T_MIN)) {
+            return through;
+        }
+        let ray = make_ray(origin, direction);
+        return select(through, vec3<f32>(0.0), trace_any_hit(ray, distance));
+    }
+    var within = inside;
+    var tint = absorption;
+    // How much longer the refracted path inside the slab is than the straight chord between the two
+    // faces. A ray that starts inside already travels along the refracted direction, so its ratio is
+    // one until it crosses a new interface.
+    var scale = 1.0;
+    var travelled = 0.0;
+    for (var step = 0u; step < 32u; step = step + 1u) {
+        let remaining = distance - travelled;
+        if (!(remaining > T_MIN)) {
+            return through;
+        }
+        let ray = make_ray(origin + direction * travelled, direction);
+        let hit = trace(ray, remaining, false);
+        if (hit.t <= 0.0) {
+            return through;
+        }
+        if (within) {
+            through = through * exp(-tint * hit.t * scale);
+        }
+        let position = origin + direction * (travelled + hit.t);
+        let face = hit_face(hit);
+        let material = material_of(face, position);
+        if (!is_pane(material)) {
+            return vec3<f32>(0.0);
+        }
+        let cosine = clamp(-dot(hit.normal, direction), 0.0, 1.0);
+        // `intersect_face` turns every normal to face the ray, so this is the angle between the ray
+        // and the pane on either side. The shadow ray is not bent: both interfaces are priced at
+        // that same angle, which is the entry angle a parallel slab returns the beam at.
+        let reflectance = fresnel_dielectric_rgb(cosine, material, false);
+        through = through * material.transmission * (vec3<f32>(1.0) - reflectance);
+        if (!within) {
+            tint = material.absorption;
+            let ratio = max(material.ior, 1.0);
+            let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
+            let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
+            scale = cosine / max(cos_t, 1.0e-6);
+        }
+        within = !within;
+        travelled = travelled + hit.t;
+    }
+    return vec3<f32>(0.0);
+}
+
 // Z3L_TRACE_SOFTWARE_END
 // ---------------------------------------------------------------------------------------------------
 // The lobes: `bsdf.rs`, word for word.
@@ -2481,59 +2547,7 @@ fn visibility(
     inside: bool,
     absorption: vec3<f32>,
 ) -> vec3<f32> {
-    var through = vec3<f32>(1.0);
-    // No transmissive pane in the frame: the shadow segment is an opaque any-hit test, so no hit
-    // face, normal or material is built at all (Y77).
-    if (camera.scene_flags.x == 0u) {
-        if (!(distance > T_MIN)) {
-            return note_visibility(through);
-        }
-        let ray = make_ray(origin, direction);
-        return note_visibility(select(through, vec3<f32>(0.0), trace_any_hit(ray, distance)));
-    }
-    var within = inside;
-    var tint = absorption;
-    // How much longer the refracted path inside the slab is than the straight chord between the two
-    // faces. A ray that starts inside already travels along the refracted direction, so its ratio is
-    // one until it crosses a new interface.
-    var scale = 1.0;
-    var travelled = 0.0;
-    for (var step = 0u; step < 32u; step = step + 1u) {
-        let remaining = distance - travelled;
-        if (!(remaining > T_MIN)) {
-            return note_visibility(through);
-        }
-        let ray = make_ray(origin + direction * travelled, direction);
-        let hit = trace(ray, remaining, false);
-        if (hit.t <= 0.0) {
-            return note_visibility(through);
-        }
-        if (within) {
-            through = through * exp(-tint * hit.t * scale);
-        }
-        let position = origin + direction * (travelled + hit.t);
-        let face = hit_face(hit);
-        let material = material_of(face, position);
-        if (!is_pane(material)) {
-            return note_visibility(vec3<f32>(0.0));
-        }
-        let cosine = clamp(-dot(hit.normal, direction), 0.0, 1.0);
-        // `intersect_face` turns every normal to face the ray, so this is the angle between the ray
-        // and the pane on either side. The shadow ray is not bent: both interfaces are priced at
-        // that same angle, which is the entry angle a parallel slab returns the beam at.
-        let reflectance = fresnel_dielectric_rgb(cosine, material, false);
-        through = through * material.transmission * (vec3<f32>(1.0) - reflectance);
-        if (!within) {
-            tint = material.absorption;
-            let ratio = max(material.ior, 1.0);
-            let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
-            let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
-            scale = cosine / max(cos_t, 1.0e-6);
-        }
-        within = !within;
-        travelled = travelled + hit.t;
-    }
-    return note_visibility(vec3<f32>(0.0));
+    return note_visibility(visibility_transport(origin, direction, distance, inside, absorption));
 }
 
 // The medium a shadow ray leaves a vertex through: air, or the glass the path currently sits in.
