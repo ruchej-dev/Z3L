@@ -25,6 +25,7 @@ use model::{
     Geometry, GeometryKind, Id, Leftover, NicheRefusal, Node, NodeEntry, NodeQuery, Panel, Project, Sight,
     StructuralKind,
 };
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -811,7 +812,7 @@ fn nodes(session: &Session, filter: &NodeFilter) -> Result<Value, QueryError> {
     }
     let mut total = 0_u64;
     let mut counts = [0_u64; 5];
-    let mut rows = Vec::new();
+    let mut selected = Vec::new();
     for entry in project.node_entries() {
         if !node_matches(project, &entry, filter, group) {
             continue;
@@ -823,10 +824,13 @@ fn nodes(session: &Session, filter: &NodeFilter) -> Result<Value, QueryError> {
         {
             *count = count.saturating_add(1);
         }
-        if u64::try_from(rows.len()).unwrap_or(u64::MAX) < u64::from(limit) {
-            rows.push(node_row(project, &entry));
+        if u64::try_from(selected.len()).unwrap_or(u64::MAX) < u64::from(limit) {
+            selected.push(entry);
         }
     }
+    // Every row's derived counts are independent of its neighbours, so a report over many bodies
+    // evaluates them in parallel; the collect keeps the document's own node order.
+    let rows: Vec<Value> = selected.into_par_iter().map(|entry| node_row(project, &entry)).collect();
     let mut summary = Map::new();
     for (class, count) in Leftover::ALL.iter().zip(counts) {
         summary.insert(class.count_key().to_owned(), Value::from(count));

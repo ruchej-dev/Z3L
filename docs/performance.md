@@ -1459,3 +1459,26 @@ visible result is checked by the offscreen shots `target/ui-shots/ambient-occlus
 `ambient-occlusion-open.png`, `shadow-map-shelf.png` and `shadow-map-open.png` (AO darkens the
 right-angle corner while the far half of the same board stays unchanged; PCF softens the shelf
 penumbra).
+
+### 1.26 Parallel independent bodies and content-addressed evaluation (M73)
+
+`mesh::evaluate_geometry_batch` evaluates independent object bodies with Rayon, one kernel per
+worker and one result slot per input, so the answer keeps the input order. `EvaluationCache` also
+keeps a content-addressed table beside its per-node entries: a payload is hashed canonically, the
+full payload is verified before a hit is accepted (so a hash collision only makes a larger bucket),
+and two nodes with equal parameters — twin boards, repeated spheres — reuse one derived body.
+`ContentCache` and its deterministic FNV-1a digest live in `param`; the engine's node report builds
+its rows in parallel and keeps the document order.
+
+Dev profile, 2026-12-25, 32 independent spheres of radius 8–39 mm at 64×32 facets on 16 workers;
+probe `parallel_bodies_are_measured_against_the_sequential_loop` (`crates/mesh/src/lib.rs`, run with
+`cargo test -p mesh --lib parallel_bodies_are_measured -- --ignored --nocapture`):
+
+| 32 spheres, dev profile | wall |
+|---|---|
+| sequential evaluation through one kernel/cache | 153.5 ms |
+| `evaluate_geometry_batch` (16 workers) | **20.1 ms** (7.6×) |
+
+The result is deterministic (`a_parallel_batch_is_deterministic_and_matches_the_sequential_order`);
+the content cache is verified by `equal_panels_share_one_content_addressed_derivation_and_changed_content_does_not`
+and the collision-safe key by `a_digest_collision_keeps_both_keys_apart` in `param`.

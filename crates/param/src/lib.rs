@@ -38,6 +38,7 @@ use units::Length;
 
 mod bend;
 mod constructive;
+mod content;
 mod loft;
 mod machining;
 mod primitive;
@@ -49,6 +50,7 @@ mod sweep;
 
 pub use bend::deform_bent_mesh;
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
+pub use content::{ContentCache, ContentDigest, ContentHasher};
 pub use loft::build_loft_mesh;
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};

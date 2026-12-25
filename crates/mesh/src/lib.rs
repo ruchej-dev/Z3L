@@ -33,9 +33,10 @@ use model::{
     Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{
-    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with,
-    build_profile_member_mesh, deform_bent_mesh,
+    BandSource, ContentCache, ContentDigest, ContentHasher, EdgeBandProfile, ParamError, build_constructive_mesh,
+    build_panel_parts_with, build_profile_member_mesh, deform_bent_mesh,
 };
+use serde::Serialize;
 use thiserror::Error;
 use units::Length;
 
@@ -564,6 +565,24 @@ impl NodeGeometry {
     pub fn is_empty(&self) -> bool {
         self.body.is_none() && self.bands.is_empty() && self.polylines.is_empty()
     }
+
+    /// Copies this geometry into its own allocations, so a node that reuses a content-addressed
+    /// derivation still owns the mesh a copies-mode array or an independent board expects
+    /// ([`EvaluationCache`] shares the derivation, never the mutable identity of a copy).
+    fn detached(&self) -> Self {
+        Self {
+            body: self.body.as_deref().map(|mesh| Arc::new(mesh.clone())),
+            body_bounds: self.body_bounds,
+            body_edges: self.body_edges.clone(),
+            body_all_edges: self.body_all_edges.clone(),
+            bands: self.bands.iter().map(|mesh| Arc::new(mesh.as_ref().clone())).collect(),
+            band_bounds: self.band_bounds.clone(),
+            band_edges: self.band_edges.clone(),
+            band_all_edges: self.band_all_edges.clone(),
+            band_materials: self.band_materials.clone(),
+            polylines: self.polylines.iter().map(|points| Arc::from(points.as_ref().to_vec())).collect(),
+        }
+    }
 }
 
 /// The inputs a panel mesh was derived from.
@@ -572,7 +591,7 @@ impl NodeGeometry {
 /// on and compares it on the next pass. The catalogue reaches the mesh through the resolved
 /// thickness and the resolved band profiles, which are recorded by asking the same closure the
 /// evaluation used, so a material swap rebuilds the panels that use it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct PanelInputs {
     outline: PanelOutline,
     nominal_size: PanelNominalSize,
@@ -658,13 +677,71 @@ impl PanelInputs {
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
             && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
     }
+
+    /// The content digest of these inputs, computed from their canonical serialized form.
+    ///
+    /// A panel whose features describe the same body has the same digest whatever node carries it,
+    /// so one cached mesh answers every equal board. Serialization failure falls back to a shared
+    /// constant digest: the content cache verifies the full key either way, so a fallback only
+    /// prices every such board into one bucket rather than returning a wrong body.
+    fn content_digest(&self) -> ContentDigest {
+        #[derive(Serialize)]
+        struct Content<'a> {
+            outline: &'a PanelOutline,
+            nominal_size: PanelNominalSize,
+            trims: PanelTrims,
+            machining: &'a [Machining],
+            edge_banding: &'a [EdgeBanding],
+            corner_banding: &'a [CornerBanding],
+            ring_banding: &'a [RingBanding],
+            band_order: &'a [SegmentSource],
+            bevels: &'a [EdgeBevel],
+            edge_profiles: &'a [EdgeProfile],
+            bend: Option<BentForm>,
+            thickness: Length,
+            profiles: Vec<(ItemId, bool, Length, Length, [Length; 2])>,
+            cutters: &'a [(ItemId, Option<Length>)],
+        }
+        let content = Content {
+            outline: &self.outline,
+            nominal_size: self.nominal_size,
+            trims: self.trims,
+            machining: &self.machining,
+            edge_banding: &self.edge_banding,
+            corner_banding: &self.corner_banding,
+            ring_banding: &self.ring_banding,
+            band_order: &self.band_order,
+            bevels: &self.bevels,
+            edge_profiles: &self.edge_profiles,
+            bend: self.bend,
+            thickness: self.thickness,
+            profiles: self
+                .profiles
+                .iter()
+                .map(|(spec, profile)| {
+                    (
+                        spec.material(),
+                        spec.included_in_size(),
+                        spec.last_known_thickness(),
+                        spec.last_known_width(),
+                        [profile.thickness(), profile.width()],
+                    )
+                })
+                .collect(),
+            cutters: &self.cutters,
+        };
+        match serde_json::to_vec(&content) {
+            Ok(bytes) => ContentDigest::of_bytes(&bytes),
+            Err(_) => ContentDigest::of_bytes(b"panel-inputs"),
+        }
+    }
 }
 
 /// The document payload a derived mesh came from.
 ///
 /// A panel's inputs are boxed: they carry every feature the derivation reads and are several times
 /// the size of the next payload, and one store per rebuilt panel does not care about the allocation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Payload {
     Panel(Box<PanelInputs>),
     Mesh(model::MeshAsset),
@@ -673,6 +750,117 @@ enum Payload {
     Profile(ProfileMember),
     Path(Path),
     Contours(model::Contours),
+}
+
+impl Payload {
+    /// The payload of one object geometry, cloned for the cache key.
+    fn of_geometry(geometry: &model::Geometry) -> Self {
+        match geometry {
+            model::Geometry::Mesh(mesh) => Self::Mesh(mesh.clone()),
+            model::Geometry::Constructive(constructive) => Self::Constructive(constructive.clone()),
+            model::Geometry::Primitive(primitive) => Self::Primitive(primitive.clone()),
+            model::Geometry::Profile(member) => Self::Profile(member.clone()),
+            model::Geometry::Path(path) => Self::Path(path.clone()),
+            model::Geometry::Contours(contours) => Self::Contours(contours.clone()),
+        }
+    }
+
+    /// The content digest of this payload, stable for equal content.
+    ///
+    /// A baked mesh is addressed by its own SHA-256 asset name, so a huge imported mesh is not
+    /// serialized again; every other kind is serialized canonically and hashed. A serialization
+    /// failure falls back to a kind-specific digest and the cache verifies the equality of the
+    /// stored payload, so it can never return another body's geometry.
+    fn content_digest(&self) -> ContentDigest {
+        let mut hasher = ContentHasher::new();
+        match self {
+            Self::Panel(inputs) => return inputs.content_digest(),
+            Self::Mesh(asset) => {
+                hasher.write_byte(1);
+                hasher.write(asset.hash().as_bytes());
+            }
+            Self::Constructive(body) => hasher.write(&serialized_bytes(2, body)),
+            Self::Primitive(body) => hasher.write(&serialized_bytes(3, body)),
+            Self::Profile(body) => hasher.write(&serialized_bytes(4, body)),
+            Self::Path(path) => hasher.write(&serialized_bytes(5, path)),
+            Self::Contours(contours) => hasher.write(&serialized_bytes(6, contours)),
+        }
+        hasher.finish()
+    }
+}
+
+/// One payload's tag and canonical serialized bytes; a failed serialization keeps only the tag.
+fn serialized_bytes<T: Serialize>(tag: u8, value: &T) -> Vec<u8> {
+    let mut bytes = vec![tag];
+    if let Ok(payload) = serde_json::to_vec(value) {
+        bytes.extend_from_slice(&payload);
+    }
+    bytes
+}
+
+/// Evaluates one object payload into its cached geometry.
+fn evaluate_payload(
+    payload: &Payload,
+    kernel: &mut dyn SolidKernel,
+    options: &TessOptions,
+) -> Result<NodeGeometry, MeshError> {
+    match payload {
+        Payload::Mesh(asset) => {
+            let data = object_mesh(asset.as_mesh())?;
+            Ok(solid_geometry(data))
+        }
+        Payload::Constructive(constructive) => {
+            let data = constructive_mesh_with(constructive, kernel, options)?;
+            Ok(solid_geometry(data))
+        }
+        Payload::Primitive(primitive) => {
+            let data = primitive_mesh_with(primitive, kernel, options)?;
+            Ok(solid_geometry(data))
+        }
+        Payload::Profile(member) => {
+            let data = profile_member_mesh(member)?;
+            Ok(solid_geometry(data))
+        }
+        Payload::Path(path) => {
+            Ok(NodeGeometry { polylines: vec![Arc::from(path_points(path)?)], ..NodeGeometry::default() })
+        }
+        Payload::Contours(contours) => {
+            let mut polylines = Vec::with_capacity(contours.paths().len());
+            for path in contours.paths() {
+                polylines.push(Arc::from(path_points(path)?));
+            }
+            Ok(NodeGeometry { polylines, ..NodeGeometry::default() })
+        }
+        Payload::Panel(_) => Err(MeshError::Invalid("a panel is evaluated by the panel path, not as an object".into())),
+    }
+}
+
+/// Evaluates a batch of independent geometry payloads in parallel and keeps their input order.
+///
+/// Each worker owns a kernel from `make_kernel`, so no two bodies share one kernel's state while
+/// they build. An error stays at its own index and never stops the rest of the batch; every
+/// worker clears its kernel after each item, so no body outlives the call. The result is
+/// deterministic: the indices are the input's own order, not the completion order.
+pub fn evaluate_geometry_batch<K, F>(
+    geometries: &[model::Geometry],
+    make_kernel: F,
+) -> Vec<Result<NodeGeometry, MeshError>>
+where
+    K: SolidKernel + Send,
+    F: Fn() -> K + Send + Sync,
+{
+    use rayon::prelude::*;
+
+    geometries
+        .par_iter()
+        .map_init(make_kernel, |kernel, geometry| {
+            let payload = Payload::of_geometry(geometry);
+            let options = TessOptions::default();
+            let result = evaluate_payload(&payload, kernel, &options);
+            kernel.clear();
+            result
+        })
+        .collect()
 }
 
 /// Evaluates a constructive body into flat-shaded render triangles.
@@ -879,6 +1067,7 @@ struct Derived {
 struct Entry {
     revision: Revision,
     payload: Payload,
+    digest: Option<ContentDigest>,
     geometry: NodeGeometry,
     holes: DerivedHoles,
     hole_inputs: Option<HoleInputs>,
@@ -899,6 +1088,9 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct EvaluationCache {
     nodes: HashMap<(CacheOwner, Id), Entry>,
+    /// Derived geometry keyed by the content of the payload, so two equal boards or bodies share
+    /// one derivation however many nodes carry them.
+    content: ContentCache<Payload, NodeGeometry>,
     pass: u64,
 }
 
@@ -914,6 +1106,7 @@ impl EvaluationCache {
             Some(next) => next,
             None => {
                 self.nodes.clear();
+                self.content.clear();
                 1
             }
         };
@@ -923,11 +1116,14 @@ impl EvaluationCache {
     pub fn finish(&mut self) {
         let pass = self.pass;
         self.nodes.retain(|_, entry| entry.pass == pass);
+        let live: HashSet<ContentDigest> = self.nodes.values().filter_map(|entry| entry.digest).collect();
+        self.content.retain(|digest| live.contains(&digest));
     }
 
     /// Drops every entry, for a new session or a failed evaluation that invalidated the kernel.
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.content.clear();
     }
 
     /// Number of cached nodes.
@@ -1029,6 +1225,19 @@ impl EvaluationCache {
             None => self.nodes.get(&id).map(|entry| entry.holes.clone()).unwrap_or_default(),
         };
         let inputs = PanelInputs::capture(panel, geometry, request.bend, request.profile, request.cutter);
+        let payload = Payload::Panel(Box::new(inputs));
+        let digest = payload.content_digest();
+        if let Some(geometry) = self.content.get(digest, &payload) {
+            let geometry = geometry.detached();
+            self.store(
+                id.0,
+                id.1,
+                revision,
+                Some(digest),
+                Derived { payload, geometry: geometry.clone(), holes, hole_inputs: Some(HoleInputs::capture(request)) },
+            );
+            return Ok(geometry);
+        }
         let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
         let mut body = tessellate_panel(&*kernel, parts.body(), options)?;
         if let Some(bend) = request.bend {
@@ -1083,12 +1292,8 @@ impl EvaluationCache {
             id.0,
             id.1,
             revision,
-            Derived {
-                payload: Payload::Panel(Box::new(inputs)),
-                geometry: geometry.clone(),
-                holes,
-                hole_inputs: Some(HoleInputs::capture(request)),
-            },
+            Some(digest),
+            Derived { payload, geometry: geometry.clone(), holes, hole_inputs: Some(HoleInputs::capture(request)) },
         );
         Ok(geometry)
     }
@@ -1170,51 +1375,51 @@ impl EvaluationCache {
             }
         }
 
-        let (payload, evaluated) = match geometry {
-            model::Geometry::Mesh(mesh) => {
-                let data = object_mesh(mesh.as_mesh())?;
-                (Payload::Mesh(mesh.clone()), solid_geometry(data))
-            }
-            model::Geometry::Constructive(constructive) => {
-                let data = constructive_mesh_with(constructive, kernel, options)?;
-                (Payload::Constructive(constructive.clone()), solid_geometry(data))
-            }
-            model::Geometry::Primitive(primitive) => {
-                let data = primitive_mesh_with(primitive, kernel, options)?;
-                (Payload::Primitive(primitive.clone()), solid_geometry(data))
-            }
-            model::Geometry::Profile(member) => {
-                let data = profile_member_mesh(member)?;
-                (Payload::Profile(member.clone()), solid_geometry(data))
-            }
-            model::Geometry::Path(path) => (
-                Payload::Path(path.clone()),
-                NodeGeometry { polylines: vec![Arc::from(path_points(path)?)], ..NodeGeometry::default() },
-            ),
-            model::Geometry::Contours(contours) => {
-                let mut polylines = Vec::with_capacity(contours.paths().len());
-                for path in contours.paths() {
-                    polylines.push(Arc::from(path_points(path)?));
-                }
-                (Payload::Contours(contours.clone()), NodeGeometry { polylines, ..NodeGeometry::default() })
-            }
-        };
+        let payload = Payload::of_geometry(geometry);
+        let digest = payload.content_digest();
+        if let Some(evaluated) = self.content.get(digest, &payload) {
+            let evaluated = evaluated.detached();
+            self.store(
+                id.0,
+                id.1,
+                revision,
+                Some(digest),
+                Derived { payload, geometry: evaluated.clone(), holes: DerivedHoles::default(), hole_inputs: None },
+            );
+            return Ok(evaluated);
+        }
+        let evaluated = evaluate_payload(&payload, kernel, options)?;
         self.store(
             id.0,
             id.1,
             revision,
+            Some(digest),
             Derived { payload, geometry: evaluated.clone(), holes: DerivedHoles::default(), hole_inputs: None },
         );
         Ok(evaluated)
     }
 
     /// Stores one freshly derived node, tagged with the current pass.
-    fn store(&mut self, owner: CacheOwner, id: Id, revision: Revision, derived: Derived) {
+    ///
+    /// The content cache also receives the derived geometry under the payload's content digest,
+    /// so a second node with the same parameters reuses this derivation instead of rebuilding it.
+    fn store(
+        &mut self,
+        owner: CacheOwner,
+        id: Id,
+        revision: Revision,
+        digest: Option<ContentDigest>,
+        derived: Derived,
+    ) {
+        if let Some(digest) = digest {
+            self.content.insert(digest, derived.payload.clone(), derived.geometry.clone());
+        }
         self.nodes.insert(
             (owner, id),
             Entry {
                 revision,
                 payload: derived.payload,
+                digest,
                 geometry: derived.geometry,
                 holes: derived.holes,
                 hole_inputs: derived.hole_inputs,
@@ -3068,6 +3273,139 @@ mod tests {
             assert!((radial - 40.0).abs() < 0.1, "every sample lies on the circle: {radial}");
             assert!(point.z.abs() < f64::EPSILON, "a drawing is flat");
         }
+    }
+
+    #[test]
+    fn equal_panels_share_one_content_addressed_derivation_and_changed_content_does_not() {
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let project = project_with_two_panels();
+        let first = project.panel(Id::new(1).expect("id")).expect("the first panel").clone();
+        let second = project.panel(Id::new(2).expect("id")).expect("the second panel").clone();
+        let first_geometry = first.geometry_with_fallbacks().expect("first geometry");
+        let second_geometry = second.geometry_with_fallbacks().expect("second geometry");
+        let same_size = PanelNominalSize::new(millimetres(700), millimetres(500)).expect("size");
+        // A distinct size changes the panel's content, so it must derive its own body.
+        let changed_size = PanelNominalSize::new(millimetres(710), millimetres(500)).expect("changed size");
+        let changed =
+            Panel::new(Id::new(4).expect("id"), "Changed", changed_size, None, millimetres(18), Placement::IDENTITY)
+                .expect("changed panel");
+        let changed_geometry = changed.geometry_with_fallbacks().expect("changed geometry");
+        let twin = Panel::new(Id::new(5).expect("id"), "Twin", same_size, None, millimetres(18), Placement::IDENTITY)
+            .expect("twin panel");
+        let twin_geometry = twin.geometry_with_fallbacks().expect("twin geometry");
+
+        cache.start();
+        let one = cache
+            .panel(Revision::ZERO, &plain(&first, &first_geometry), &mut kernel, &TessOptions::default())
+            .expect("first panel");
+        let two = cache
+            .panel(Revision::ZERO, &plain(&second, &second_geometry), &mut kernel, &TessOptions::default())
+            .expect("second panel");
+        let other = cache
+            .panel(Revision::ZERO, &plain(&changed, &changed_geometry), &mut kernel, &TessOptions::default())
+            .expect("changed panel");
+        let later_twin = cache
+            .panel(Revision::ZERO, &plain(&twin, &twin_geometry), &mut kernel, &TessOptions::default())
+            .expect("twin panel");
+        cache.finish();
+
+        assert_eq!(one.body(), two.body(), "two equal panels answer the same body");
+        assert!(
+            !Arc::ptr_eq(one.body().expect("first body"), two.body().expect("second body")),
+            "each node keeps its own mesh allocation"
+        );
+        assert_eq!(one.body(), later_twin.body(), "a later equal panel reuses the same entry");
+        assert!(one.body() != other.body(), "a changed parameter derives a different body");
+        assert_eq!(cache.content.len(), 2, "equal payloads reach one content-addressed derivation");
+        assert_eq!(cache.len(), 4, "each node still has its own cache entry");
+    }
+
+    #[test]
+    fn a_parallel_batch_is_deterministic_and_matches_the_sequential_order() {
+        let geometries: Vec<model::Geometry> = [12, 18, 24]
+            .into_iter()
+            .map(|radius| {
+                let primitive = Primitive::sphere(millimetres(radius), 12, 6).expect("a sphere");
+                model::Geometry::Primitive(primitive)
+            })
+            .collect();
+        let first = evaluate_geometry_batch(&geometries, TruckKernel::new);
+        let second = evaluate_geometry_batch(&geometries, TruckKernel::new);
+        let first_geometry: Vec<NodeGeometry> =
+            first.into_iter().map(|result| result.expect("a parallel body")).collect();
+        let second_geometry: Vec<NodeGeometry> =
+            second.into_iter().map(|result| result.expect("a parallel body")).collect();
+        assert_eq!(first_geometry, second_geometry, "two batch runs answer the same geometry in the same order");
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let mut sequential = Vec::new();
+        for (index, geometry) in geometries.iter().enumerate() {
+            let object = Object::new(
+                Id::new(u64::try_from(index + 1).expect("small index")).expect("id"),
+                "Body",
+                Placement::IDENTITY,
+                geometry.clone(),
+            );
+            sequential
+                .push(cache.object(Revision::ZERO, &object, &mut kernel, &TessOptions::default()).expect("an object"));
+        }
+        cache.finish();
+        assert_eq!(first_geometry.len(), sequential.len());
+        for (parallel, serial) in first_geometry.into_iter().zip(sequential) {
+            assert_eq!(parallel, serial, "the batch keeps its input's order");
+        }
+    }
+
+    #[test]
+    fn an_empty_parallel_batch_is_empty() {
+        let results = evaluate_geometry_batch::<TruckKernel, _>(&[], TruckKernel::new);
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    #[ignore = "performance probe: run with --ignored --nocapture"]
+    fn parallel_bodies_are_measured_against_the_sequential_loop() {
+        use std::time::Instant;
+
+        let geometries: Vec<model::Geometry> = (0..32)
+            .map(|index| {
+                let radius = millimetres(8 + index);
+                model::Geometry::Primitive(Primitive::sphere(radius, 64, 32).expect("a sphere"))
+            })
+            .collect();
+        // Warm the kernel path once.
+        let _ = evaluate_geometry_batch(&geometries[..1], TruckKernel::new);
+
+        let sequential_start = Instant::now();
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        for (index, geometry) in geometries.iter().enumerate() {
+            let object = Object::new(
+                Id::new(u64::try_from(index + 1).expect("small index")).expect("id"),
+                "Body",
+                Placement::IDENTITY,
+                geometry.clone(),
+            );
+            let _ = cache.object(Revision::ZERO, &object, &mut kernel, &TessOptions::default()).expect("body");
+        }
+        cache.finish();
+        let sequential = sequential_start.elapsed();
+
+        let parallel_start = Instant::now();
+        let parallel = evaluate_geometry_batch(&geometries, TruckKernel::new);
+        let elapsed = parallel_start.elapsed();
+        assert!(parallel.iter().all(Result::is_ok));
+        println!(
+            "M73 parallel batch: sequential {:?}, parallel {:?} for {} bodies ({} workers)",
+            sequential,
+            elapsed,
+            geometries.len(),
+            rayon::current_num_threads()
+        );
     }
 
     #[test]
