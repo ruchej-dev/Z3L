@@ -10,7 +10,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use eframe::egui;
-use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Response, Shape, Stroke, Ui, Vec2};
 use engine::{Dimension, NodeRules};
 use geom::{Contact, DMat4, DQuat, DVec2, DVec3};
 use model::{Id, MoveAxis, MoveSettings, Placement, Project, Sight};
@@ -1298,6 +1298,21 @@ pub(crate) fn paint_snap_marker(
         (None, false) => {
             painter.circle_stroke(at, 2.5, Stroke::new(1.2, ink));
         }
+    }
+}
+
+/// The pointer a gizmo handle is hit-tested and started from this frame.
+///
+/// A press is read at where the button went down, not at where the pointer has already travelled in
+/// the same frame: a quick drag can deliver the press and its first move together, and testing the
+/// moved position would miss a thin ring or a small plane square and let the rubber band take the
+/// press (X187). Hover reads the pointer itself.
+pub(crate) fn gizmo_pointer(ui: &Ui, response: &Response) -> Option<Pos2> {
+    let hover = response.hover_pos()?;
+    if ui.input(|input| input.pointer.primary_pressed()) {
+        ui.input(|input| input.pointer.press_origin()).or(Some(hover))
+    } else {
+        Some(hover)
     }
 }
 

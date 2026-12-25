@@ -22019,3 +22019,254 @@ fn exporting_an_empty_scene_reports_a_readable_refusal_and_writes_no_file() {
     let message = harness.app.tabs.active().last_error.clone().expect("the status bar refuses readably");
     assert_eq!(message, Message::ExportMeshNoGeometry.text(Lang::En));
 }
+
+/// One wide board with an authored light beside it, for gizmo regressions on a light.
+fn one_wide_panel_and_light(kind: model::LightKind) -> (engine::Session, Id, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let size = model::PanelNominalSize::new(mm(2000), mm(1500)).expect("a panel size");
+    let panel = project
+        .add_panel(project.root().id(), "Board", size, None, mm(18), model::Placement::IDENTITY)
+        .expect("a panel at the origin");
+    let spec = match kind {
+        model::LightKind::Sun => model::LightSpec::sun([1.0; 3], 1.0),
+        model::LightKind::Point => model::LightSpec::point([1.0; 3], 100.0),
+        model::LightKind::Area => model::LightSpec::area([1.0; 3], 100.0, model::LightSize::DEFAULT),
+    };
+    let place =
+        model::Placement::new(geom::DVec3::new(500.0, 400.0, 600.0), geom::DQuat::IDENTITY).expect("a light placement");
+    let light = project.add_light(project.root().id(), "Lamp", place, spec).expect("a light");
+    (engine::Session::with_directory(project, testkit::sample_catalog()), panel, light)
+}
+
+/// The screen point on the world Z ring of `node`, at `angle` radians, and the point `turn` on.
+///
+/// The radius is the drawn ring's own: `visible_height` times the workspace ring factor (X146).
+fn light_ring_drag(harness: &Harness, node: Id, angle: f64, turn: f64) -> (egui::Pos2, egui::Vec2) {
+    let document = harness.app.tabs.active();
+    let pivot = document.session.project().pivot_world(node).expect("a pivot");
+    let camera = document.camera();
+    let radius = camera.visible_height() * harness.app.settings.gizmo.ring_factor();
+    let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+    let at = |angle: f64| {
+        let offset = geom::DVec3::new(radius * angle.cos(), radius * angle.sin(), 0.0);
+        gizmo_math::screen_point(camera, rect, pivot + offset).expect("the ring is on screen")
+    };
+    let from = at(angle);
+    let to = at(angle + turn);
+    (from, to - from)
+}
+
+#[test]
+fn a_light_rotates_by_dragging_its_ring_in_one_undo_entry_without_a_band() {
+    // X187: a light is a scene object like a panel, so its rotation rings draw, hit and turn it in
+    // both turn modes. A coalesced press-and-first-move frame still grabs the ring by its press
+    // point, never letting the rubber band take the gesture, and one undo restores the light.
+    let turn = std::f64::consts::FRAC_PI_3;
+    for kind in [model::LightKind::Sun, model::LightKind::Point, model::LightKind::Area] {
+        for (key, modifiers, mode) in [
+            (egui::Key::E, egui::Modifiers::NONE, TransformMode::Rotate),
+            (egui::Key::E, egui::Modifiers::SHIFT, TransformMode::ObjectRotate),
+        ] {
+            let (session, _panel, light) = one_wide_panel_and_light(kind);
+            let mut harness = Harness::with_session(&format!("frame-x187-ring-{kind:?}-{mode:?}"), session);
+            harness.settle();
+            harness.app.tabs.active_mut().frame_all();
+            harness.settle();
+            harness.app.tabs.active_mut().editor.select_node(Some(light));
+            harness.settle();
+            harness.press(key, modifiers);
+            assert_eq!(harness.app.shell.mode, mode, "{kind:?}: the key arms {mode:?}");
+            let before = harness.app.tabs.active().session.project().world_placement(light).expect("light").rotation();
+            let revision = harness.revision();
+            let (from, delta) = light_ring_drag(&harness, light, std::f64::consts::FRAC_PI_4, turn);
+
+            // The press and its first move arrive in one frame, as a quick hand delivers them.
+            harness.run(vec![
+                egui::Event::PointerMoved(from),
+                Harness::button(from, egui::PointerButton::Primary, true),
+                egui::Event::PointerMoved(from + delta),
+            ]);
+            assert!(
+                harness.app.tabs.active().rotate_gizmo.is_dragging(),
+                "{kind:?} {mode:?}: the ring press grabbed the turn"
+            );
+            assert!(
+                harness.app.tabs.active().rubber_band().is_none(),
+                "{kind:?} {mode:?}: a ring press never starts the rubber band"
+            );
+            harness.release_at(from + delta, egui::PointerButton::Primary);
+            harness.settle();
+            let after = harness.app.tabs.active().session.project().world_placement(light).expect("light").rotation();
+            assert!(before.angle_between(after) > 0.1, "{kind:?} {mode:?}: the light turned");
+            assert_eq!(harness.revision().get(), revision.get() + 1, "{kind:?} {mode:?}: one undo entry");
+            assert!(harness.app.tabs.active().rubber_band().is_none(), "{kind:?} {mode:?}: no band after");
+            let session = &mut harness.app.tabs.active_mut().session;
+            session.undo().expect("one undo reverses the turn");
+            assert_eq!(
+                session.project().world_placement(light).expect("light").rotation(),
+                before,
+                "{kind:?} {mode:?}: one undo restores the light"
+            );
+            assert!(!session.can_undo(), "{kind:?} {mode:?}: the turn left exactly one undo entry");
+        }
+    }
+}
+
+#[test]
+fn each_move_plane_square_drags_a_light_and_a_panel_on_its_two_axes() {
+    // X187: each plane square of the free move moves a light and a panel on its two axes only, in
+    // one undo entry, with hover before the press and the active handle while dragging. The press
+    // and first move share a frame, so a small square must be named by the press point.
+    let nodes = [
+        ("panel", model::LightKind::Point, false),
+        ("sun", model::LightKind::Sun, true),
+        ("point", model::LightKind::Point, true),
+        ("area", model::LightKind::Area, true),
+    ];
+    for (name, kind, is_light) in nodes {
+        for normal in gizmo_math::Axis::ALL {
+            let (session, panel, light) = one_wide_panel_and_light(kind);
+            let node = if is_light { light } else { panel };
+            let mut harness = Harness::with_session(&format!("frame-x187-plane-{name}-{normal:?}"), session);
+            harness.settle();
+            harness.app.tabs.active_mut().frame_all();
+            harness.settle();
+            harness.app.tabs.active_mut().editor.select_node(Some(node));
+            harness.settle();
+            harness.press(egui::Key::W, egui::Modifiers::NONE);
+            harness.app.settings.snaps.move_step_mm = 0;
+            harness.settle();
+            let shape = move_handle_shape(&harness, node, gizmo_math::MoveHandle::Plane(normal));
+
+            harness.hover(shape.point);
+            assert_eq!(
+                harness.app.tabs.active().translate_gizmo.hover_handle(),
+                Some(gizmo_math::MoveHandle::Plane(normal)),
+                "{name} {normal:?}: hover names its plane square"
+            );
+            assert!(!harness.app.tabs.active().translate_gizmo.is_dragging(), "{name} {normal:?}: hover is not a drag");
+
+            let camera = harness.camera();
+            let rect = harness.scene();
+            let pivot = harness.app.tabs.active().session.project().pivot_world(node).expect("pivot");
+            let axis = normal.direction();
+            let (first, second) = normal.plane_pair();
+            let want = first.direction() * 38.0 + second.direction() * 24.0;
+            let start = gizmo_math::plane_point(shape.point, rect, camera, pivot, axis).expect("press plane");
+            let target = gizmo_math::screen_point(camera, rect, start + want).expect("screen target");
+            let before =
+                harness.app.tabs.active().session.project().world_placement(node).expect("place").translation();
+            let revision = harness.revision();
+
+            // The press and the travel share one frame: the square is hit at the press point.
+            harness.run(vec![
+                egui::Event::PointerMoved(shape.point),
+                Harness::button(shape.point, egui::PointerButton::Primary, true),
+                egui::Event::PointerMoved(target),
+            ]);
+            assert!(
+                harness.app.tabs.active().translate_gizmo.is_dragging(),
+                "{name} {normal:?}: the plane square grabbed the move"
+            );
+            assert_eq!(
+                harness.app.tabs.active().translate_gizmo.active_handle(),
+                Some(gizmo_math::MoveHandle::Plane(normal)),
+                "{name} {normal:?}: the dragged square is active"
+            );
+            assert!(
+                harness.app.tabs.active().rubber_band().is_none(),
+                "{name} {normal:?}: a plane square press never starts the rubber band"
+            );
+            harness.release_at(target, egui::PointerButton::Primary);
+            harness.settle();
+
+            assert_eq!(harness.revision().get(), revision.get() + 1, "{name} {normal:?}: one undo entry");
+            let after = harness.app.tabs.active().session.project().world_placement(node).expect("place").translation();
+            let delta = after - before;
+            assert!((delta - want).length() < 0.5, "{name} {normal:?}: delta {delta:?} vs {want:?}");
+            assert!(delta.dot(axis).abs() < 0.2, "{name} {normal:?}: no motion along its normal");
+            assert!(harness.app.tabs.active().rubber_band().is_none(), "{name} {normal:?}: no band after");
+            let session = &mut harness.app.tabs.active_mut().session;
+            session.undo().expect("one undo reverses the move");
+            assert_eq!(
+                session.project().world_placement(node).expect("place").translation(),
+                before,
+                "{name} {normal:?}: one undo restores the placement"
+            );
+            assert!(!session.can_undo(), "{name} {normal:?}: the drag left one undo entry");
+        }
+    }
+}
+
+#[test]
+fn no_drawn_gizmo_handle_starts_the_rubber_band() {
+    // X187: every drawn free-move handle (centre, plane squares and axis arrows) and every visible
+    // rotation ring claims its press; the rubber band is only for a press that names no handle.
+    let (session, panel, light) = one_wide_panel_and_light(model::LightKind::Point);
+    for (name, node) in [("panel", panel), ("light", light)] {
+        for handle in [
+            gizmo_math::MoveHandle::Centre,
+            gizmo_math::MoveHandle::Plane(gizmo_math::Axis::X),
+            gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Y),
+            gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Z),
+            gizmo_math::MoveHandle::Axis(gizmo_math::Axis::X),
+            gizmo_math::MoveHandle::Axis(gizmo_math::Axis::Y),
+            gizmo_math::MoveHandle::Axis(gizmo_math::Axis::Z),
+        ] {
+            let mut harness = Harness::with_session(
+                &format!("frame-x187-handle-{name}-{handle:?}"),
+                engine::Session::with_directory(session.project().clone(), testkit::sample_catalog()),
+            );
+            harness.settle();
+            harness.app.tabs.active_mut().frame_all();
+            harness.settle();
+            harness.app.tabs.active_mut().editor.select_node(Some(node));
+            harness.settle();
+            harness.press(egui::Key::W, egui::Modifiers::NONE);
+            harness.settle();
+            let shape = move_handle_shape(&harness, node, handle);
+            let at = shape.point;
+            harness.run(vec![
+                egui::Event::PointerMoved(at),
+                Harness::button(at, egui::PointerButton::Primary, true),
+                egui::Event::PointerMoved(at + egui::vec2(24.0, 18.0)),
+            ]);
+            assert!(
+                harness.app.tabs.active().translate_gizmo.is_dragging(),
+                "{name}: pressing {handle:?} starts its drag"
+            );
+            assert_eq!(
+                harness.app.tabs.active().translate_gizmo.active_handle(),
+                Some(handle),
+                "{name}: pressing {handle:?} makes it the active handle"
+            );
+            assert!(
+                harness.app.tabs.active().rubber_band().is_none(),
+                "{name}: pressing {handle:?} starts no rubber band"
+            );
+            harness.release_at(at + egui::vec2(24.0, 18.0), egui::PointerButton::Primary);
+            harness.settle();
+        }
+        let mut harness = Harness::with_session(
+            &format!("frame-x187-rings-{name}"),
+            engine::Session::with_directory(session.project().clone(), testkit::sample_catalog()),
+        );
+        harness.settle();
+        harness.app.tabs.active_mut().frame_all();
+        harness.settle();
+        harness.app.tabs.active_mut().editor.select_node(Some(node));
+        harness.settle();
+        harness.press(egui::Key::E, egui::Modifiers::NONE);
+        harness.settle();
+        let (from, delta) = light_ring_drag(&harness, node, std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_3);
+        harness.run(vec![
+            egui::Event::PointerMoved(from),
+            Harness::button(from, egui::PointerButton::Primary, true),
+            egui::Event::PointerMoved(from + delta),
+        ]);
+        assert!(harness.app.tabs.active().rotate_gizmo.is_dragging(), "{name}: pressing its ring starts the turn");
+        assert!(harness.app.tabs.active().rubber_band().is_none(), "{name}: pressing its ring starts no rubber band");
+    }
+}
