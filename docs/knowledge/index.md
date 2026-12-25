@@ -417,6 +417,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:product-workspace` | map | Product workspace | `plan/map.md` |
 | `map:profile-creation-cell` | map | Profile creation cell | `plan/map.md` |
 | `map:profile-object-card` | map | Profile object card | `plan/map.md` |
+| `map:profile-shelf-mesh-stitching` | map | Profile shelf mesh stitching | `plan/map.md` |
 | `map:project-commands` | map | Project commands | `plan/map.md` |
 | `map:project-envelope` | map | Project envelope | `plan/map.md` |
 | `map:project-knowledge-base` | map | Project knowledge base | `plan/map.md` |
