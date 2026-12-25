@@ -697,6 +697,57 @@ mod tests {
     }
 
     #[test]
+    fn single_radius_profiles_build_on_their_own_face_and_refuse_an_oversized_sum() {
+        // X176: a bottom-only radius always sits on face B, a top-only radius on face A, whatever
+        // shift a caller sends; a full-thickness bottom still builds a valid body.
+        for (top, bottom, requested, expected) in [
+            (0, 3, model::ThicknessShift::ZERO, model::ThicknessShift::ONE),
+            (0, 3, model::ThicknessShift::HALF, model::ThicknessShift::ONE),
+            (0, 3, model::ThicknessShift::ONE, model::ThicknessShift::ONE),
+            (0, 18, model::ThicknessShift::ZERO, model::ThicknessShift::ONE),
+            (3, 0, model::ThicknessShift::ZERO, model::ThicknessShift::ZERO),
+        ] {
+            let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+            let mut project = Project::new(root).expect("project");
+            let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+            let panel_id = project
+                .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+                .expect("add panel");
+            let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+            let profile = model::EdgeProfile::postform(target, millimetres(top), millimetres(bottom), requested)
+                .expect("profile");
+            project.set_panel_profile(panel_id, profile).expect("the profile is stored");
+            let panel = project.panel(panel_id).expect("panel").clone();
+            assert_eq!(
+                panel.profile_on(target).expect("stored profile").shift(),
+                expected,
+                "top {top} bottom {bottom} requested {requested:?}"
+            );
+            let measured = geometry(&panel);
+            let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("the profiled body builds");
+            let base = 100.0 * 50.0 * 18.0;
+            let removed = base - volume(&plan);
+            assert!(
+                removed > 0.0 && removed < base,
+                "top {top} bottom {bottom} removes material and keeps a body: {removed} of {base}"
+            );
+        }
+
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let oversized =
+            model::EdgeProfile::postform(target, millimetres(10), millimetres(10), model::ThicknessShift::ZERO)
+                .expect("positive profile");
+        let error = project.set_panel_profile(panel_id, oversized).expect_err("sum 20 exceeds 18");
+        assert!(matches!(error, model::ProjectError::ProfileRadiusTooLarge { .. }), "{error:?}");
+    }
+
+    #[test]
     fn a_contour_ring_with_a_straight_and_a_curved_segment_takes_a_whole_path_roundover() {
         // N40: a rounded worktop ring with a straight and a quarter-arc segment takes one
         // whole-contour profile; the body builds through the analytic mesh with no missing panel.

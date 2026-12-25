@@ -1696,6 +1696,32 @@ mod tests {
     }
 
     #[test]
+    fn a_bottom_only_profile_command_normalizes_its_shift_to_face_b() {
+        let mut session = session();
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let target = ProfileTarget::Edge { source };
+        let request = PanelEdgeProfileSet {
+            panel: panel_id(),
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::ZERO,
+                bottom_radius: Length::from_millimetres(3).expect("3 mm"),
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&request)).expect("the bottom-only profile lands");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert_eq!(
+            panel.profile_on(target).map(EdgeProfile::shift),
+            Some(ThicknessShift::ONE),
+            "the command stores face B although the caller sent zero"
+        );
+    }
+
+    #[test]
     fn a_profile_trims_the_band_on_its_edge_in_one_undo_entry() {
         let mut session = session();
         let top = EdgeRef::Rect { edge: RectEdge::Top.id() };

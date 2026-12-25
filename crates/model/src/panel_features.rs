@@ -549,7 +549,8 @@ impl EdgeProfile {
     /// Creates a profile on one target with the record's own dimensions checked.
     pub fn new(target: ProfileTarget, kind: EdgeProfileKind) -> Result<Self, PanelDimensionError> {
         kind.validate()?;
-        Ok(Self { target, kind, shift: ThicknessShift::ZERO, offset: Length::ZERO, length: Length::ZERO, finish: None })
+        let shift = canonical_shift(kind, ThicknessShift::ZERO);
+        Ok(Self { target, kind, shift, offset: Length::ZERO, length: Length::ZERO, finish: None })
     }
 
     /// Creates a face-`A` roundover of `radius` on one outline edge.
@@ -569,7 +570,7 @@ impl EdgeProfile {
     ) -> Result<Self, PanelDimensionError> {
         let kind = EdgeProfileKind::Roundover { top_radius: top, bottom_radius: bottom };
         let mut profile = Self::new(target, kind)?;
-        profile.shift = shift;
+        profile.shift = canonical_shift(kind, shift);
         Ok(profile)
     }
 
@@ -600,8 +601,14 @@ impl EdgeProfile {
     }
 
     /// The same record with its thickness shift coefficient replaced.
-    pub const fn with_shift(mut self, shift: ThicknessShift) -> Self {
-        self.shift = shift;
+    ///
+    /// A single-radius record always sits on its own face: a bottom-only radius on face `B`
+    /// (`shift = ONE`) and a top-only radius on face `A` (`shift = ZERO`). The coefficient is
+    /// therefore normalized here, so a command, the UI and an older file cannot store an
+    /// inconsistent combination that builds its band on the wrong face (X176, owner Q1). A record
+    /// with both radii keeps the requested shift.
+    pub fn with_shift(mut self, shift: ThicknessShift) -> Self {
+        self.shift = canonical_shift(self.kind, shift);
         self
     }
 
@@ -691,6 +698,21 @@ impl EdgeProfile {
     }
 }
 
+/// The thickness shift a profile's radii allow.
+///
+/// A bottom-only radius rounds face `B`, a top-only radius face `A`; when both radii are present
+/// the band sits where the requested shift puts it. Normalizing at the record boundary keeps every
+/// path (UI, command, import and an older file) from storing a band on the wrong face.
+fn canonical_shift(kind: EdgeProfileKind, shift: ThicknessShift) -> ThicknessShift {
+    let top = !kind.top_radius().is_zero();
+    let bottom = !kind.bottom_radius().is_zero();
+    match (top, bottom) {
+        (true, false) => ThicknessShift::ZERO,
+        (false, true) => ThicknessShift::ONE,
+        _ => shift,
+    }
+}
+
 /// Why a profile's partial span does not fit its edge.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum ProfileSpanError {
@@ -727,8 +749,7 @@ impl TryFrom<EdgeProfileWire> for EdgeProfile {
     type Error = PanelDimensionError;
 
     fn try_from(wire: EdgeProfileWire) -> Result<Self, Self::Error> {
-        let mut profile = Self::new(wire.target, wire.kind)?;
-        profile.shift = wire.shift;
+        let mut profile = Self::new(wire.target, wire.kind)?.with_shift(wire.shift);
         profile.offset = wire.offset;
         profile.length = wire.length;
         validate_span_dimension("profile_offset", wire.offset)?;
@@ -1115,5 +1136,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_single_radius_profile_normalizes_its_shift_to_its_own_face() {
+        let target = crate::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        for requested in [ThicknessShift::ZERO, ThicknessShift::HALF, ThicknessShift::ONE] {
+            let bottom = EdgeProfile::postform(target, Length::ZERO, millimetres(3), requested).expect("bottom");
+            assert_eq!(bottom.shift(), ThicknessShift::ONE, "a bottom-only radius sits on face B");
+            let top = EdgeProfile::postform(target, millimetres(3), Length::ZERO, requested).expect("top");
+            assert_eq!(top.shift(), ThicknessShift::ZERO, "a top-only radius sits on face A");
+        }
+        let both =
+            EdgeProfile::postform(target, millimetres(3), millimetres(2), ThicknessShift::HALF).expect("both radii");
+        assert_eq!(both.shift(), ThicknessShift::HALF, "both radii keep the chosen shift");
+        let healed: EdgeProfile = serde_json::from_str(
+            r#"{"target":{"kind":"edge","source":{"kind":"rect","edge":1}},"kind":{"kind":"roundover","top_radius":0,"bottom_radius":3000},"shift":0}"#,
+        )
+        .expect("an older bottom-only record deserializes");
+        assert_eq!(healed.shift(), ThicknessShift::ONE, "an older inconsistent record heals to face B");
     }
 }

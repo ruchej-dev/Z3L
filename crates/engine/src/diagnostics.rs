@@ -90,6 +90,14 @@ pub enum PanelDiagnostic {
         /// The offset the pass was to run at, kept so the report says what was lost.
         offset: Length,
     },
+    /// An end profile cannot be built into the panel body.
+    ///
+    /// The record keeps its numbers and the panel is not silently dropped: the card's Diagnostics
+    /// family names the target until the profile is corrected or cleared (X176).
+    ProfileNotBuildable {
+        /// The profile target that refused to build.
+        target: model::ProfileTarget,
+    },
 }
 
 /// Resolves the issues of one panel against a catalogue.
@@ -144,6 +152,18 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
         }
         Err(_) => return diagnostics,
     };
+
+    if !panel.edge_profiles().is_empty()
+        && let Err(error) = param::validate_profile_body(panel, &geometry)
+    {
+        let target = match error {
+            param::ParamError::ProfileRadiusTooLarge { target, .. }
+            | param::ParamError::ProfileNotBuildable { target }
+            | param::ParamError::ProfileTargetUnsupported { target } => target,
+            _ => panel.edge_profiles().first().map_or(model::ProfileTarget::WholeContour, |profile| profile.target()),
+        };
+        diagnostics.push(PanelDiagnostic::ProfileNotBuildable { target });
+    }
 
     for machining in panel.machining() {
         // A milling is the one operation whose tool the document stores, because the cutter's radius
@@ -747,6 +767,35 @@ mod tests {
             },
         )
         .expect("a directory")
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_built_is_reported_beside_the_panel() {
+        let mut project = sample_project();
+        let rect = model::PanelRect::new(
+            Length::from_millimetres(20).expect("x"),
+            Length::from_millimetres(15).expect("y"),
+            Length::from_millimetres(30).expect("width"),
+            Length::from_millimetres(10).expect("height"),
+        )
+        .expect("rect");
+        let machining = project
+            .add_cutout(panel_id(), CutoutShape::Rectangle(rect), CutoutDepth::Through, FaceSide::A)
+            .expect("cutout");
+        let target = model::ProfileTarget::Cutout { machining };
+        let profile = model::EdgeProfile::postform(
+            target,
+            Length::from_millimetres(3).expect("3 mm"),
+            Length::ZERO,
+            model::ThicknessShift::ZERO,
+        )
+        .expect("profile");
+        project.set_panel_profile(panel_id(), profile).expect("the record stores");
+        let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
+        assert!(
+            diagnostics.contains(&PanelDiagnostic::ProfileNotBuildable { target }),
+            "a saved profile that refuses to build is named instead of losing the panel: {diagnostics:?}"
+        );
     }
 
     /// A library holding the materials `ids` name, each a plain base.

@@ -394,10 +394,13 @@ the nominal rectangle, outline or thickness.
   a `Cutout { machining }`), `EdgeProfileKind::Roundover { top_radius, bottom_radius }`, a
   `ThicknessShift` coefficient in ten-thousandths (`0..=10 000`, 0 at face `A` and 1 at face `B`), a
   signed `offset` and `length` along the edge, and an optional `FinishSection` (K3 sections 1..=12).
-  Both radii may be zero only together; their sum must fit the resolved thickness. A zero length
-  reaches the edge's end, a negative offset or length measures from the end; a span outside the edge
-  is refused by name. A whole-contour profile cannot be partial. A cutout target must name a cutout
-  machining record of the panel.
+  Both radii may be zero only together; their sum must fit the resolved thickness. A single-radius
+  record always sits on its own face: a bottom-only radius is normalized to face `B`
+  (`shift = 1`) and a top-only radius to face `A` (`shift = 0`), so an older or hand-built
+  inconsistent record heals at the record boundary; both radii keep the requested shift. A zero
+  length reaches the edge's end, a negative offset or length measures from the end; a span outside
+  the edge is refused by name. A whole-contour profile cannot be partial. A cutout target must name
+  a cutout machining record of the panel.
 - **Targets and bands.** On a rectangle the four ends (including a bowed, curved edge) are
   available; a contour ring's segments and the whole contour are available and evaluate through the
   same mesh path; a whole-contour profile overlaps no per-edge profile. Setting a
@@ -422,9 +425,11 @@ the nominal rectangle, outline or thickness.
   edge instead of one smeared line.
 - **Commands.** `panel.edge_profile.set` (panel, target, profile kind, shift, offset, length,
   finish) and `panel.edge_profile.clear` (panel, target), one revision and one undo entry; the card
-  lists the whole contour and each edge or ring segment with both radius fields, and an existing
-  profile expands the shift, span and finish fields beside a two-corner section preview. ADR 0311
-  carries the expanded record and schema 52.
+  lists the whole contour and each edge or ring segment with both radius fields. A single-radius
+  draft names its derived face (`A` for top only, `B` for bottom only); both radii expose the shift
+  field, and an existing profile also expands the span and finish fields beside a two-corner section
+  preview. A profile body that still refuses to build is reported in the card's Diagnostics family
+  instead of silently dropping the panel. ADR 0311 carries the expanded record and schema 52.
 
 ## 6.2 Bent panels
 

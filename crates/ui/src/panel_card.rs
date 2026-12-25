@@ -329,7 +329,8 @@ impl ProfileWindow {
         }
     }
 
-    /// Draws the card's own rows: the two radii, then the record's advanced fields when it exists.
+    /// Draws the card's own rows: the two radii, the Shift field or its derived face, then the
+    /// record's advanced fields when it exists.
     fn fields(&mut self, ui: &mut Ui, lang: crate::Lang) {
         labeled(ui, Message::ProfileTopRadius.text(lang), |ui| {
             millimetre_draft(ui, &mut self.top, 0.0..=MAX_THICKNESS_MM);
@@ -337,7 +338,9 @@ impl ProfileWindow {
         labeled(ui, Message::ProfileBottomRadius.text(lang), |ui| {
             millimetre_draft(ui, &mut self.bottom, 0.0..=MAX_THICKNESS_MM);
         });
-        if self.advanced {
+        let top = self.top > 0.0;
+        let bottom = self.bottom > 0.0;
+        if top && bottom {
             labeled(ui, Message::ProfileShift.text(lang), |ui| {
                 let _ = Scrub::new(&mut self.shift)
                     .speed(0.002)
@@ -347,6 +350,13 @@ impl ProfileWindow {
                     .policy(CommitPolicy::OnRelease)
                     .show(ui);
             });
+        } else if top || bottom {
+            let face = if top { Message::ProfileShiftFaceA } else { Message::ProfileShiftFaceB };
+            labeled(ui, Message::ProfileShift.text(lang), |ui| {
+                ui.add(egui::Label::new(RichText::new(face.text(lang)).color(theme::text_dim(ui))).wrap());
+            });
+        }
+        if self.advanced {
             labeled(ui, Message::ProfileOffset.text(lang), |ui| {
                 millimetre_draft(ui, &mut self.offset, -MAX_TRIM_MM..=MAX_TRIM_MM);
             });
@@ -386,8 +396,12 @@ impl ProfileWindow {
         if top.millimetres_f64() + bottom.millimetres_f64() > thickness.millimetres_f64() {
             return Err(Message::ProfileRadiiTooLarge.with(lang, [thickness.millimetres_text()]));
         }
-        let shift = ThicknessShift::from_parts((self.shift * f64::from(model::SHIFT_ONE)).round() as i32)
-            .map_err(|_| out_of_range())?;
+        let shift = match (top.is_zero(), bottom.is_zero()) {
+            (false, true) => ThicknessShift::ZERO,
+            (true, false) => ThicknessShift::ONE,
+            _ => ThicknessShift::from_parts((self.shift * f64::from(model::SHIFT_ONE)).round() as i32)
+                .map_err(|_| out_of_range())?,
+        };
         let offset = scrub::millimetres(self.offset).ok_or_else(out_of_range)?;
         let length = scrub::millimetres(self.length).ok_or_else(out_of_range)?;
         let finish = FinishSection::from_k3_code(self.finish.round().clamp(0.0, 12.0) as u8);
@@ -2658,6 +2672,7 @@ pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang
         PanelDiagnostic::MissingMaterial { material } => {
             Cow::Owned(Message::DiagPanelMaterialMissing.with(lang, [material]))
         }
+        PanelDiagnostic::ProfileNotBuildable { .. } => Cow::Borrowed(Message::DiagProfileNotBuildable.text(lang)),
         PanelDiagnostic::MissingBandingMaterial { edge, material } => {
             Cow::Owned(Message::DiagEdgeMaterialMissing.with(lang, [edge.to_string(), material.to_string()]))
         }
@@ -3068,6 +3083,10 @@ mod tests {
             }),
             "Machining 9 runs 6 mm inside the outline, further than the cutter reaches (3 mm), \
              so the band outside it would come free."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::ProfileNotBuildable { target: ProfileTarget::WholeContour }),
+            "The panel's end profile cannot be built; check its radii, shift and target."
         );
     }
 
@@ -3852,6 +3871,9 @@ mod tests {
             Message::ProfileLimitReached,
             Message::ProfileClearBevel,
             Message::ProfileRadiiTooLarge,
+            Message::ProfileShiftFaceA,
+            Message::ProfileShiftFaceB,
+            Message::DiagProfileNotBuildable,
         ] {
             assert!(!message.text(crate::Lang::Ru).trim().is_empty(), "{message:?} has Russian words");
         }
@@ -3936,6 +3958,66 @@ mod tests {
             Some(mm(3)),
             "the card's radius becomes the panel's profile"
         );
+    }
+
+    #[test]
+    fn a_new_bottom_only_profile_derives_face_b_and_does_not_send_a_hidden_shift() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let target = ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let texts = |context: &egui::Context, window: &mut ProfileWindow| {
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 420.0))),
+                    ..Default::default()
+                },
+                |ui| window.fields(ui, crate::Lang::En),
+            );
+            let texts = painted(&output);
+            output.drop_without_applying_deltas();
+            texts
+        };
+
+        let mut bottom_only = ProfileWindow::open(panel_id, target, None, egui::Rect::NOTHING);
+        bottom_only.bottom = 3.0;
+        let labels = texts(&context, &mut bottom_only);
+        assert!(
+            labels.iter().any(|text| text == Message::ProfileShiftFaceB.text(crate::Lang::En)),
+            "a bottom-only draft names the face it sits on: {labels:?}"
+        );
+        bottom_only.commit(&mut session, crate::Lang::En).expect("the bottom-only profile writes");
+        let stored = session.project().panel(panel_id).expect("panel").profile_on(target).expect("profile");
+        assert_eq!(stored.shift(), ThicknessShift::ONE, "the commit derives face B, not the hidden default zero");
+
+        let mut top_only = ProfileWindow::open(panel_id, target, None, egui::Rect::NOTHING);
+        top_only.top = 3.0;
+        let labels = texts(&context, &mut top_only);
+        assert!(
+            labels.iter().any(|text| text == Message::ProfileShiftFaceA.text(crate::Lang::En)),
+            "a top-only draft names face A: {labels:?}"
+        );
+        top_only.commit(&mut session, crate::Lang::En).expect("the top-only profile writes");
+        let stored = session.project().panel(panel_id).expect("panel").profile_on(target).expect("profile");
+        assert_eq!(stored.shift(), ThicknessShift::ZERO);
+
+        let mut both = ProfileWindow::open(panel_id, target, None, egui::Rect::NOTHING);
+        both.top = 3.0;
+        both.bottom = 2.0;
+        both.shift = 0.25;
+        let labels = texts(&context, &mut both);
+        assert!(
+            !labels.iter().any(|text| {
+                *text == Message::ProfileShiftFaceA.text(crate::Lang::En)
+                    || *text == Message::ProfileShiftFaceB.text(crate::Lang::En)
+            }),
+            "both radii expose the editable Shift instead of a derived face: {labels:?}"
+        );
+        both.commit(&mut session, crate::Lang::En).expect("the two-radius profile writes");
+        let stored = session.project().panel(panel_id).expect("panel").profile_on(target).expect("profile");
+        assert_eq!(stored.shift(), ThicknessShift::from_parts(2_500).expect("quarter shift"));
     }
 
     #[test]
