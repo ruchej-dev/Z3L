@@ -2540,6 +2540,38 @@ mod tests {
     }
 
     #[test]
+    fn a_both_radii_profile_keeps_the_panel_in_the_evaluated_mesh() {
+        // X184: a both-radii edge profile opens a shelf and slides its corner joint along the
+        // unprofiled neighbour; the evaluated panel stays a closed mesh instead of disappearing.
+        use model::{EdgeProfile, Project, ThicknessShift};
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut project: Project = crate::tests::project_with_two_panels();
+        let id = Id::new(1).expect("id");
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let profile = EdgeProfile::postform(
+            model::ProfileTarget::Edge { source },
+            millimetres(3),
+            millimetres(3),
+            ThicknessShift::ZERO,
+        )
+        .expect("both radii");
+        project.set_panel_profile(id, profile).expect("profile");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let built = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the both-radii panel builds");
+        cache.finish();
+        assert!(
+            !built.body().expect("the panel body").positions.is_empty(),
+            "the profiled panel keeps its body instead of disappearing"
+        );
+    }
+
+    #[test]
     fn a_changed_profile_radius_rebuilds_a_contour_ring_panel() {
         use model::{Container, Contour, ContourSegment, Project};
 

@@ -928,6 +928,13 @@ impl MeshBuilder {
     }
 
     fn face(&mut self, a: (DVec2, f64), b: (DVec2, f64), c: (DVec2, f64)) -> Result<(), ParamError> {
+        let pa = DVec3::new(a.0.x, a.0.y, a.1);
+        let pb = DVec3::new(b.0.x, b.0.y, b.1);
+        let pc = DVec3::new(c.0.x, c.0.y, c.1);
+        let area = (pb - pa).cross(pc - pa).length() * 0.5;
+        if !area.is_finite() || area <= 1.0e-9 {
+            return Ok(());
+        }
         let ia = self.vertex(a.0, a.1)?;
         let ib = self.vertex(b.0, b.1)?;
         let ic = self.vertex(c.0, c.1)?;
@@ -941,6 +948,77 @@ impl MeshBuilder {
     fn quad(&mut self, a: (DVec2, f64), b: (DVec2, f64), c: (DVec2, f64), d: (DVec2, f64)) -> Result<(), ParamError> {
         self.face(a, b, c)?;
         self.face(a, c, d)
+    }
+
+    /// Splits every triangle edge that passes through another mesh vertex.
+    ///
+    /// A shelf transition slides a corner joint along an unprofiled neighbour edge at one height,
+    /// so the vertical strip below ends on the full edge while the strip above starts on the part
+    /// past the joint. The joint's vertex already lies on the lower edge; splitting it keeps the
+    /// side wall one closed manifold instead of two faces sharing a T-junction.
+    fn split_t_junctions(&mut self) -> Result<(), ParamError> {
+        const TOLERANCE: f64 = 1.0e-5;
+        let positions = &self.positions;
+        let mut triangles = self.triangles.clone();
+        let mut changed = true;
+        let mut guard = 0usize;
+        let limit = triangles.len().saturating_mul(8).saturating_add(1024);
+        while changed && guard < limit {
+            changed = false;
+            guard += 1;
+            let mut next = Vec::with_capacity(triangles.len());
+            for triangle in &triangles {
+                let [ia, ib, ic] = *triangle;
+                let mut split: Option<[u32; 3]> = None;
+                for (start, end, other) in [(ia, ib, ic), (ib, ic, ia), (ic, ia, ib)] {
+                    let (Some(pa), Some(pb)) =
+                        (positions.get(start as usize).copied(), positions.get(end as usize).copied())
+                    else {
+                        continue;
+                    };
+                    let direction = pb - pa;
+                    let length_squared = direction.length_squared();
+                    if !length_squared.is_finite() || length_squared <= 1.0e-18 {
+                        continue;
+                    }
+                    for (index, point) in positions.iter().enumerate() {
+                        let index = index as u32;
+                        if index == ia || index == ib || index == ic {
+                            continue;
+                        }
+                        let offset = *point - pa;
+                        let along = offset.dot(direction) / length_squared;
+                        if !(1.0e-7..=1.0 - 1.0e-7).contains(&along) {
+                            continue;
+                        }
+                        let closest = pa + direction * along;
+                        if (*point - closest).length() <= TOLERANCE {
+                            split = Some([start, index, other]);
+                            // The second half is (index, end, other).
+                            let second = [index, end, other];
+                            next.push([start, index, other]);
+                            next.push(second);
+                            break;
+                        }
+                    }
+                    if split.is_some() {
+                        break;
+                    }
+                }
+                if split.is_none() {
+                    next.push(*triangle);
+                }
+            }
+            if next.len() != triangles.len() {
+                changed = true;
+            }
+            triangles = next;
+        }
+        if changed {
+            return Err(ParamError::Kernel(KernelError::InvalidInput("profile mesh has too many T-junctions".into())));
+        }
+        self.triangles = triangles;
+        Ok(())
     }
 }
 
@@ -1416,6 +1494,7 @@ pub(crate) fn build_profile_body(
             }
         }
     }
+    mesh.split_t_junctions()?;
     for triangle in &mesh.triangles {
         let a = mesh.positions.get(triangle[0] as usize).copied().ok_or_else(|| {
             ParamError::Kernel(KernelError::InvalidInput("profile triangle names a missing vertex".into()))
