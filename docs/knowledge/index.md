@@ -470,6 +470,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:work-cursor` | map | Work cursor | `plan/map.md` |
 | `map:work-plane` | map | Work plane | `plan/map.md` |
 | `map:workshop-prototypes` | map | Workshop prototypes | `plan/map.md` |
+| `map:workshop-skill-cards` | map | Workshop skill cards | `plan/map.md` |
 | `map:workshop-standards` | map | Workshop standards | `plan/map.md` |
 | `map:workspace-settings` | map | Workspace settings | `plan/map.md` |
 | `adr:0001` | adr | 0001. The geometry kernel sits behind a port | `docs/decisions/0001-geometry-kernel.md` |
