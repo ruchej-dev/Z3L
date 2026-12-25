@@ -67,6 +67,10 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "w
 # The MCP protocol over the process's own standard streams: Apache-2.0, pure Rust, and the only
 # crate allowed to depend on it and on its runtime. No editor path awaits it: the tools dispatch
 # through `Session::batch`, which is synchronous (ADR 0185, ADR 0186).
+# The scheduler behind parallel independent body evaluations in `mesh` and the report rows in
+# `engine`: MIT OR Apache-2.0, pure Rust with no build script, and already in the tree through
+# `truck-meshalgo`; it adds no threads until a caller actually fans work out.
+rayon = "1.12"
 rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io"] }
 # The runtime the protocol runs on, in `mcp` alone. `rt` is the whole runtime a served session
 # needs, and `net` with `time` are the local control channel's: one loopback listener and the
