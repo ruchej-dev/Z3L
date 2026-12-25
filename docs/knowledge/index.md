@@ -366,6 +366,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:object-turn-rule` | map | Object turn rule | `plan/map.md` |
 | `map:on-screen-display` | map | On-screen display | `plan/map.md` |
 | `map:one-open-scene` | map | One open scene | `plan/map.md` |
+| `map:open-frame-creation-menu-rows` | map | Open-frame creation menu rows | `plan/map.md` |
 | `map:open-level-brackets` | map | Open level brackets | `plan/map.md` |
 | `map:open-scenes-and-tabs` | map | Open scenes and tabs | `plan/map.md` |
 | `map:opening-a-scene` | map | Opening a scene | `plan/map.md` |

@@ -112,24 +112,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
-  Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
-   Add panel and Add accessory; the owner also questions what Create fitting means in the
-   context menu and how it should work.
-  Shape: Add working context-menu rows for an open frame/group and its empty space: Add panel
-   (arms the existing panel creation in the open frame at the menu point) and Add accessory (a
-   clear insertion path for an existing accessory/interior/catalogue item, defined with the
-   owner before coding); review Create fitting in the container context menu against the owner
-   answer in plan/questions.md and either remove it, keep it with a clear container-specific
-   label/behaviour, or define the exact scenario. Coordinate with U254 level exits and U253
-   menu kinds, keep one inventory source and EN/RU messages; add exact menu-set tests and
-   both-theme screenshots.
-  Done: Open-frame/group node and empty-space menus show working Add panel and Add accessory
-   rows with exact-set tests proving the dispatched creation/insertion command; Create fitting
-   is either removed or works with the documented scenario per the owner answer; both-theme
-   screenshots and headless tests verify the menus in EN/RU; existing context-menu tests and
-   ui-rules stay green; cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/insert.rs,crates/ui/src/palette.rs,app/src/document.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **U263** Free-move gizmo: drag by the object centre and by plane-square handles between axes to move on two axes
   Why: Owner request 2026-12-24: improve free movement beyond the axis arrows — allow dragging
    by the object centre and by the little plane markers between axes to move on two axes at
@@ -192,6 +174,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
+  Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
+   Add panel and Add accessory; the owner also questions what Create fitting means in the
+   context menu and how it should work.
+  Shape: Add working context-menu rows for an open frame/group and its empty space: Add panel
+   (arms the existing panel creation in the open frame at the menu point) and Add accessory (a
+   clear insertion path for an existing accessory/interior/catalogue item, defined with the
+   owner before coding); review Create fitting in the container context menu against the owner
+   answer in plan/questions.md and either remove it, keep it with a clear container-specific
+   label/behaviour, or define the exact scenario. Coordinate with U254 level exits and U253
+   menu kinds, keep one inventory source and EN/RU messages; add exact menu-set tests and
+   both-theme screenshots.
+  Done: Open-frame/group node and empty-space menus show working Add panel and Add accessory
+   rows with exact-set tests proving the dispatched creation/insertion command; Create fitting
+   is either removed or works with the documented scenario per the owner answer; both-theme
+   screenshots and headless tests verify the menus in EN/RU; existing context-menu tests and
+   ui-rules stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/insert.rs,crates/ui/src/palette.rs,app/src/document.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `c9a2fc4`
 
 - `[x]` **U261** Panel card navigation: category counts, cross-links and a compact panel summary
   Why: Nine panel card categories show no active-item counts, related settings are split across
