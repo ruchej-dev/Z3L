@@ -123,22 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U260** Milling cutter picker and groove park-answer details without storing a tool in the document
-  Why: The milling cutter_picker is a ComboBox over ToolClass::Router with only name and
-   diameter, and groove show_park only prints a count and tool name; the card does not show
-   available saw/router characteristics or explain what fits a width when GrooveCut is None.
-  Shape: Replace cutter_picker with the ItemPicker router-tool configuration (search,
-   diameter/cutting-length filters, preview of diameter and class, preserving CutterMissing);
-   in groove show the park answer with saw or router tool name and kerf/diameter or pass count,
-   and for GrooveCut::None explain the width and which park tools fit from the catalogue
-   without storing a tool in the document. Depends on U256; owner question Q2 governs any
-   schema change.
-  Done: UI tests prove the cutter picker filters/searches Router tools and writes Milling
-   through panel.machining.update, preview shows diameter/cutting length, groove display names
-   the chosen park tool and reports GrooveNoTool with width guidance, and Groove stores no
-   tool; milling/groove tests and ui-rules green; cargo xtask ci --changed green; committed in
-   stream/core.
-  `files: crates/ui/src/machining/milling.rs,crates/ui/src/machining/groove.rs,crates/ui/src,crates/ui/src/machining/mod.rs,crates/catalog/src/view.rs,crates/text/src/messages.rs`
 - `[ ]` **U261** Panel card navigation: category counts, cross-links and a compact panel summary
   Why: Nine panel card categories show no active-item counts, related settings are split across
    Shape, Banding, Machining and Fasteners without cross-links, and empty sections look like
@@ -235,6 +219,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U260** Milling cutter picker and groove park-answer details without storing a tool in the document
+  Why: The milling cutter_picker is a ComboBox over ToolClass::Router with only name and
+   diameter, and groove show_park only prints a count and tool name; the card does not show
+   available saw/router characteristics or explain what fits a width when GrooveCut is None.
+  Shape: Replace cutter_picker with the ItemPicker router-tool configuration (search,
+   diameter/cutting-length filters, preview of diameter and class, preserving CutterMissing);
+   in groove show the park answer with saw or router tool name and kerf/diameter or pass count,
+   and for GrooveCut::None explain the width and which park tools fit from the catalogue
+   without storing a tool in the document. Depends on U256; owner question Q2 governs any
+   schema change.
+  Done: UI tests prove the cutter picker filters/searches Router tools and writes Milling
+   through panel.machining.update, preview shows diameter/cutting length, groove display names
+   the chosen park tool and reports GrooveNoTool with width guidance, and Groove stores no
+   tool; milling/groove tests and ui-rules green; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/machining/milling.rs,crates/ui/src/machining/groove.rs,crates/ui/src,crates/ui/src/machining/mod.rs,crates/catalog/src/view.rs,crates/text/src/messages.rs` — `465587d`
 
 - `[x]` **U259** Fastener window: record picker with search and preview, and searchable join-board selection
   Why: FastenWindow uses flat ComboBoxes for fastener records, join boards and span/end

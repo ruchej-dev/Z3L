@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Milling records now choose their router bit in the shared item picker with search, diameter and cutting-length filters, a preview of kind, diameter and cutting length (plus kerf or point angle when carried), and a one-undo `panel.machining.update` that keeps the offset and still names a missing cutter id; a groove row now names the blade kerf or router diameter and pass count that cuts its width, or refuses readably and lists the park's blade kerfs and bit diameters, while a groove stores no tool and no schema changes (U260).
+
 - Fastener lines now choose their catalogue record in the shared item picker: the record button opens a searchable, previewed browser filtered to the fastener kind, missing kinds still show the readable no-fastener sentence, and picking a record only updates the draft until Apply writes one command; the Against row replaces its ComboBox with an inline search over the boards that really stand against the end, offers No second board, and keeps Escape in the picker while draft changes write nothing (U259).
 
 - Panel edge banding is now chosen through the shared item picker instead of flat ComboBoxes: edge, corner and ring band rows open a modal picker with search and thickness, width and colour filters that preview the band record, while Add banding requires the maker to choose a banding material first, shows its size and colour, and only then offers the free segments, never silently taking the first catalogue band; picks dispatch the existing banding commands in one undo entry and add no document fields (U258).
