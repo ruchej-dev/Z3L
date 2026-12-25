@@ -6,12 +6,14 @@
 //! command measures the whole slot against the panel before the document changes.
 
 use catalog::{Catalogue, GrooveCut};
-use egui::{ComboBox, Ui};
-use model::{Groove, GrooveSpan, Id, MachiningId};
+use egui::{ComboBox, RichText, Ui};
+use model::{
+    EdgeRef, Groove, GrooveSpan, Id, MachiningAnchor, MachiningId, Panel, PanelGeometry, RectEdge, SegmentSource,
+};
 use text::Message;
 use units::Length;
 
-use crate::panel_card::{millimetre_field, positive_length};
+use crate::panel_card::{millimetre_field_hinted, mm_text, positive_length};
 use crate::theme;
 
 /// What the groove section wants after one frame.
@@ -19,6 +21,17 @@ use crate::theme;
 pub(crate) struct GrooveEdit {
     /// Replacement parameters when a field committed a change.
     pub(crate) params: Option<Groove>,
+}
+
+/// What one groove body reads from the panel card: the record context and its resolved bounds.
+pub(crate) struct GrooveView<'a> {
+    pub(crate) panel_id: Id,
+    pub(crate) machining: MachiningId,
+    pub(crate) anchor: MachiningAnchor,
+    pub(crate) panel: &'a Panel,
+    pub(crate) thickness: Length,
+    pub(crate) geometry: Option<&'a PanelGeometry>,
+    pub(crate) catalogue: &'a Catalogue,
 }
 
 /// How much of the edge the slot runs along.
@@ -78,34 +91,46 @@ fn park_answer(ui: &mut Ui, passes: usize, tool: model::ItemId, catalogue: &Cata
 }
 
 /// Draws the groove body and reports edited parameters.
-pub(crate) fn show(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    groove: &Groove,
-    thickness: Length,
-    catalogue: &Catalogue,
-) -> GrooveEdit {
+pub(crate) fn show(ui: &mut Ui, groove: &Groove, view: GrooveView<'_>) -> GrooveEdit {
+    let GrooveView { panel_id, machining, anchor, panel, thickness, geometry, catalogue } = view;
     let lang = crate::language(ui.ctx());
-    let limit = thickness.millimetres_f64().max(0.1);
+    let thickness_mm = thickness.millimetres_f64().max(0.1);
+    let extent = edge_extent(panel, geometry, anchor.as_edge());
+    let hint = extent.map(|(across, along)| {
+        Message::GrooveBoundsHint
+            .with(lang, [mm_text(thickness_mm), across.millimetres_text(), along.millimetres_text()])
+    });
+    let across_mm = extent.map_or(10_000.0, |(across, _)| across.millimetres_f64().max(0.1));
+    let along_mm = extent.map_or(10_000.0, |(_, along)| along.millimetres_f64().max(0.1));
     let mut width = groove.width();
     let mut depth = groove.depth();
     let mut offset = groove.offset();
     let mut span = groove.span();
     let mut committed = false;
+    let width_invalid = offset.millimetres_f64() + width.millimetres_f64() > thickness_mm + 1.0e-9;
+    let offset_invalid = width_invalid;
+    let depth_invalid = !depth.is_positive() || depth.millimetres_f64() >= across_mm;
+    let width_limit = (thickness_mm - offset.millimetres_f64()).max(0.1);
+    let offset_limit = (thickness_mm - width.millimetres_f64()).max(0.0);
     ui.horizontal(|ui| {
         ui.label(Message::FieldWidth.text(lang));
-        if let Some(value) = millimetre_field(ui, width, 0.1..=limit).0.and_then(positive_length) {
+        if let Some(value) = millimetre_field_hinted(ui, width, 0.1..=width_limit, width_invalid, hint.as_deref())
+            .0
+            .and_then(positive_length)
+        {
             width = value;
             committed = true;
         }
         ui.label(Message::FieldDepth.text(lang));
-        if let Some(value) = millimetre_field(ui, depth, 0.1..=10_000.0).0.and_then(positive_length) {
+        if let Some(value) = millimetre_field_hinted(ui, depth, 0.1..=across_mm, depth_invalid, hint.as_deref())
+            .0
+            .and_then(positive_length)
+        {
             depth = value;
             committed = true;
         }
         ui.label(Message::GrooveFromFaceB.text(lang));
-        let (offset_text, _) = millimetre_field(ui, offset, 0.0..=limit);
+        let (offset_text, _) = millimetre_field_hinted(ui, offset, 0.0..=offset_limit, offset_invalid, hint.as_deref());
         if let Some(value) = offset_text.and_then(positive_length) {
             offset = value;
             committed = true;
@@ -130,23 +155,147 @@ pub(crate) fn show(
                 GrooveSpan::Bounded { length } => length,
                 GrooveSpan::Through => Length::from_micrometres(100_000),
             };
-            if let Some(value) = millimetre_field(ui, run, 0.1..=10_000.0).0.and_then(positive_length) {
+            let invalid = !run.is_positive() || run.millimetres_f64() > along_mm + 1.0e-9;
+            if let Some(value) =
+                millimetre_field_hinted(ui, run, 0.1..=along_mm, invalid, hint.as_deref()).0.and_then(positive_length)
+            {
                 span = GrooveSpan::Bounded { length: value };
                 committed = true;
             }
         }
     });
-    show_park(ui, groove.width(), catalogue);
-    if !committed {
-        return GrooveEdit::default();
+    if let Some(hint) = &hint {
+        ui.add(egui::Label::new(RichText::new(hint).color(theme::text_dim(ui))).wrap());
     }
-    let next = match mode {
+    show_park(ui, width, catalogue);
+    let next_span = match mode {
         SpanMode::Whole => GrooveSpan::Through,
         SpanMode::Part => match span {
             GrooveSpan::Bounded { length } => GrooveSpan::Bounded { length },
             GrooveSpan::Through => GrooveSpan::Bounded { length: Length::from_micrometres(100_000) },
         },
     };
-    let params = Groove::new(width, depth, offset, next);
-    GrooveEdit { params: (params != *groove).then_some(params) }
+    let candidate = Groove::new(width, depth, offset, next_span);
+    let problem = groove_problem(anchor, &candidate, thickness, extent, lang);
+    if let Some(problem) = &problem {
+        ui.add(egui::Label::new(RichText::new(problem).color(theme::danger(ui))).wrap());
+    }
+    if !committed || problem.is_some() {
+        return GrooveEdit::default();
+    }
+    GrooveEdit { params: (candidate != *groove).then_some(candidate) }
+}
+
+/// The readable sentence for a groove whose numbers leave the panel's geometry.
+fn groove_problem(
+    anchor: MachiningAnchor,
+    groove: &Groove,
+    thickness: Length,
+    extent: Option<(Length, Length)>,
+    lang: crate::Lang,
+) -> Option<String> {
+    let Some(edge) = anchor.as_edge() else {
+        return Some(Message::GrooveEdgeUnsupported.text(lang).to_owned());
+    };
+    if !matches!(edge, EdgeRef::Rect { .. }) && extent.is_none() {
+        return Some(Message::GrooveEdgeUnsupported.text(lang).to_owned());
+    }
+    let (across, along) = extent?;
+    let (width, depth, offset) = (groove.width(), groove.depth(), groove.offset());
+    if !width.is_positive() || !depth.is_positive() || offset.is_negative() {
+        return Some(Message::GrooveTooWide.with(lang, [thickness.millimetres_text()]));
+    }
+    if offset.checked_add(width).is_none_or(|near| near > thickness) {
+        return Some(Message::GrooveTooWide.with(lang, [thickness.millimetres_text()]));
+    }
+    if depth >= across {
+        return Some(Message::GrooveTooDeep.with(lang, [across.millimetres_text()]));
+    }
+    if let GrooveSpan::Bounded { length } = groove.span()
+        && (!length.is_positive() || length > along)
+    {
+        return Some(Message::GrooveSpanTooLong.with(lang, [along.millimetres_text()]));
+    }
+    None
+}
+
+/// The distance across the panel and the length along the end for a groove anchor.
+fn edge_extent(panel: &Panel, geometry: Option<&PanelGeometry>, edge: Option<EdgeRef>) -> Option<(Length, Length)> {
+    let edge = edge?;
+    match edge {
+        EdgeRef::Rect { edge } => {
+            let fallback;
+            let geometry = match geometry {
+                Some(geometry) => geometry,
+                None => {
+                    fallback = panel.geometry_with_fallbacks().ok()?;
+                    &fallback
+                }
+            };
+            match RectEdge::ALL.iter().find(|candidate| candidate.id() == edge).copied()? {
+                RectEdge::Bottom | RectEdge::Top => Some((geometry.core_width(), geometry.core_length())),
+                RectEdge::Right | RectEdge::Left => Some((geometry.core_length(), geometry.core_width())),
+            }
+        }
+        EdgeRef::Ring { segment: wanted } => {
+            let segments = panel.nominal_segments().ok()?;
+            let Some((geom::Segment::Line(line), _)) =
+                segments.iter().find(|(_, source)| *source == SegmentSource::Ring(wanted))
+            else {
+                return None;
+            };
+            let start = line.start();
+            let direction = line.end() - start;
+            let along = direction.length();
+            if !along.is_finite() || along <= 0.0 {
+                return None;
+            }
+            let inward = line.left_normal();
+            let mut across = 0.0_f64;
+            for (segment, _) in &segments {
+                for point in [segment.start(), segment.end()] {
+                    let offset = (point - start).dot(inward);
+                    if offset.is_finite() {
+                        across = across.max(offset);
+                    }
+                }
+            }
+            Some((Length::from_millimetres_f64(across)?, Length::from_millimetres_f64(along)?))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    fn mm(millimetres: i64) -> Length {
+        Length::from_millimetres(millimetres).expect("millimetres")
+    }
+
+    #[test]
+    fn a_groove_problem_names_each_geometry_bound() {
+        let anchor = MachiningAnchor::edge(EdgeRef::Rect { edge: RectEdge::Bottom.id() });
+        let extent = Some((mm(500), mm(700)));
+        let thickness = mm(18);
+        let wide = Groove::new(mm(12), mm(8), mm(10), GrooveSpan::Through);
+        assert_eq!(
+            groove_problem(anchor, &wide, thickness, extent, crate::Lang::En),
+            Some("Width and offset must fit the 18 mm thickness.".to_owned())
+        );
+        let deep = Groove::new(mm(4), mm(500), mm(7), GrooveSpan::Through);
+        assert_eq!(
+            groove_problem(anchor, &deep, thickness, extent, crate::Lang::En),
+            Some("Depth must be less than the 500 mm available across the end.".to_owned())
+        );
+        let long = Groove::new(mm(4), mm(8), mm(7), GrooveSpan::Bounded { length: mm(701) });
+        assert_eq!(
+            groove_problem(anchor, &long, thickness, extent, crate::Lang::En),
+            Some("Run must not exceed the 700 mm end length.".to_owned())
+        );
+        let fine = Groove::new(mm(4), mm(8), mm(7), GrooveSpan::Through);
+        assert_eq!(groove_problem(anchor, &fine, thickness, extent, crate::Lang::En), None);
+    }
 }

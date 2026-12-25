@@ -16,7 +16,8 @@
 use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{ComboBox, RichText, Ui};
 use model::{
-    EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelType, Project, RectEdge,
+    EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelGeometry, PanelType, Project,
+    RectEdge,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -136,16 +137,40 @@ pub(crate) struct FastenFields<'a> {
     pub(crate) salt: u64,
     pub(crate) anchor: &'a mut MachiningAnchor,
     pub(crate) panel: &'a Panel,
+    pub(crate) geometry: Option<&'a PanelGeometry>,
     pub(crate) project: &'a Project,
     pub(crate) catalogue: &'a Catalogue,
     pub(crate) draft: &'a mut FastenDraft,
+}
+
+/// The straight length a fastener line has along its anchored end, when the end is measurable.
+///
+/// A rectangle's bottom and top run along the core's length and its sides along the core's width;
+/// a ring segment is refused by the model, so it has no length here (`FastenEdgeUnsupported`).
+pub(crate) fn edge_length(panel: &Panel, geometry: Option<&PanelGeometry>, anchor: MachiningAnchor) -> Option<Length> {
+    let EdgeRef::Rect { edge } = anchor.as_edge()? else {
+        return None;
+    };
+    let fallback;
+    let geometry = match geometry {
+        Some(geometry) => geometry,
+        None => {
+            fallback = panel.geometry_with_fallbacks().ok()?;
+            &fallback
+        }
+    };
+    match edge.get() {
+        1 | 3 => Some(geometry.core_length()),
+        2 | 4 => Some(geometry.core_width()),
+        _ => None,
+    }
 }
 
 /// Draws the four fields of one fastener line inside the parameter card.
 ///
 /// The draft is the document's values until the card is confirmed; this writes only the draft.
 pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
-    let FastenFields { panel_id, salt, anchor, panel, project, catalogue, draft } = fields;
+    let FastenFields { panel_id, salt, anchor, panel, geometry, project, catalogue, draft } = fields;
     let kind = PanelType::of_panel(panel, project.class(panel_id));
     let lang = crate::language(ui.ctx());
     if let Some(edge) = anchor.as_edge() {
@@ -227,6 +252,13 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
         draft.join = None;
     }
 
+    let available = edge_length(panel, geometry, *anchor);
+    let edge_supported = anchor.as_edge().is_none_or(|edge| matches!(edge, EdgeRef::Rect { .. }));
+    let hint = available.map(|available| {
+        Message::FastenBoundsHint.with(lang, [available.millimetres_text(), available.millimetres_text()])
+    });
+    let fit_before = available.is_none_or(|available| draft.fastening().span().along(available).is_some());
+
     caption(ui, Message::FieldSpan, lang);
     let mut mode = draft.mode;
     ComboBox::from_id_salt(("fasten_span", panel_id.get(), salt))
@@ -256,14 +288,33 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
             });
         draft.from = from;
 
+        let limit = available.map_or(100_000.0, |available| available.millimetres_f64().max(0.001));
         caption(ui, Message::FieldInset, lang);
-        length_field(ui, &mut draft.inset, 0.0..=100_000.0, true);
+        length_field(ui, &mut draft.inset, 0.0..=limit, true, !fit_before, hint.as_deref());
         let label = match draft.mode {
             SpanMode::Cleared => Message::FieldClearance,
             SpanMode::Bounded | SpanMode::Whole => Message::FieldRun,
         };
         caption(ui, label, lang);
-        length_field(ui, &mut draft.run, 0.1..=100_000.0, false);
+        length_field(ui, &mut draft.run, 0.1..=limit, false, !fit_before, hint.as_deref());
+    }
+    if let Some(hint) = &hint {
+        ui.add(egui::Label::new(RichText::new(hint).color(theme::text_dim(ui))).wrap());
+    }
+    if !edge_supported {
+        ui.add(
+            egui::Label::new(RichText::new(Message::FastenEdgeUnsupported.text(lang)).color(theme::danger(ui))).wrap(),
+        );
+    } else if let Some(available) = available
+        && draft.fastening().span().along(available).is_none()
+    {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::FastenSpanTooLong.with(lang, [available.millimetres_text()]))
+                    .color(theme::danger(ui)),
+            )
+            .wrap(),
+        );
     }
 }
 
@@ -274,16 +325,27 @@ fn caption(ui: &mut Ui, message: Message, lang: Lang) {
 }
 
 /// One length field of the card draft; a live drag updates the draft and confirm writes it once.
-fn length_field(ui: &mut Ui, value: &mut Length, range: std::ops::RangeInclusive<f64>, allow_zero: bool) {
+fn length_field(
+    ui: &mut Ui,
+    value: &mut Length,
+    range: std::ops::RangeInclusive<f64>,
+    allow_zero: bool,
+    invalid: bool,
+    hint: Option<&str>,
+) {
     let mut millimetres = value.millimetres_f64();
-    let _ = Scrub::new(&mut millimetres)
+    let outcome = Scrub::new(&mut millimetres)
         .speed(0.5)
         .range(range)
         .decimals(3)
         .unit("mm")
         .parse(scrub::parse_millimetres)
         .policy(CommitPolicy::Live)
+        .invalid(invalid)
         .show(ui);
+    if let Some(hint) = hint {
+        outcome.response.on_hover_text(hint);
+    }
     let valid = if allow_zero {
         scrub::millimetres(millimetres).filter(|length| !length.is_negative())
     } else {

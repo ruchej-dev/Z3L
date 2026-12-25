@@ -4,13 +4,14 @@
 //! panel or to a blind depth. The section edits the parameters the record stores and reports them as
 //! one replacement, so a command validates the whole shape before the document changes.
 
-use egui::{ComboBox, Ui};
-use model::{Cutout, CutoutDepth, CutoutShape, Id, MachiningId, PanelRect};
+use egui::{ComboBox, RichText, Ui};
+use model::{Cutout, CutoutDepth, CutoutShape, Id, MachiningId, PanelGeometry, PanelRect};
 use text::Message;
 use units::Length;
 
 use crate::contour_edit::ContourEntry;
-use crate::panel_card::{millimetre_field, positive_length, signed_length};
+use crate::panel_card::{millimetre_field, millimetre_field_hinted, mm_text, positive_length, signed_length};
+use crate::theme;
 
 /// The starting depth of a new blind cutout: half the panel, so it is legal on any usable panel.
 fn default_blind_depth(thickness: Length) -> Length {
@@ -69,16 +70,55 @@ pub(crate) fn show(
     machining: MachiningId,
     cutout: &Cutout,
     thickness: Length,
+    geometry: Option<&PanelGeometry>,
     entry: ContourEntry,
 ) -> CutoutEdit {
+    let lang = crate::language(ui.ctx());
     let (shape, edit_contour) = show_shape(ui, cutout.shape(), entry);
     let depth = show_depth(ui, panel_id, machining, cutout.depth(), thickness);
-    let params = (shape.is_some() || depth.is_some()).then(|| {
-        let shape = shape.unwrap_or_else(|| cutout.shape().clone());
-        let depth = depth.unwrap_or(cutout.depth());
-        Cutout::new(shape, depth)
-    });
+    let candidate_shape = shape.clone().unwrap_or_else(|| cutout.shape().clone());
+    let candidate_depth = depth.unwrap_or(cutout.depth());
+    let hint = match geometry {
+        Some(geometry) => {
+            let x0 = geometry.core_x().millimetres_f64();
+            let x1 = x0 + geometry.core_length().millimetres_f64();
+            let y0 = geometry.core_y().millimetres_f64();
+            let y1 = y0 + geometry.core_width().millimetres_f64();
+            Message::CutoutBoundsHint
+                .with(lang, [mm_text(x0), mm_text(x1), mm_text(y0), mm_text(y1), thickness.millimetres_text()])
+        }
+        None => Message::CutoutBlindDepthLimit.with(lang, [thickness.millimetres_text()]),
+    };
+    ui.add(egui::Label::new(RichText::new(&hint).color(theme::text_dim(ui))).wrap());
+    let problem = cutout_problem(&candidate_shape, candidate_depth, thickness, geometry, lang);
+    if let Some(problem) = &problem {
+        ui.add(egui::Label::new(RichText::new(problem).color(theme::danger(ui))).wrap());
+    }
+    let params = (problem.is_none() && (shape.is_some() || depth.is_some()))
+        .then(|| Cutout::new(candidate_shape, candidate_depth));
     CutoutEdit::new(params, edit_contour)
+}
+
+/// The readable sentence for a cutout the panel's resolved geometry refuses.
+fn cutout_problem(
+    shape: &CutoutShape,
+    depth: CutoutDepth,
+    thickness: Length,
+    geometry: Option<&PanelGeometry>,
+    lang: crate::Lang,
+) -> Option<String> {
+    if let CutoutDepth::Blind { depth } = depth
+        && (!depth.is_positive() || depth >= thickness)
+    {
+        return Some(Message::CutoutDepthTooDeep.with(lang, [thickness.millimetres_text()]));
+    }
+    let geometry = geometry?;
+    let region = shape.region().ok()?;
+    let fits = match depth {
+        CutoutDepth::Through => geometry.cutout_reaches_core(&region).unwrap_or(false),
+        CutoutDepth::Blind { .. } => geometry.cutout_fits_core(&region).unwrap_or(false),
+    };
+    (!fits).then(|| Message::CutoutOutsideCore.text(lang).to_owned())
 }
 
 /// Draws the shape controls. A rectangle is edited in place; a stored ring is a summary with the
@@ -175,6 +215,7 @@ fn show_depth(
     depth: CutoutDepth,
     thickness: Length,
 ) -> Option<CutoutDepth> {
+    let limit = thickness.millimetres_f64().max(0.1);
     let current = DepthMode::of(depth);
     let mut mode = current;
     let mut next_depth = match depth {
@@ -198,7 +239,9 @@ fn show_depth(
             });
         if mode == DepthMode::Blind {
             let depth = next_depth.unwrap_or_else(|| default_blind_depth(thickness));
-            let (value, _) = millimetre_field(ui, depth, 0.1..=10_000.0);
+            let invalid = !depth.is_positive() || depth >= thickness;
+            let hint = Message::CutoutBlindDepthLimit.with(crate::language(ui.ctx()), [thickness.millimetres_text()]);
+            let (value, _) = millimetre_field_hinted(ui, depth, 0.1..=limit, invalid, Some(&hint));
             if let Some(value) = value.and_then(positive_length) {
                 next_depth = Some(value);
                 committed = true;
@@ -235,5 +278,26 @@ mod tests {
     fn depth_mode_reads_the_stored_depth() {
         assert_eq!(DepthMode::of(CutoutDepth::Through), DepthMode::Through);
         assert_eq!(DepthMode::of(CutoutDepth::Blind { depth: mm(8) }), DepthMode::Blind);
+    }
+
+    #[test]
+    fn a_blind_depth_at_or_past_the_thickness_and_a_shape_outside_the_core_are_named() {
+        let project = testkit::sample_project();
+        let panel = project.panel(Id::new(2).expect("panel")).expect("sample panel");
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let shape = CutoutShape::Rectangle(testkit::sample_cutout_rect());
+        assert_eq!(
+            cutout_problem(&shape, CutoutDepth::Blind { depth: mm(18) }, mm(18), Some(&geometry), crate::Lang::En),
+            Some("Blind depth must be less than the 18 mm thickness.".to_owned())
+        );
+        let outside = CutoutShape::Rectangle(testkit::sample_outside_cutout_rect());
+        assert_eq!(
+            cutout_problem(&outside, CutoutDepth::Through, mm(18), Some(&geometry), crate::Lang::En),
+            Some("The cutout does not fit the panel core.".to_owned())
+        );
+        assert_eq!(
+            cutout_problem(&shape, CutoutDepth::Blind { depth: mm(8) }, mm(18), Some(&geometry), crate::Lang::En),
+            None
+        );
     }
 }

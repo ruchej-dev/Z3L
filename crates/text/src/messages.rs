@@ -445,6 +445,66 @@ messages! {
     GroovePassFew = ["{} passes", "{} прохода"],
     GroovePassMany = ["{} passes", "{} проходов"],
     GrooveNoTool = ["no blade or bit cuts {}", "ни диск, ни фреза не режут {}"],
+    GrooveBoundsHint = [
+        "Width + offset ≤ {} mm thickness; depth < {} mm; run ≤ {} mm.",
+        "Ширина + отступ ≤ {} мм толщины; глубина < {} мм; длина ≤ {} мм."
+    ],
+    GrooveTooWide = [
+        "Width and offset must fit the {} mm thickness.",
+        "Ширина и отступ должны укладываться в толщину {} мм."
+    ],
+    GrooveTooDeep = [
+        "Depth must be less than the {} mm available across the end.",
+        "Глубина должна быть меньше {} мм до противоположной стороны."
+    ],
+    GrooveSpanTooLong = [
+        "Run must not exceed the {} mm end length.",
+        "Длина не должна превышать длину торца {} мм."
+    ],
+    GrooveEdgeUnsupported = [
+        "A groove needs a straight end.",
+        "Пазу нужен прямой торец."
+    ],
+    CutoutBoundsHint = [
+        "Core X {}…{} mm, Y {}…{} mm; blind depth under {}.",
+        "Ядро X {}…{} мм, Y {}…{} мм; глухая глубина меньше {}."
+    ],
+    CutoutOutsideCore = [
+        "The cutout does not fit the panel core.",
+        "Вырез не помещается в сердцевину панели."
+    ],
+    CutoutBlindDepthLimit = [
+        "Blind depth under {} mm.",
+        "Глухая глубина меньше {} мм."
+    ],
+    CutoutDepthTooDeep = [
+        "Blind depth must be less than the {} mm thickness.",
+        "Глухая глубина должна быть меньше толщины {} мм."
+    ],
+    MillingOffsetLimit = [
+        "Offset 0…{} mm (cutter radius).",
+        "Смещение 0…{} мм (радиус фрезы)."
+    ],
+    MillingOffsetTooLarge = [
+        "Offset exceeds the cutter radius of {} mm.",
+        "Смещение больше радиуса фрезы {} мм."
+    ],
+    MillingCutterRadiusUnknown = [
+        "The cutter has no diameter, so the offset has no geometric limit.",
+        "У фрезы не задан диаметр, поэтому у смещения нет геометрического предела."
+    ],
+    FastenBoundsHint = [
+        "End length {} mm; inset + run ≤ {} mm.",
+        "Длина торца {} мм; отступ + длина ≤ {} мм."
+    ],
+    FastenSpanTooLong = [
+        "The row must end inside the {} mm edge.",
+        "Линия должна заканчиваться внутри торца длиной {} мм."
+    ],
+    FastenEdgeUnsupported = [
+        "A fastener line needs a straight end.",
+        "Линии крепежа нужен прямой торец."
+    ],
     MachiningCategoryMill = ["Mill", "Фрезеровка"],
     MachiningFasten = ["Fastener line", "Линия крепёжа"],
     MachiningCategoryFasten = ["Fasten", "Крепёж"],
@@ -804,6 +864,26 @@ messages! {
     ProfileRadiiTooLarge = [
         "The radii together exceed the {} mm thickness.",
         "Сумма радиусов больше толщины {} мм."
+    ],
+    ProfileRadiusLimit = [
+        "Each radius up to {} mm (panel thickness).",
+        "Каждый радиус до {} мм (толщина панели)."
+    ],
+    CornerRadiusLimit = [
+        "Maximum radius {} mm on the adjacent sides.",
+        "Максимальный радиус {} мм по смежным сторонам."
+    ],
+    CornerRadiusTooLarge = [
+        "The radius exceeds the {} mm available on the adjacent sides.",
+        "Радиус больше {} мм, оставшихся на смежных сторонах."
+    ],
+    CornerChamferLimit = [
+        "Maximum in {} mm, out {} mm on the adjacent sides.",
+        "Максимум внутрь {} мм, наружу {} мм по смежным сторонам."
+    ],
+    CornerChamferTooLarge = [
+        "The setbacks exceed the sides available (in {} mm, out {} mm).",
+        "Свесы больше доступного на сторонах (внутрь {} мм, наружу {} мм)."
     ],
     CornerWith = ["Corner {}", "Угол {}"],
     Inward = ["in", "внутрь"],
