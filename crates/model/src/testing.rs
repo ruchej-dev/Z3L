@@ -10,8 +10,8 @@
 //! Nothing here is product code; the feature is off in a release build.
 
 use crate::{
-    ClassCode, Container, Contour, ContourSegment, Envelope, Id, Mesh, Panel, PanelNominalSize, Path, Placement,
-    Project,
+    ClassCode, Container, Contour, ContourSegment, CutoutDepth, CutoutShape, EdgeProfile, EdgeProfileKind, Envelope,
+    FaceSide, Id, Mesh, Panel, PanelNominalSize, PanelRect, Path, Placement, ProfileTarget, Project,
 };
 use units::{Degrees, Length};
 
@@ -57,6 +57,37 @@ pub fn sample_project() -> Project {
         vec![shelf.into(), drawer.into()],
     );
     Project::new(root).expect("sample project is valid")
+}
+
+/// Stores an end profile without the command's validation, for a legacy-scene fixture.
+///
+/// The editor still loads a scene that carries a cutout profile (X177), and tests need that state
+/// to prove diagnostics, export and render failures name it; the current build refuses to save it.
+#[allow(clippy::expect_used)]
+pub fn store_profile_unchecked(project: &mut Project, panel: Id, profile: EdgeProfile) -> bool {
+    let Some((_, panel)) = project.panel_mut(panel) else {
+        return false;
+    };
+    panel.upsert_profile(profile);
+    true
+}
+
+/// The sample project whose panel 2 carries a cutout and a legacy cutout end profile.
+///
+/// A scene file written from this project still loads, which is what the CLI and editor tests use
+/// to check that an unbuildable legacy panel is reported instead of silently lost (U190, X177).
+#[allow(clippy::expect_used)]
+pub fn sample_project_with_cutout_profile() -> (Project, Id) {
+    let mut project = sample_project();
+    let panel = Id::new(2).expect("the sample panel");
+    let rect = PanelRect::new(millimetres(20), millimetres(15), millimetres(30), millimetres(10)).expect("rect");
+    let machining =
+        project.add_cutout(panel, CutoutShape::Rectangle(rect), CutoutDepth::Through, FaceSide::A).expect("cutout");
+    let target = ProfileTarget::Cutout { machining };
+    let kind = EdgeProfileKind::Roundover { top_radius: millimetres(3), bottom_radius: Length::ZERO };
+    let profile = EdgeProfile::new(target, kind).expect("a profile");
+    assert!(store_profile_unchecked(&mut project, panel, profile), "the sample panel exists");
+    (project, panel)
 }
 
 /// The sample project with one product beside its other nodes, and that product's id.

@@ -53,16 +53,7 @@ mod tests {
     #[test]
     fn inspect_geometry_adds_the_same_evaluation_list_as_validate() {
         let directory = scratch_dir("cli-inspect-geometry");
-        let mut project = model::testing::sample_project();
-        let panel = Id::new(2).expect("panel id");
-        let mm = |value: i64| millimetres(value);
-        let rect = model::PanelRect::new(mm(20), mm(20), mm(50), mm(40)).expect("rect");
-        let machining = project
-            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
-            .expect("cutout");
-        let kind = model::EdgeProfileKind::Roundover { top_radius: mm(3), bottom_radius: units::Length::ZERO };
-        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
-        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let (project, panel) = testkit::sample_project_with_cutout_profile();
         let file = directory.join("bad.z3l");
         SceneFile::new(project).write(&file).expect("the scene is saved");
 

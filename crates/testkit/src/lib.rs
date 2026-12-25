@@ -34,7 +34,10 @@ use units::Length;
 /// The fixtures every crate's tests start from, defined once in `model::testing`
 /// (C7): a crate cannot re-export them back into `model`, because the dev-dependency
 /// cycle would compile the model twice and its types would not match.
-pub use model::testing::{cross_rings, cube_mesh, millimetres, open_path, sample_product_project, sample_project};
+pub use model::testing::{
+    cross_rings, cube_mesh, millimetres, open_path, sample_product_project, sample_project,
+    sample_project_with_cutout_profile, store_profile_unchecked,
+};
 
 /// A unique, empty scratch directory under the session temp root.
 ///

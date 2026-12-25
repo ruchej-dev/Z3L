@@ -431,6 +431,9 @@ impl ProfileWindow {
                 None => Ok(()),
             };
         }
+        if self.target.cutout().is_some() {
+            return Err(Message::ProfileCutoutUnsupported.text(lang).to_owned());
+        }
         let thickness = panel.last_known_thickness();
         if top.millimetres_f64() + bottom.millimetres_f64() > thickness.millimetres_f64() {
             return Err(Message::ProfileRadiiTooLarge.with(lang, [thickness.millimetres_text()]));
@@ -1467,6 +1470,11 @@ impl PanelCard {
                             actions.push(Action::ClearProfile { panel: panel_id, target: ProfileTarget::WholeContour });
                         }
                     }
+                    ProfileBlock::CutoutUnsupported => {
+                        if ui.button(Message::Clear.text(lang)).clicked() {
+                            actions.push(Action::ClearProfile { panel: panel_id, target });
+                        }
+                    }
                     ProfileBlock::Limit => {}
                 }
                 ui.add_space(theme::STEP * 2.0);
@@ -2445,6 +2453,8 @@ enum ProfileBlock {
     WholeContourOverlap(ProfileTarget),
     /// An edge profile is already covered by the whole-contour profile.
     EdgeUnderWholeContour,
+    /// A cutout contour profile is recorded but not built yet.
+    CutoutUnsupported,
     /// The panel already carries the most profiles its cap allows.
     Limit,
 }
@@ -2456,6 +2466,7 @@ fn profile_block_reason(block: ProfileBlock) -> Message {
         ProfileBlock::WholeContourBevel(_) => Message::ProfileConflictWholeContourBevel,
         ProfileBlock::WholeContourOverlap(_) => Message::ProfileConflictWholeContourOverlap,
         ProfileBlock::EdgeUnderWholeContour => Message::ProfileConflictEdgeUnderWholeContour,
+        ProfileBlock::CutoutUnsupported => Message::ProfileCutoutUnsupported,
         ProfileBlock::Limit => Message::ProfileLimitReached,
     }
 }
@@ -2463,6 +2474,9 @@ fn profile_block_reason(block: ProfileBlock) -> Message {
 /// The conflict that blocks editing `target`, read from the panel's own records so the card
 /// explains a refusal before a number is typed.
 fn profile_block(panel: &Panel, target: ProfileTarget) -> Option<ProfileBlock> {
+    if target.cutout().is_some() {
+        return Some(ProfileBlock::CutoutUnsupported);
+    }
     if target == ProfileTarget::WholeContour {
         if let Some(bevel) = panel.bevels().first() {
             return Some(ProfileBlock::WholeContourBevel(bevel.source()));
@@ -2496,7 +2510,7 @@ fn profile_block(panel: &Panel, target: ProfileTarget) -> Option<ProfileBlock> {
 /// The profile targets the card offers: the whole contour on a ring, or each outline edge; a ring
 /// segment with an existing profile keeps its row so it can be edited.
 fn profile_targets(panel: &Panel, lang: crate::Lang, kind: PanelType) -> Vec<(ProfileTarget, String)> {
-    if let Some(contour) = panel.outline_contour() {
+    let mut targets: Vec<(ProfileTarget, String)> = if let Some(contour) = panel.outline_contour() {
         let mut targets = vec![(ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned())];
         for entry in contour.entries() {
             let target = ProfileTarget::Edge { source: EdgeRef::Ring { segment: entry.id() } };
@@ -2505,16 +2519,30 @@ fn profile_targets(panel: &Panel, lang: crate::Lang, kind: PanelType) -> Vec<(Pr
                 targets.push((target, label));
             }
         }
-        return targets;
-    }
-    let mut targets: Vec<(ProfileTarget, String)> = RectEdge::ALL
-        .iter()
-        .map(|edge| {
-            (ProfileTarget::Edge { source: EdgeRef::Rect { edge: edge.id() } }, edge_row_label(kind, *edge, lang))
-        })
-        .collect();
-    if panel.profile_on(ProfileTarget::WholeContour).is_some() {
-        targets.push((ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned()));
+        targets
+    } else {
+        let mut targets: Vec<(ProfileTarget, String)> = RectEdge::ALL
+            .iter()
+            .map(|edge| {
+                (ProfileTarget::Edge { source: EdgeRef::Rect { edge: edge.id() } }, edge_row_label(kind, *edge, lang))
+            })
+            .collect();
+        if panel.profile_on(ProfileTarget::WholeContour).is_some() {
+            targets.push((ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned()));
+        }
+        targets
+    };
+    // A scene saved before X177 may still carry a cutout profile: keep its row so the card names
+    // why it is not built and offers Clear (the command clears it without re-saving the profile).
+    for machining in panel.machining() {
+        if machining.cutout().is_none() {
+            continue;
+        }
+        let target = ProfileTarget::Cutout { machining: machining.id() };
+        if panel.profile_on(target).is_some() {
+            let label = Message::ProfileCutout.with(lang, [machining.id().get().to_string().as_str()]);
+            targets.push((target, label));
+        }
     }
     targets
 }
@@ -4043,6 +4071,7 @@ mod tests {
             Message::ProfileLimitReached,
             Message::ProfileClearBevel,
             Message::ProfileRadiiTooLarge,
+            Message::ProfileCutoutUnsupported,
             Message::ProfileShiftFaceA,
             Message::ProfileShiftFaceB,
             Message::DiagProfileNotBuildable,
@@ -4291,6 +4320,42 @@ mod tests {
         assert!(
             session.project().panel(panel_id).and_then(|panel| panel.profile_on(target)).is_none(),
             "no profile reached the document"
+        );
+    }
+
+    #[test]
+    fn a_cutout_profile_is_refused_with_a_readable_message_and_the_card_offers_clear() {
+        let (project, panel_id) = testkit::sample_project_with_cutout_profile();
+        let mut session = Session::with_directory(project, testkit::sample_catalog());
+        let machining = session.project().panel(panel_id).expect("panel").machining().first().expect("cutout").id();
+        let target = ProfileTarget::Cutout { machining };
+        let label = Message::ProfileCutout.with(crate::Lang::En, [machining.get().to_string().as_str()]);
+        assert!(label.starts_with("Cutout "), "the card names the cutout: {label}");
+
+        let mut window = ProfileWindow::open(panel_id, target, None, egui::Rect::NOTHING);
+        window.top = 3.0;
+        let revision = session.project().revision();
+        for lang in [crate::Lang::En, crate::Lang::Ru] {
+            let error = window.commit(&mut session, lang).expect_err("a cutout profile is refused");
+            assert_eq!(error, Message::ProfileCutoutUnsupported.text(lang));
+            assert!(error.contains("cutout") || error.contains("вырез"), "readable sentence: {error}");
+        }
+        assert_eq!(session.project().revision(), revision, "the refusal dispatches nothing");
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let texts = painted(&output);
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|text| text == &label), "the legacy cutout row is shown: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text == Message::ProfileCutoutUnsupported.text(crate::Lang::En)),
+            "the row explains why it is blocked: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == Message::Clear.text(crate::Lang::En)),
+            "the row offers Clear: {texts:?}"
         );
     }
 

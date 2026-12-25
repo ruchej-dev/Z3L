@@ -801,19 +801,8 @@ mod tests {
 
     #[test]
     fn a_cutout_profile_is_refused_by_name_when_the_body_is_built() {
-        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
-        let mut project = Project::new(root).expect("project");
-        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
-        let panel_id = project
-            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
-            .expect("add panel");
-        let machining = project
-            .add_cutout(panel_id, CutoutShape::Rectangle(rectangle(20, 15, 30, 10)), CutoutDepth::Through, FaceSide::A)
-            .expect("cutout");
-        let target = model::ProfileTarget::Cutout { machining };
-        let profile = model::EdgeProfile::postform(target, millimetres(3), Length::ZERO, model::ThicknessShift::ZERO)
-            .expect("profile");
-        project.set_panel_profile(panel_id, profile).expect("record the cutout profile");
+        // A legacy scene still loads this record; saving a new one is refused in model (X177).
+        let (project, panel_id) = testkit::sample_project_with_cutout_profile();
         let panel = project.panel(panel_id).expect("panel").clone();
         let error = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect_err("cutout target");
         assert!(matches!(error, ParamError::ProfileTargetUnsupported { .. }), "{error:?}");

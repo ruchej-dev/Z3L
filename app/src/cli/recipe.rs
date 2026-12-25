@@ -437,7 +437,6 @@ mod tests {
 
     use model::{ClassCode, Envelope, Id, Placement};
     use testkit::{millimetres, sample_project, scratch_dir};
-    use units::Length;
 
     use super::*;
 
@@ -644,16 +643,7 @@ mod tests {
     #[test]
     fn a_recipe_whose_result_cannot_build_refuses_with_the_node_id_and_writes_nothing() {
         let directory = scratch_dir("cli-recipe-geometry");
-        let mut project = model::testing::sample_project();
-        let panel = Id::new(2).expect("panel id");
-        let rect =
-            model::PanelRect::new(millimetres(20), millimetres(20), millimetres(50), millimetres(40)).expect("rect");
-        let machining = project
-            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
-            .expect("cutout");
-        let kind = model::EdgeProfileKind::Roundover { top_radius: millimetres(3), bottom_radius: Length::ZERO };
-        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
-        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let (project, panel) = testkit::sample_project_with_cutout_profile();
         let path = directory.join("bad.z3l");
         SceneFile::new(project).write(&path).expect("the scene writes");
         let recipe_path = directory.join("rename.jsonl");

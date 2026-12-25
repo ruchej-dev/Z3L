@@ -771,30 +771,13 @@ mod tests {
 
     #[test]
     fn a_profile_that_cannot_be_built_is_reported_beside_the_panel() {
-        let mut project = sample_project();
-        let rect = model::PanelRect::new(
-            Length::from_millimetres(20).expect("x"),
-            Length::from_millimetres(15).expect("y"),
-            Length::from_millimetres(30).expect("width"),
-            Length::from_millimetres(10).expect("height"),
-        )
-        .expect("rect");
-        let machining = project
-            .add_cutout(panel_id(), CutoutShape::Rectangle(rect), CutoutDepth::Through, FaceSide::A)
-            .expect("cutout");
+        let (project, panel) = testkit::sample_project_with_cutout_profile();
+        let machining = project.panel(panel).expect("panel").machining().first().expect("cutout").id();
         let target = model::ProfileTarget::Cutout { machining };
-        let profile = model::EdgeProfile::postform(
-            target,
-            Length::from_millimetres(3).expect("3 mm"),
-            Length::ZERO,
-            model::ThicknessShift::ZERO,
-        )
-        .expect("profile");
-        project.set_panel_profile(panel_id(), profile).expect("the record stores");
-        let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
+        let diagnostics = diagnose_panel(&project, &sample_catalog(), panel);
         assert!(
             diagnostics.contains(&PanelDiagnostic::ProfileNotBuildable { target }),
-            "a saved profile that refuses to build is named instead of losing the panel: {diagnostics:?}"
+            "a legacy cutout profile that cannot build is named instead of losing the panel: {diagnostics:?}"
         );
     }
 

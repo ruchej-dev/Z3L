@@ -712,10 +712,14 @@ impl Project {
     /// Checks whether an end profile can be applied without invalidating the panel.
     ///
     /// The profile names a real target of the outline; its radii together must fit the resolved
-    /// panel thickness; a band on a profiled edge is trimmed rather than refused (X159).
+    /// panel thickness; a band on a profiled edge is trimmed rather than refused (X159). A cutout
+    /// contour is refused until `param` builds its geometry (X177, owner Q5).
     pub fn validate_panel_profile(&self, id: Id, profile: EdgeProfile) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let target = profile.target();
+        if target.cutout().is_some() {
+            return Err(ProjectError::ProfileCutoutUnsupported { panel: id, on: target });
+        }
         if let Some(on) = target.edge()
             && panel.bevel_at(on).is_some()
         {
@@ -3273,7 +3277,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cutout_profile_round_trips_through_the_panel_wire() {
+    fn a_cutout_profile_is_refused_before_it_is_stored() {
+        // X177, owner Q5 (variant B): a cutout contour is recorded but its end treatment is not
+        // built yet, so saving one would leave a panel that cannot be built. The refusal names the
+        // cutout and leaves the panel, its revision and its profile list untouched.
         let mut project = sample_project();
         let id = small_panel(&mut project);
         let machining = project
@@ -3290,21 +3297,25 @@ mod tests {
         let profile = EdgeProfile::postform(target, millimetres(3), millimetres(1), ThicknessShift::HALF)
             .expect("postform")
             .with_finish(FinishSection::Addition1);
-        project.set_panel_profile(id, profile).expect("a cutout profile is recorded");
-        let panel = project.panel(id).expect("panel").clone();
-        let value = serde_json::to_value(&panel).expect("serialize panel");
-        let decoded: Panel = serde_json::from_value(value).expect("deserialize panel");
-        assert_eq!(decoded.profile_on(target), Some(profile));
-        assert_eq!(decoded.edge_profiles().len(), 1);
+        let revision = project.revision();
+        assert_eq!(
+            project.validate_panel_profile(id, profile),
+            Err(ProjectError::ProfileCutoutUnsupported { panel: id, on: target })
+        );
+        let error = project.set_panel_profile(id, profile).expect_err("a cutout profile is refused");
+        assert_eq!(error, ProjectError::ProfileCutoutUnsupported { panel: id, on: target });
+        assert!(error.to_string().contains("cutout"), "the sentence names the cutout: {error}");
+        assert!(error.to_string().contains("not supported"), "and says it is unsupported: {error}");
+        assert_eq!(project.revision(), revision, "refusal writes no revision");
+        assert!(project.panel(id).expect("panel").edge_profiles().is_empty(), "nothing was stored");
 
-        let missing = ProfileTarget::Cutout { machining: MachiningId::new(99).expect("id") };
-        let absent = EdgeProfile::new(
-            missing,
-            EdgeProfileKind::Roundover { top_radius: millimetres(2), bottom_radius: Length::ZERO },
-        )
-        .expect("profile");
-        let error = project.validate_panel_profile(id, absent).expect_err("no such cutout");
-        assert!(error.to_string().contains("which is not a cutout"), "{error}");
+        // Clearing stays possible for a legacy scene that still carries the record.
+        let (mut legacy, panel) = crate::testing::sample_project_with_cutout_profile();
+        let legacy_target = ProfileTarget::Cutout {
+            machining: legacy.panel(panel).expect("panel").machining().first().expect("cutout").id(),
+        };
+        legacy.clear_panel_profile(panel, legacy_target).expect("legacy cutout profile can be cleared");
+        assert!(legacy.panel(panel).expect("panel").edge_profiles().is_empty());
     }
 
     #[test]

@@ -615,6 +615,14 @@ pub enum ProjectError {
         /// The panel thickness the limit is derived from.
         thickness: Length,
     },
+    /// An end profile targets a cutout contour, which this build records but cannot cut yet.
+    #[error("panel {panel} cannot profile {on}: end profiles on cutout contours are not supported yet")]
+    ProfileCutoutUnsupported {
+        /// The panel that owns the profile.
+        panel: Id,
+        /// The cutout target that was refused.
+        on: ProfileTarget,
+    },
     /// A bevel on an edge that already carries an end profile.
     #[error("panel {panel} cannot bevel {on}: the edge carries an end profile")]
     BevelOnProfiledEdge {

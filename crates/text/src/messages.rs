@@ -865,6 +865,10 @@ messages! {
         "The radii together exceed the {} mm thickness.",
         "Сумма радиусов больше толщины {} мм."
     ],
+    ProfileCutoutUnsupported = [
+        "End profiles on cutout contours are not supported yet; clear the cutout profile first.",
+        "Профили торцов на контурах вырезов пока не поддерживаются; сначала снимите профиль выреза."
+    ],
     ProfileRadiusLimit = [
         "Each radius up to {} mm (panel thickness).",
         "Каждый радиус до {} мм (толщина панели)."

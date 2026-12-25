@@ -671,7 +671,8 @@ fn an_end_profile_round_trips_into_the_order_package() {
     .with_span(millimetres(10), millimetres(30))
     .expect("span")
     .with_finish(model::FinishSection::FaceA);
-    project.set_panel_profile(panel_id, profile).expect("set cutout profile");
+    // A legacy scene can still carry and export the record; saving a new one is refused (X177).
+    assert!(testkit::store_profile_unchecked(&mut project, panel_id, profile), "the fixture panel exists");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     let profiles = package.table("profiles").expect("the profiles table");
     assert_eq!(profiles.rows().len(), 1, "one profile row for the side");
