@@ -905,6 +905,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0420` | adr | 0420 — Lobe bounce budgets and an indirect clamp match the reference profile | `docs/decisions/0420-lobe-bounce-budgets-and-indirect-clamp-match-the-reference-profile.md` |
 | `adr:0421` | adr | 0421 — Adaptive retirement uses a measured twelve-percent target | `docs/decisions/0421-adaptive-retirement-uses-a-measured-twelve-percent-target.md` |
 | `adr:0422` | adr | 0422 — One importance-selected light source per vertex with its probability in every MIS density | `docs/decisions/0422-one-importance-selected-light-source-per-vertex.md` |
+| `adr:0423` | adr | 0423. The final renderer persists a keyed Vulkan pipeline cache behind a second audited unsafe call | `docs/decisions/0423-the-final-renderer-persists-a-keyed-vulkan-pipeline-cache.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

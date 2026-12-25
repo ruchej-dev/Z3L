@@ -392,6 +392,7 @@ fn spawn_worker(
     shared: Arc<WorkerShared>,
     warm: Option<Tracer>,
     warming: Option<JoinHandle<Option<Tracer>>>,
+    cache: Option<crate::pipeline_cache::PipelineCacheStore>,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new().name("z3l-final-worker".to_owned()).spawn(move || {
         let mut tracer = warm;
@@ -430,8 +431,19 @@ fn spawn_worker(
                 tracer = Some(warmed);
             }
             if tracer.is_none() {
-                match Tracer::new(&device) {
-                    Ok(created) => tracer = Some(created),
+                let built = match &cache {
+                    Some(store) => store.tracer(&device),
+                    None => Tracer::new(&device),
+                };
+                match built {
+                    Ok(created) => {
+                        if let Some(store) = &cache
+                            && let Err(error) = store.save(&created)
+                        {
+                            log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
+                        }
+                        tracer = Some(created);
+                    }
                     Err(error) => {
                         shared.finish(request.generation);
                         request.payload.slot.complete((Err(error.to_string()), None));
@@ -465,6 +477,11 @@ fn spawn_worker(
             };
             if let Some(created) = &tracer {
                 shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+                if let Some(store) = &cache
+                    && let Err(error) = store.save(created)
+                {
+                    log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
+                }
             }
             shared.finish(request.generation);
             let current =
@@ -1209,8 +1226,13 @@ impl RenderPlace {
         };
         let device = state.device.clone();
         let queue = state.queue.clone();
+        let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&state.adapter.get_info());
         let Ok(thread) = std::thread::Builder::new().name("z3l-final-warm".to_owned()).spawn(move || {
-            let tracer = r#final::Tracer::new(&device).ok();
+            let tracer = match &cache {
+                Some(store) => store.tracer(&device),
+                None => r#final::Tracer::new(&device),
+            }
+            .ok();
             let mut tracer = tracer?;
             // Pipeline creation alone is not the whole driver cost: the first dispatch compiles the
             // shader programs on some drivers. Trace one 16 x 16 pixel sample of an empty frame on
@@ -1236,6 +1258,11 @@ impl RenderPlace {
                     &progress,
                     &snapshots,
                 );
+            }
+            if let Some(store) = &cache
+                && let Err(error) = store.save(&tracer)
+            {
+                log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
             }
             Some(tracer)
         }) else {
@@ -2334,12 +2361,14 @@ impl RenderPlace {
             let shared = WorkerShared::new();
             let warm = self.tracer.take();
             let warming = if warm.is_none() { self.warming.take() } else { None };
+            let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&render_state.adapter.get_info());
             let thread = spawn_worker(
                 render_state.device.clone(),
                 render_state.queue.clone(),
                 Arc::clone(&shared),
                 warm,
                 warming,
+                cache,
             )
             .map_err(|error| format!("the render worker could not be started: {error}"))?;
             self.worker = Some(RenderWorker { shared, thread: Some(thread) });

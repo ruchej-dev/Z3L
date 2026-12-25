@@ -606,9 +606,20 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let prepared = prepare(args, store)?;
     let opened = device()?;
     let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
-    let mut tracer = Tracer::new(&device).map_err(describe)?;
+    let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&probe.adapter);
+    let mut tracer = match &cache {
+        Some(store) => store.tracer(&device),
+        None => Tracer::new(&device),
+    }
+    .map_err(describe)?;
+    let compile = tracer.pipeline_timing();
     let Rendered { image, aovs, samples, metadata, look } =
         render_one(&prepared, args, &device, &queue, &mut tracer, &probe)?;
+    if let Some(store) = &cache
+        && let Err(error) = store.save(&tracer)
+    {
+        log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
+    }
     let timing = tracer.last_timing();
     let batches = tracer.last_batch_report();
     // The run draws the picture; writing it is this command's own act, because a headless render has
@@ -639,6 +650,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     ));
     lines.push(measured.line("render"));
     lines.push(format!("render device: {}", probe.sentence()));
+    lines.push(format!("pipeline compile: {}", compile.sentence()));
     for (aov, picture) in &aovs {
         let path = aov.beside(&args.out);
         r#final::save_aov(picture, *aov, &path).map_err(describe)?;
@@ -690,9 +702,16 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         .map_err(|error| CliError::Render(format!("cannot create {}: {error}", args.out.display())))?;
     let opened = device()?;
     let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
-    let mut tracer = Tracer::new(&device).map_err(describe)?;
+    let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&probe.adapter);
+    let mut tracer = match &cache {
+        Some(store) => store.tracer(&device),
+        None => Tracer::new(&device),
+    }
+    .map_err(describe)?;
+    let compile = tracer.pipeline_timing();
     let mut lines = Vec::new();
     lines.push(format!("render device: {}", probe.sentence()));
+    lines.push(format!("pipeline compile: {}", compile.sentence()));
     let mut metadata = Vec::new();
     let mut cells = Vec::new();
     for (offset, variant) in variants.iter().enumerate() {
@@ -813,6 +832,11 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
     let metadata_path = args.out.join("metadata.json");
     std::fs::write(&metadata_path, metadata_text + "\n")
         .map_err(|error| CliError::Render(format!("cannot write {}: {error}", metadata_path.display())))?;
+    if let Some(store) = &cache
+        && let Err(error) = store.save(&tracer)
+    {
+        log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
+    }
     lines.push(format!("contact-sheet.png: {sheet_width} x {sheet_height}"));
     lines.push(format!("metadata.json: {} variant(s)", variants.len()));
     Ok(lines)

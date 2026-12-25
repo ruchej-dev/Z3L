@@ -6,8 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 # The workspace's lints, repeated here because `final` widens `unsafe_code` from `forbid` to
-# `deny` for one audited wgpu experimental-feature token in `gpu/device.rs` (ADR 0418); the
-# `#[allow(unsafe_code)]` attribute names that one place and no other crate changes.
+# `deny` for two audited calls: the wgpu experimental-feature token in `gpu/device.rs` (ADR 0418)
+# and `create_pipeline_cache` in `gpu/pipeline_cache.rs` (ADR 0423). Each `#[allow(unsafe_code)]`
+# names its one place and no other crate changes.
 [lints.rust]
 unsafe_code = "deny"
 

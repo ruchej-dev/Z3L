@@ -346,6 +346,15 @@ impl NeuralPass {
 
     /// Compiles the pass for `device` at an explicit tile side, checking the adapter's limits first.
     pub fn with_tile(device: &wgpu::Device, asked: u32) -> Result<Self, FinalError> {
+        Self::with_tile_and_cache(device, asked, None)
+    }
+
+    /// The same compile, optionally handing the learned pass a pipeline cache (Y91).
+    pub fn with_tile_and_cache(
+        device: &wgpu::Device,
+        asked: u32,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self, FinalError> {
         let tile = tile_side_for(&device.limits(), asked)?;
         let weights = Weights::shipped()?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -408,7 +417,7 @@ impl NeuralPass {
             module: &shader,
             entry_point: Some("main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+            cache,
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::NeuralUnavailable {

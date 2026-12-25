@@ -75,6 +75,7 @@ mod osd;
 mod part_convert;
 /// Reading a record's part document out of the package folder (O13).
 mod part_source;
+mod pipeline_cache;
 mod points_gizmo;
 mod preview;
 mod render_menu;
