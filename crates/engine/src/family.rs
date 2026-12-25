@@ -71,9 +71,8 @@ impl Family {
     /// The family an area name belongs to.
     fn of_area(area: &str) -> Option<Self> {
         match area {
-            "panel" | "product" | "assembly" | "catalogue" | "drilling" | "instance" | "connection" | "prototype" => {
-                Some(Self::Furniture)
-            }
+            "panel" | "product" | "assembly" | "catalogue" | "drilling" | "instance" | "connection" | "prototype"
+            | "skill_card" => Some(Self::Furniture),
             "object" | "contour" | "area" | "mesh" => Some(Self::Geometry),
             "node" => Some(Self::Tree),
             "scene" | "camera" | "light" => Some(Self::Scene),

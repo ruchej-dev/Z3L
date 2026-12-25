@@ -53,6 +53,7 @@ mod rule;
 mod select;
 mod set;
 mod set_import;
+mod skill_card;
 mod slug;
 mod source;
 mod starter;
@@ -101,6 +102,7 @@ pub use set_import::{
     BaseError, BaseRow, HARDWARE_KIND_SLUG, HardwareSetSpec, PICTURE_SLUG, SetBatch, SetDocument, SetError, SetReport,
     read_base,
 };
+pub use skill_card::{SKILL_CARDS_DIR, SkillCardLibrary, SkillCardLibraryError, SkillCardStore};
 pub use slug::{MAX_SLUG_CHARS, Slug};
 pub use source::{AssetState, AvailablePackage, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};

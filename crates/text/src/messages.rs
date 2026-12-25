@@ -3452,6 +3452,16 @@ messages! {
     ],
     WorkshopSheetLength = ["Sheet length", "Длина листа"],
     WorkshopSheetWidth = ["Sheet width", "Ширина листа"],
+    WorkshopBoard = ["Board", "Плита"],
+    WorkshopBoardHint = [
+        "The board thickness skill cards use when their build binds a parameter to the workshop board standard.",
+        "Толщина плиты, которую используют карточки навыков, когда сборка привязывает параметр к стандарту плиты мастерской."
+    ],
+    WorkshopBoardThickness = ["Board thickness", "Толщина плиты"],
+    WorkshopBoardThicknessHint = [
+        "Used by a prototype card that reads the workshop board standard, for example a drawer box.",
+        "Используется карточкой прототипа, читающей стандарт плиты мастерской, например ящиком."
+    ],
     WorkshopPresets = ["Drilling presets", "Наколки сверления"],
     WorkshopPresetsHint = [
         "{} drilling preset(s) are stored in standards.json with their tools and bores; edit them in the file.",
@@ -4268,7 +4278,17 @@ messages! {
     CmdSetSceneEnvironment = ["Set scene environment", "Задать окружение сцены"],
     CmdCreateAssembly = ["Create assembly", "Создать сборку"],
     CmdInstantiatePrototype = ["Create from prototype", "Создать по прототипу"],
+    CmdBuildSkillCard = ["Build from skill card", "Собрать по карточке навыка"],
     PrototypesTitle = ["Prototypes", "Прототипы"],
+    SkillCardsTitle = ["Skill cards", "Карточки навыков"],
+    SkillCardsEmpty = ["No skill cards are stored in this workspace.", "В рабочей области нет карточек навыков."],
+    SkillCardsBuild = ["Build from card", "Собрать по карточке"],
+    SkillCardsBuildHint = [
+        "Build the referenced prototype with the card's materials and the workshop profile numbers as one undo entry.",
+        "Собрать указанный прототип с материалами карточки и числами стандартов мастерской одним шагом отмены."
+    ],
+    SkillCardsMaterialMissing = ["Material missing from the catalogue.", "Материала нет в каталоге."],
+    SkillCardsSummary = ["Prototype {} · materials: {}", "Прототип {} · материалов: {}"],
     PrototypesLibrary = ["Library", "Библиотека"],
     PrototypesNew = ["New", "Новый"],
     PrototypesDuplicate = ["Duplicate", "Сделать копию"],

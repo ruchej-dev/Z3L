@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use catalog::PrototypeLibrary;
+use catalog::{PrototypeLibrary, SkillCardLibrary};
 use egui::{Context, ScrollArea, Ui, Window};
 use model::{ClassCode, ItemId, Prototype, PrototypeKind, PrototypeParameter, PrototypeParameterType, PrototypeValue};
 use text::{Lang, Message};
@@ -28,6 +28,11 @@ const FIELD_WIDTH: f32 = 64.0;
 pub enum Act {
     /// Validate and write this record into the workshop's user library.
     Save(Box<Prototype>),
+    /// Build the recorded prototype through a skill card into the active scene.
+    BuildCard {
+        /// The skill card id.
+        card: String,
+    },
     /// Instantiate a saved prototype into the active scene.
     Instantiate {
         /// The prototype id.
@@ -248,7 +253,13 @@ impl PrototypeWindow {
     }
 
     /// Draws the window and returns the one act the person asked for.
-    pub fn show(&mut self, ctx: &Context, library: &PrototypeLibrary, lang: Lang) -> Option<Act> {
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        library: &PrototypeLibrary,
+        cards: &SkillCardLibrary,
+        lang: Lang,
+    ) -> Option<Act> {
         if !self.open {
             return None;
         }
@@ -313,6 +324,29 @@ impl PrototypeWindow {
                         self.status_is_error = false;
                     }
 
+                    ui.separator();
+                    ui.label(Message::SkillCardsTitle.text(lang));
+                    if cards.is_empty() {
+                        ui.label(
+                            egui::RichText::new(Message::SkillCardsEmpty.text(lang))
+                                .small()
+                                .color(crate::theme::text_dim(ui)),
+                        );
+                    }
+                    for card in cards.all() {
+                        ui.horizontal(|ui| {
+                            let summary = Message::SkillCardsSummary
+                                .with(lang, [card.prototype.as_str(), card.materials.len().to_string().as_str()]);
+                            ui.label(format!("{} — {}", card.name, summary));
+                            if ui
+                                .button(Message::SkillCardsBuild.text(lang))
+                                .on_hover_text(Message::SkillCardsBuildHint.text(lang))
+                                .clicked()
+                            {
+                                act = Some(Act::BuildCard { card: card.id.clone() });
+                            }
+                        });
+                    }
                     ui.separator();
                     if let Some(selected) = self.selected.as_deref().and_then(|id| library.get(id)) {
                         let saved = selected.clone();
@@ -630,7 +664,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            let _ = window.show(ui.ctx(), &library, Lang::En);
+            let _ = window.show(ui.ctx(), &library, &SkillCardLibrary::empty(), Lang::En);
         });
         output.textures_delta.clear();
         assert!(window.is_open());

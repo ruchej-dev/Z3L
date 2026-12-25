@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary};
+use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary, SkillCardLibrary};
 use geom::Contact;
 use materials::Catalog;
 use model::{
@@ -158,6 +158,8 @@ pub struct Session {
     interior: Arc<InteriorLibrary>,
     /// The workspace's prototype library, built-ins and the user's versioned records (Q3).
     prototypes: Arc<PrototypeLibrary>,
+    /// The workshop's skill cards, the data records a build can be requested through (J12).
+    skill_cards: Arc<SkillCardLibrary>,
     /// How often the shell installed a newer interior asset library.
     interior_version: u64,
     /// How often the shell installed a newer catalogue. The catalogue is not the document, so a
@@ -320,6 +322,7 @@ impl Session {
             interior: Arc::new(InteriorLibrary::empty()),
             interior_version: 0,
             prototypes: Arc::new(PrototypeLibrary::built_in()),
+            skill_cards: Arc::new(SkillCardLibrary::empty()),
             materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
@@ -468,6 +471,28 @@ impl Session {
     /// write, so no revision, no undo entry and no saved marker moves.
     pub fn set_prototypes(&mut self, prototypes: Arc<PrototypeLibrary>) {
         self.prototypes = prototypes;
+    }
+
+    /// The workshop's skill card library, as the last load left it (J12).
+    pub fn skill_cards(&self) -> &SkillCardLibrary {
+        &self.skill_cards
+    }
+
+    /// The skill card library as the one value every tab shares.
+    pub fn skill_cards_shared(&self) -> Arc<SkillCardLibrary> {
+        Arc::clone(&self.skill_cards)
+    }
+
+    /// The same session reading `skill_cards` instead of the empty library.
+    pub fn with_skill_cards(mut self, skill_cards: impl Into<Arc<SkillCardLibrary>>) -> Self {
+        self.skill_cards = skill_cards.into();
+        self
+    }
+
+    /// Installs a newer snapshot of the skill card library: workspace data, never a document
+    /// write, so no revision, no undo entry and no saved marker moves.
+    pub fn set_skill_cards(&mut self, skill_cards: Arc<SkillCardLibrary>) {
+        self.skill_cards = skill_cards;
     }
 
     /// What the last resolve answered, without resolving anything.
@@ -982,12 +1007,23 @@ impl Session {
             self.resolve_instances();
         }
         let Session {
-            project, catalogue, interior, prototypes, instances, contact, shapes, mesh_boolean, profile, ..
+            project,
+            catalogue,
+            interior,
+            prototypes,
+            skill_cards,
+            instances,
+            contact,
+            shapes,
+            mesh_boolean,
+            profile,
+            ..
         } = self;
         let deps = crate::commands::Deps {
             catalogue,
             interior,
             prototypes,
+            skill_cards,
             instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
             shapes: &**shapes,
@@ -1181,6 +1217,7 @@ impl Session {
             interior: Arc::clone(&self.interior),
             interior_version: self.interior_version,
             prototypes: Arc::clone(&self.prototypes),
+            skill_cards: Arc::clone(&self.skill_cards),
             materials: Arc::clone(&self.materials),
             materials_version: self.materials_version,
             edit: None,
@@ -1252,6 +1289,7 @@ impl Session {
             catalogue: &self.catalogue,
             interior: &self.interior,
             prototypes: &self.prototypes,
+            skill_cards: &self.skill_cards,
             instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
             shapes: &*self.shapes,

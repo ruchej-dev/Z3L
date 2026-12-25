@@ -35,6 +35,8 @@ const STANDARDS_FILE: &str = "standards.json";
 pub(crate) const INTERIOR_DIR: &str = "interior";
 /// The folder beside the settings file that holds the workshop's prototype records (Q3).
 pub(crate) const PROTOTYPES_DIR: &str = catalog::PROTOTYPES_DIR;
+/// The folder beside the settings file that holds the workshop's skill cards (J12).
+pub(crate) const SKILL_CARDS_DIR: &str = catalog::SKILL_CARDS_DIR;
 
 /// A settings location, resolved once when the application starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +169,16 @@ impl SettingsStore {
     /// The workshop's prototype library store: built-ins plus `prototypes/<id>.json`.
     pub(crate) fn prototypes(&self) -> Option<catalog::PrototypeStore> {
         self.prototypes_root().map(catalog::PrototypeStore::at)
+    }
+
+    /// The folder the workshop's skill card library lives in, beside the settings file (J12).
+    pub(crate) fn skill_cards_root(&self) -> Option<PathBuf> {
+        self.folder().map(|folder| folder.join(SKILL_CARDS_DIR))
+    }
+
+    /// The workshop's skill card store: `skill-cards/<id>.json`.
+    pub(crate) fn skill_cards(&self) -> Option<catalog::SkillCardStore> {
+        self.skill_cards_root().map(catalog::SkillCardStore::at)
     }
 
     /// The reader that opens the part documents the directory's records and the workspace's

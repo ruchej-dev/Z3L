@@ -1,6 +1,6 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary};
+use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary, SkillCardLibrary};
 use geom::Contact;
 use materials::Catalog as RenderCatalog;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError};
@@ -126,6 +126,8 @@ pub struct Deps<'a> {
     pub interior: &'a InteriorLibrary,
     /// The workshop's prototype library, built-ins and the user's versioned records (Q3).
     pub prototypes: &'a PrototypeLibrary,
+    /// The workshop's skill cards, the validated data records a build names (J12).
+    pub skill_cards: &'a SkillCardLibrary,
     /// What the session resolved its instances to, and `None` for a command that declares nothing.
     ///
     /// The resolve walks the whole document, so the session runs it for the commands that read the
@@ -492,6 +494,7 @@ static COMMANDS: &[CommandSpec] = &[
     catalogue_cmds::RELINK,
     catalogue_cmds::INSTANCE_DRILL_SET,
     prototype_cmds::INSTANTIATE,
+    prototype_cmds::SKILL_CARD_BUILD,
 ];
 
 /// A worked minimal example of one command's parameters, with the units its fields carry.
@@ -1165,7 +1168,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 149);
+        assert_eq!(registry.specs().len(), 150);
     }
 
     #[test]

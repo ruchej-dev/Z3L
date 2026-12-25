@@ -104,6 +104,8 @@ pub(crate) struct Workspace {
     pub(crate) interior: Arc<catalog::InteriorLibrary>,
     /// The workshop's prototype library every tab shares (Q3).
     pub(crate) prototypes: Arc<catalog::PrototypeLibrary>,
+    /// The workshop's skill cards every tab shares (J12).
+    pub(crate) skill_cards: Arc<catalog::SkillCardLibrary>,
     /// The render's material libraries every tab shares.
     pub(crate) library: Arc<materials::Catalog>,
     /// The reader for the part documents the directory's records and interior assets carry (O13).
@@ -1090,6 +1092,7 @@ impl Document {
         let session = Session::with_directory(project, workspace.directory)
             .with_interior(workspace.interior)
             .with_prototypes(workspace.prototypes)
+            .with_skill_cards(workspace.skill_cards)
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
             .with_shapes(crate::contact_shapes::contact_shapes_engine())
@@ -3548,6 +3551,14 @@ impl Document {
     pub(crate) fn instantiate_prototype(&mut self, params: &serde_json::Value) -> Result<(), String> {
         let outcome =
             self.session.dispatch(engine::PROTOTYPE_INSTANTIATE_ID, params).map_err(|error| error.to_string())?;
+        if let Some(id) = outcome.created_id() {
+            self.editor.select_node(Some(id));
+        }
+        self.refresh()
+    }
+    /// Builds a skill card through the command registry and refreshes the scene (J12).
+    pub(crate) fn build_skill_card(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        let outcome = self.session.dispatch(engine::SKILL_CARD_BUILD_ID, params).map_err(|error| error.to_string())?;
         if let Some(id) = outcome.created_id() {
             self.editor.select_node(Some(id));
         }
