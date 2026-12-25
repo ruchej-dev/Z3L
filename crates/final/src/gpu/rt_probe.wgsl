@@ -22,13 +22,6 @@ struct ProbeHit {
     pad: u32,
 };
 
-struct TemplateTable {
-    map_start: u32,
-    primitive_count: u32,
-    geometry_count: u32,
-    pad: u32,
-};
-
 @group(0) @binding(0)
 var scene_tlas: acceleration_structure;
 
@@ -39,13 +32,11 @@ var<storage, read> rays: array<ProbeRay>;
 var<storage, read_write> hits: array<ProbeHit>;
 
 @group(0) @binding(3)
-var<storage, read> face_map: array<u32>;
+var<storage, read> rt_tables: array<u32>;
 
+// [template_base, template_count, instance_base, instance_count] (Y85 combined table layout).
 @group(0) @binding(4)
-var<storage, read> templates: array<TemplateTable>;
-
-@group(0) @binding(5)
-var<storage, read> instance_templates: array<u32>;
+var<storage, read> params: array<u32>;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -95,13 +86,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         out.bary_u = intersection.barycentrics.x;
         out.bary_v = intersection.barycentrics.y;
         let instance = intersection.instance_custom_data;
-        if (instance < arrayLength(&instance_templates)) {
-            let template_id = instance_templates[instance];
+        if (instance < params[3]) {
+            let template_id = rt_tables[params[2] + instance];
             out.template_index = template_id;
-            if (template_id < arrayLength(&templates)) {
-                let info = templates[template_id];
-                if (intersection.geometry_index == 0u && intersection.primitive_index < info.primitive_count) {
-                    out.face = face_map[info.map_start + intersection.primitive_index];
+            if (template_id < params[1]) {
+                let info = params[0] + template_id * 4u;
+                let map_start = rt_tables[info];
+                let primitive_count = rt_tables[info + 1u];
+                let geometry_count = rt_tables[info + 2u];
+                if (intersection.geometry_index == 0u
+                    && geometry_count != 0u
+                    && intersection.primitive_index < primitive_count)
+                {
+                    out.face = rt_tables[map_start + intersection.primitive_index];
                 }
             }
         }

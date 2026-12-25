@@ -8,9 +8,9 @@
 //! adapter, opts in only when it says yes, verifies the path with a one-triangle probe, and falls
 //! back to a plain software-BVH device instead of failing the render.
 //!
-//! The software BVH in `crate::bvh` and `shader.wgsl` stays the renderer's tracing path until the
-//! RT scene builder and ray-query integrator land (Y84/Y85); this probe records which capability
-//! the device carries so those stages select by feature and never by vendor.
+//! The software BVH in `crate::bvh` and `shader.wgsl` stays the renderer's fallback tracing path
+//! (Y84/Y85 build and select the RT path by feature, never by vendor); this probe records which
+//! capability the device carries so the integrator selects by feature and falls back on failure.
 
 use std::sync::mpsc;
 

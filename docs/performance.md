@@ -1556,3 +1556,45 @@ buffer bytes. The ignored GPU tests `the_rt_scene_builder_maps_primitive_face_in
 and `the_rt_scene_cache_rebuilds_blas_tlas_and_mapping_by_what_changed` assert face/instance/
 barycentric parity with the CPU BVH and the cache invalidation split; all GPU tests remain opt-in
 (`#[ignore]`, `cargo xtask test-gpu`) under ADR 0417.
+
+### 1.29 Hardware ray-query closest-hit integrator (Y85)
+
+The final render now compiles two variants of the same integrator from one source: the software BVH
+shader and an RT shader assembled by `gpu::rt_shader_source()` from `shader.wgsl` plus
+`trace_rt.wgsl` (`enable wgpu_ray_query;`, the traversal block replaced by ray query, the unused BVH
+`nodes` binding removed). The RT traversal maps `instance_custom_data / geometry_index /
+primitive_index / barycentrics` back to the existing `Face` and interpolates its normals manually;
+the analytic lights, portals, emitters, samplers, NEE/MIS and all material lobes are unchanged.
+Camera-hidden faces are skipped by advancing `tmin` past the hit; opaque any-hit shadows and the pane
+visibility loop call the same RT closest-hit (all BLAS geometry remains `OPAQUE`). `Tracer::trace_backend`
+reports the active backend and `Tracer::set_trace_backend` switches between `RayQuery` and `Software`
+for A/B; a device without `EXPERIMENTAL_RAY_QUERY` or a failed RT pipeline compile falls back to the
+software pipeline, and `Tracer::rt_integrator_available()` exposes the compiled-path fact.
+
+The RT scene builder's separate mapping, template and instance-key buffers are now one storage buffer
+(`layout = [template_base, template_count, instance_base, instance_count]` in `Uniform.rt`), so the RT
+variant adds one storage binding in group 2 beside the TLAS and stays at the eight-storage-bindings
+limit without raising a device limit. The table buffer keeps the Y84 cache split: transform-only and
+vertex-only edits upload no table words, topology edits rebuild the mapping, and material edits touch
+no acceleration structure.
+
+Measured 2026-12-25 on the RTX 5060 Ti, Vulkan, NVIDIA 620.85.02, dev profile:
+
+- Parity probe `the_rt_integrator_matches_the_software_bvh_on_a_small_frame` (48×32, 16 spp, tinted
+  glass pane in front of the panel): software 6.90 ms (3 561 896 samples/s), RT 5.57 ms (4 409 853
+  samples/s); raw linear frames differed by max 0.000000 and mean 0.000000 (assertion tolerance
+  1e-2 max / 1e-4 mean).
+- A/B probe `the_rt_integrator_ab_probe_measures_samples_and_rays_per_second` (320×180, 16 spp,
+  921 600 primary rays, 128×128 grid floor = 32 768 triangles, build excluded from the trace phase):
+  software 33.74 ms (27 318 476 samples/s = 27 318 476 primary rays/s), RT 14.46 ms (63 746 682
+  samples/s = 63 746 682 primary rays/s), **2.33×** on the traversal-bound scene. A trivial two-quad
+  fixture is dispatch/BSDF-bound and shows essentially parity (19.30 ms vs 18.76 ms at 320×180,
+  32 spp), so the gain tracks traversal work, not a fixed multiplier. The path integrator's total
+  rays per sample are not counted by this probe; the printed rays/s is primary rays/s (one per pixel
+  per sample), equal to samples/s.
+- First compilation of the new RT WGSL on this machine took several minutes in a debug process;
+  subsequent processes hit the driver's shader cache. Pipeline caching and cross-vendor RT matrix
+  remain Y87.
+
+All opt-in GPU tests stay `#[ignore]` under ADR 0417; the new probes are opt-in and
+`the_rt_integrator_variant_parses_as_wgsl_before_any_device_sees_it` is a non-GPU parser test.

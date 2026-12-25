@@ -256,6 +256,25 @@ fn the_integrator_parses_as_wgsl_before_any_device_sees_it() {
     assert!(module.entry_points.iter().any(|entry| entry.name == "main"), "the pipeline names `main`");
 }
 
+#[test]
+fn the_rt_integrator_variant_parses_as_wgsl_before_any_device_sees_it() {
+    // Y85: the RT variant is the same integrator with the software traversal block replaced and
+    // ray query enabled; it must parse and validate under naga before a device compiles it.
+    let source = crate::gpu::rt_shader_source();
+    assert!(source.starts_with("enable wgpu_ray_query;"), "the RT variant enables the extension first");
+    assert!(!source.contains("@group(0) @binding(2) var<storage, read> nodes"), "the RT variant drops nodes");
+    assert!(source.contains("@group(2) @binding(0) var scene_tlas: acceleration_structure;"));
+    assert!(source.contains("fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {"));
+    assert!(source.contains("fn trace_any_hit(ray: Ray, t_max: f32) -> bool {"));
+    assert!(!source.contains("\nfn trace_template("), "the software traversal is not duplicated");
+    let module = naga::front::wgsl::parse_str(&source).expect("the RT integrator is valid WGSL");
+    let mut validator =
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+    validator.validate(&module).expect("the RT integrator validates");
+    assert!(module.entry_points.iter().any(|entry| entry.name == "main"), "the pipeline names `main`");
+    assert!(module.entry_points.iter().any(|entry| entry.name == "photons"), "the photon pass exists");
+}
+
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file() {
@@ -8150,4 +8169,153 @@ fn the_rt_scene_builds_an_empty_tlas_that_misses_every_ray() {
     let hits = scene.probe(&device, &queue, &rays, 0.001, 1000.0).expect("the empty scene probes");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].hit, 0, "an empty scene misses every ray");
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The RT integrator (Y85): closest-hit through ray query, backend selection and A/B measurement.
+// ---------------------------------------------------------------------------------------------------
+
+/// One raw (unfiltered) linear frame of `frame` on one backend of `tracer`, timed by the tracer's
+/// own trace phase. The tracer must already be prepared at a fixed revision.
+fn y85_render_backend(
+    tracer: &mut Tracer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    backend: crate::TraceBackend,
+) -> (Vec<[f32; 3]>, std::time::Duration) {
+    assert!(
+        tracer.set_trace_backend(backend),
+        "backend {} was refused",
+        match backend {
+            crate::TraceBackend::Software => "software BVH",
+            crate::TraceBackend::RayQuery => "hardware ray query",
+        }
+    );
+    assert_eq!(tracer.trace_backend(), backend);
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.retire = false;
+    let accumulation =
+        tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the backend renders the frame");
+    (linear_of(&accumulation), tracer.last_timing().trace())
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_integrator_matches_the_software_bvh_on_a_small_frame() {
+    // Y85 parity: the same scene, camera, sample sequence and settings on the software BVH and on
+    // the hardware ray-query integrator; the raw linear frames agree within the hit-precision
+    // tolerance, and the software backend remains selectable beside the RT one.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the RT integrator on");
+        return;
+    };
+    let (mut frame, camera) = fixture();
+    // A tinted pane in front of the panel keeps the shadow-pane loop active, so the parity frame
+    // exercises both closest-hit and the repeated closest-hit visibility path on the RT backend.
+    let glass = scene::Surface {
+        roughness: 0.03,
+        ior: 1.5,
+        transmission: 1.0,
+        absorption: [0.002, 0.001, 0.0005],
+        ..scene::Surface::MATTE
+    };
+    let pane = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(-700.0, 1500.0, -900.0),
+    );
+    frame.push(Drawable::new(id(3), quad(1400.0), pane, [0.0; 4]).with_surface(glass));
+    let request = Request::new(48, 32, 16).expect("a small parity frame");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    if !tracer.rt_integrator_available() {
+        assert!(!crate::ray_query_supported(device.features()), "a ray-query device must compile the RT variant");
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        assert_eq!(tracer.trace_backend(), crate::TraceBackend::Software);
+        assert!(!tracer.set_trace_backend(crate::TraceBackend::RayQuery), "RT is refused without the feature");
+        return;
+    }
+    assert_eq!(tracer.trace_backend(), crate::TraceBackend::RayQuery, "RT is the default when available");
+    tracer.prepare(&device, &frame, 851).expect("the parity frame uploads");
+    let (software, software_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::Software);
+    let (rt, rt_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::RayQuery);
+    assert_eq!(software.len(), rt.len());
+    assert_eq!(software.len(), (request.width() * request.height()) as usize);
+    let mut max = 0.0f32;
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (left, right) in software.iter().zip(&rt) {
+        for channel in 0..3 {
+            let difference = (left[channel] - right[channel]).abs();
+            max = max.max(difference);
+            sum += f64::from(difference);
+            count += 1;
+        }
+    }
+    let mean = sum / count.max(1) as f64;
+    let rays = f64::from(request.width()) * f64::from(request.height()) * f64::from(request.samples());
+    println!(
+        "Y85 parity 48x32 16spp: software {:?} ({:.0} samples/s), RT {:?} ({:.0} samples/s), max abs diff {:.6}, mean abs diff {:.6}",
+        software_time,
+        rays / software_time.as_secs_f64().max(1.0e-9),
+        rt_time,
+        rays / rt_time.as_secs_f64().max(1.0e-9),
+        max,
+        mean
+    );
+    assert!(max <= 1.0e-2 && mean <= 1.0e-4, "RT and software frames differ: max {max}, mean {mean}");
+}
+
+#[ignore = "heavy GPU probe; run with `cargo test -p final --lib the_rt_integrator_ab_probe -- --ignored --nocapture`"]
+#[test]
+fn the_rt_integrator_ab_probe_measures_samples_and_rays_per_second() {
+    // Y85 A/B measurement: the same 320x180 32-sample frame on both backends, after both scenes are
+    // prepared (build excluded from the trace timing). A sample is one primary ray per pixel, so the
+    // reported primary rays/s equals samples/s; the path's bounces are not counted here.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter for the RT A/B probe");
+        return;
+    };
+    let (mut frame, camera) = fixture();
+    // A dense floor grid (128 x 128 quads = 32 768 triangles) gives the software BVH real traversal
+    // work; the two-quad fixture is too small for traversal cost to dominate either backend.
+    frame.push(Drawable::new(
+        id(7),
+        rt_grid_mesh(128, 128, 25.0),
+        DMat4::from_translation(DVec3::new(-1600.0, -1600.0, 1.0)),
+        [0.6, 0.6, 0.58, 1.0],
+    ));
+    let request = Request::new(320, 180, 16).expect("the A/B frame");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    if !tracer.rt_integrator_available() {
+        println!("this adapter has no RT integrator; software BVH remains the only path");
+        return;
+    }
+    tracer.prepare(&device, &frame, 852).expect("the A/B frame uploads");
+    let (_, software_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::Software);
+    let (_, rt_time) =
+        y85_render_backend(&mut tracer, &device, &queue, &frame, camera, request, crate::TraceBackend::RayQuery);
+    let primary_rays = f64::from(request.width()) * f64::from(request.height()) * f64::from(request.samples());
+    let software_s = primary_rays / software_time.as_secs_f64().max(1.0e-9);
+    let rt_s = primary_rays / rt_time.as_secs_f64().max(1.0e-9);
+    println!(
+        "Y85 A/B 320x180 16spp dense floor ({} primary rays): software {:?} ({:.0} samples/s, {:.0} primary rays/s), RT {:?} ({:.0} samples/s, {:.0} primary rays/s), speedup {:.2}x",
+        primary_rays as u64,
+        software_time,
+        software_s,
+        software_s,
+        rt_time,
+        rt_s,
+        rt_s,
+        rt_s / software_s.max(1.0e-9)
+    );
+    assert!(software_time > std::time::Duration::ZERO);
+    assert!(rt_time > std::time::Duration::ZERO);
 }

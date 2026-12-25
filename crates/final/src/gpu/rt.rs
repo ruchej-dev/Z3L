@@ -323,9 +323,11 @@ pub(crate) struct RtScene {
     blas: Vec<Option<wgpu::Blas>>,
     buffers: Vec<Option<RtBuffers>>,
     tlas: Option<wgpu::Tlas>,
-    mapping_buffer: Option<wgpu::Buffer>,
-    template_buffer: Option<wgpu::Buffer>,
-    instance_buffer: Option<wgpu::Buffer>,
+    /// The one storage buffer the RT shader reads (Y85): mapping entries, template descriptors and
+    /// instance-template keys, in that order, at the word offsets in `layout`.
+    tables_buffer: Option<wgpu::Buffer>,
+    /// `[template_base, template_count, instance_base, instance_count]` in `tables_buffer`.
+    layout: [u32; 4],
     blas_dirty: bool,
     tlas_dirty: bool,
     blas_builds: usize,
@@ -342,9 +344,8 @@ impl RtScene {
             blas: Vec::new(),
             buffers: Vec::new(),
             tlas: None,
-            mapping_buffer: None,
-            template_buffer: None,
-            instance_buffer: None,
+            tables_buffer: None,
+            layout: [0; 4],
             blas_dirty: false,
             tlas_dirty: false,
             blas_builds: 0,
@@ -385,23 +386,63 @@ impl RtScene {
         let mapping_data = plan.mapping.entries.clone();
         let template_data = plan.mapping.gpu_templates();
         let instance_templates = plan.instance_templates();
+        let template_base = u32::try_from(mapping_data.len()).map_err(|_| FinalError::RtSceneLimit {
+            what: "mapping entries",
+            count: mapping_data.len(),
+            max: u32::MAX as usize,
+        })?;
+        let template_count = u32::try_from(template_data.len()).map_err(|_| FinalError::RtSceneLimit {
+            what: "templates",
+            count: template_data.len(),
+            max: u32::MAX as usize,
+        })?;
+        let template_words = template_count.checked_mul(4).ok_or(FinalError::RtSceneLimit {
+            what: "template table words",
+            count: template_count as usize,
+            max: u32::MAX as usize / 4,
+        })?;
+        let instance_base = template_base.checked_add(template_words).ok_or(FinalError::RtSceneLimit {
+            what: "instance keys",
+            count: template_base as usize + template_words as usize,
+            max: u32::MAX as usize,
+        })?;
+        let instance_count = u32::try_from(instance_templates.len()).map_err(|_| FinalError::RtSceneLimit {
+            what: "instances",
+            count: instance_templates.len(),
+            max: MAX_RT_INSTANCES,
+        })?;
+        let layout = [template_base, template_count, instance_base, instance_count];
+        let tables_rebuild = mapping_rebuild || instance_keys_rebuild;
+        let mut table_words = Vec::new();
+        if tables_rebuild {
+            table_words.reserve(
+                mapping_data
+                    .len()
+                    .saturating_add(template_data.len().saturating_mul(4))
+                    .saturating_add(instance_templates.len()),
+            );
+            table_words.extend_from_slice(&mapping_data);
+            for template in &template_data {
+                table_words.extend_from_slice(&[
+                    template.map_start,
+                    template.primitive_count,
+                    template.geometry_count,
+                    template.pad,
+                ]);
+            }
+            table_words.extend_from_slice(&instance_templates);
+        }
         let old_blas = &self.blas;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pending = (|| -> Result<PendingRt, FinalError> {
             let mut pending = PendingRt::default();
             if mapping_rebuild {
-                let mapping_buffer = storage_buffer(device, "Z3L RT face mapping", &mapping_data);
-                let template_buffer = storage_buffer(device, "Z3L RT template table", &template_data);
-                pending.bytes = pending.bytes.saturating_add(mapping_bytes(&mapping_data));
-                pending.bytes = pending.bytes.saturating_add(template_bytes(&template_data));
-                pending.mapping_buffer = Some(mapping_buffer);
-                pending.template_buffer = Some(template_buffer);
                 pending.mapping_builds = 1;
             }
-            if instance_keys_rebuild {
-                let instance_buffer = storage_buffer(device, "Z3L RT instance templates", &instance_templates);
-                pending.bytes = pending.bytes.saturating_add(u32_bytes(&instance_templates));
-                pending.instance_buffer = Some(instance_buffer);
+            if tables_rebuild {
+                let tables_buffer = storage_buffer(device, "Z3L RT scene tables", &table_words);
+                pending.bytes = pending.bytes.saturating_add(u32_bytes(&table_words));
+                pending.tables_buffer = Some(tables_buffer);
             }
             if blas_rebuild {
                 let mut blas = Vec::with_capacity(plan.templates.len());
@@ -503,14 +544,8 @@ impl RtScene {
             return Err(FinalError::Device { reason: format!("the ray-tracing scene could not be created: {error}") });
         }
         let pending = pending?;
-        if let Some(mapping_buffer) = pending.mapping_buffer {
-            self.mapping_buffer = Some(mapping_buffer);
-        }
-        if let Some(template_buffer) = pending.template_buffer {
-            self.template_buffer = Some(template_buffer);
-        }
-        if let Some(instance_buffer) = pending.instance_buffer {
-            self.instance_buffer = Some(instance_buffer);
+        if let Some(tables_buffer) = pending.tables_buffer {
+            self.tables_buffer = Some(tables_buffer);
         }
         if let Some(blas) = pending.blas {
             self.blas = blas;
@@ -527,6 +562,7 @@ impl RtScene {
         self.blas_builds = self.blas_builds.saturating_add(pending.blas_builds);
         self.tlas_builds = self.tlas_builds.saturating_add(pending.tlas_builds);
         self.uploaded_bytes = self.uploaded_bytes.saturating_add(pending.bytes);
+        self.layout = layout;
         self.plan = Some(plan);
         Ok(RtUpdate {
             bytes: pending.bytes,
@@ -623,6 +659,22 @@ impl RtScene {
         self.plan.as_ref().map(|plan| &plan.mapping)
     }
 
+    /// The table word offsets the RT integrator's uniform carries (Y85):
+    /// `[template_base, template_count, instance_base, instance_count]`.
+    pub(crate) fn layout(&self) -> [u32; 4] {
+        self.layout
+    }
+
+    /// The built top-level acceleration structure, for binding group 2 of the integrator (Y85).
+    pub(crate) fn tlas(&self) -> Option<&wgpu::Tlas> {
+        self.tlas.as_ref()
+    }
+
+    /// The combined mapping/template/instance-key storage buffer (Y85).
+    pub(crate) fn tables_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.tables_buffer.as_ref()
+    }
+
     /// Probes one batch of rays against the built TLAS and returns each hit's raw ray-query
     /// fields plus the face the mapping table resolves (Y84 test contract).
     #[cfg(test)]
@@ -640,15 +692,10 @@ impl RtScene {
         let Some(tlas) = self.tlas.as_ref() else {
             return Err(FinalError::Device { reason: "the RT scene has no TLAS to probe".to_owned() });
         };
-        let Some(mapping_buffer) = self.mapping_buffer.as_ref() else {
-            return Err(FinalError::Device { reason: "the RT scene has no mapping buffer".to_owned() });
+        let Some(tables_buffer) = self.tables_buffer.as_ref() else {
+            return Err(FinalError::Device { reason: "the RT scene has no table buffer".to_owned() });
         };
-        let Some(template_buffer) = self.template_buffer.as_ref() else {
-            return Err(FinalError::Device { reason: "the RT scene has no template table".to_owned() });
-        };
-        let Some(instance_buffer) = self.instance_buffer.as_ref() else {
-            return Err(FinalError::Device { reason: "the RT scene has no instance key table".to_owned() });
-        };
+        let params = storage_buffer(device, "Z3L RT probe params", &self.layout);
         if t_min < 0.0 || t_max <= t_min {
             return Err(FinalError::Device {
                 reason: format!("a probe ray needs t_min < t_max, got {t_min}..{t_max}"),
@@ -701,9 +748,8 @@ impl RtScene {
                 wgpu::BindGroupEntry { binding: 0, resource: tlas.as_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: ray_buffer.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: output.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: mapping_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: template_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: instance_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: tables_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: params.as_entire_binding() },
             ],
         });
         let mut encoder =
@@ -757,9 +803,7 @@ struct PendingRt {
     blas_builds: usize,
     tlas_builds: usize,
     mapping_builds: usize,
-    mapping_buffer: Option<wgpu::Buffer>,
-    template_buffer: Option<wgpu::Buffer>,
-    instance_buffer: Option<wgpu::Buffer>,
+    tables_buffer: Option<wgpu::Buffer>,
     blas: Option<Vec<Option<wgpu::Blas>>>,
     buffers: Option<Vec<Option<RtBuffers>>>,
     tlas: Option<wgpu::Tlas>,
@@ -781,14 +825,6 @@ fn u32_bytes(values: &[u32]) -> u64 {
 
 fn vertex_bytes(values: &[[f32; 3]]) -> u64 {
     (values.len() as u64).saturating_mul(12).max(12)
-}
-
-fn mapping_bytes(values: &[u32]) -> u64 {
-    u32_bytes(values)
-}
-
-fn template_bytes(values: &[GpuRtTemplate]) -> u64 {
-    (values.len().max(1) as u64).saturating_mul(std::mem::size_of::<GpuRtTemplate>() as u64)
 }
 
 /// One probe ray as the test shader reads it.
