@@ -35,13 +35,19 @@ replaces it.
 
 Answering the next step has its own procedure (§1.1); it never re-derives the state from the code.
 
-**Owner scenes live at fixed paths; never search the filesystem for them.** The reference etalon scene is
-`/home/alx/projects/vibe-pro/z3l/local/scenes/etalon/etalon-scene.z3l` (its work copies are in
-`local/scenes/etalon/work/` and `etalon-render.png` is beside it). The owner's other working scenes are under
-`/home/alx/projects/vibe-pro/z3l/local/scenes/` (`72.z3l`, `kitchen-original-20261216.z3l`, `studio-work/`) and
-`/home/alx/Documents/Z3L/` (when the owner names a scene without a path, look there first: `still_life` is
-`/home/alx/Documents/Z3L/still_life.z3l`). Stream worktrees reach these paths by their absolute location; do not
-spend turns running `find` over `/home/alx` or `/tmp` looking for value fixtures or the etalon.
+**Owner scenes and references live in fixed folders; never search the filesystem for them.**
+
+- **Reference scenes folder:** `/home/alx/projects/vibe-pro/z3l/local/scenes/` — search here for the etalon and
+  reference scenes (`etalon/etalon-scene.z3l` and its `etalon/work/` copies plus `etalon-render.png`,
+  `72.z3l`, `kitchen-original-20261216.z3l`, `studio-work/`).
+- **Reference images and screenshots folder:** `/home/alx/Pictures/` (owner's reference renders and
+  photos such as `studio-still-life*.png`, `kitchen-photo_no_ai.png`) and `/home/alx/Pictures/Screenshots/`.
+- **Owner's saved scenes folder:** `/home/alx/Documents/Z3L/` (when the owner names a scene without a path,
+  look there first: `still_life` is `/home/alx/Documents/Z3L/still_life.z3l`).
+- **Blender reference scene sources:** `/home/alx/projects/vibe-pro/z3l/local/studio-blender/`.
+
+Stream worktrees reach these folders by their absolute location. Do not spend turns running `find` over
+`/home/alx` or `/tmp` looking for scenes or reference images.
 
 **Ask the knowledge base before building.** `cargo xtask kb <words…>` is a deterministic lexical
 lookup over the generated index at `docs/knowledge/index.md`: every registered command id, class
