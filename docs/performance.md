@@ -1776,3 +1776,31 @@ trailing/oversize, the shader build id and key-matches-`Cargo.lock`; the app sto
 missing, foreign-key or corrupt file is ignored. Pipeline caching saves driver compilation only;
 Naga validation (~50 ms per process here) remains. RADV was not available on this machine (Y87), so
 the 143 s RADV number was not re-run.
+
+### 1.36 Standalone CPU path tracer backend (Y92)
+
+`crates/final/src/cpu.rs` is an independent path tracer that runs on the host with no
+`wgpu::Device`: it reads the same `scene::SceneFrame` and material/decor records, reuses the CPU
+references the shader transcribes (`bsdf.rs`, `ray.rs`, `bvh.rs`, `sampler.rs`, `light.rs`) and
+shares the render contract — `Settings::with_backend(Backend::Cpu)`, CLI
+`--backend cpu|gpu-software|gpu-rt|auto`, `Progress`, `Snapshots`, time budget, early retirement,
+AOVs, light mix, spectral transport, volume and the host à-trous filter — returning the same
+`Pictures`. `render-batch` records `backend=cpu` in every variant and its top-level device object;
+the CPU backend refuses the photon map, direct-light reservoir and learned denoiser by name
+(`FinalError::CpuUnsupported`). No `rayon` or SIMD dependency was added: the measured work is
+single-threaded and deterministic, and a profiling pass is the prerequisite for threading it.
+
+Measured 2026-12-25, dev profile, single process, no GPU device opened:
+
+| Probe | Scene / settings | Result |
+|---|---|---:|
+| `the_cpu_backend_renders_the_fixture_without_a_device_and_is_deterministic` / opt-in `the_cpu_backend_matches_the_gpu_software_backend_within_tolerance_and_is_measured` | 32×24, 16 spp, fixture with panel + floor + key | 0.014 s wall, 865 383 samples/s; CPU/GPU-software raw RMSE printed 0.00000 (tolerance 0.0064) |
+| CPU vs GPU software, raw images | `studio-still-life.z3l`, 48×36, 32 spp, `--no-denoise --no-retire` | mean abs diff 0.77 / 255, RMSE 1.78 / 255 (noise-level) |
+| CPU `z3l render --backend cpu` | `studio-still-life.z3l`, 32×24, 32 spp, `--no-denoise --no-retire`, cached scene | trace/build phase 117.8 ms (≈209 k samples/s); wall 3.37 s includes the shell's 3.1 s scene evaluation |
+| CPU `render-batch --backend cpu` | `studio-still-life.z3l`, 16×16, 1 and 2 spp | 21–22 ms per variant (mostly Soup/BVH rebuild of the studio), metadata `backend=cpu` on both variants |
+
+Tests: pure `final` unit tests cover a lit/shadowed fixture without a device, determinism for a
+pixel seed, snapshot publication, cancel, time budget, named refusals, raw/filtered pictures and
+`Settings::with_backend`; CLI/app tests cover `--backend` parsing, refusal of an unknown backend
+and a headless CPU render embedding `backend=cpu` metadata; the opt-in GPU test compares the CPU
+and GPU-software physical pictures on the small fixture and prints the CPU rate.

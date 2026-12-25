@@ -66,6 +66,64 @@ pub struct MixFactor {
 /// registry does not carry it and no undo entry answers for it (`AGENTS.md` §4.1).
 pub const RENDER_FINAL_ID: &str = "render.final";
 
+/// Which tracing backend a render asks for (Y92).
+///
+/// [`Backend::Auto`] is the default and keeps the existing device-probe behaviour: hardware ray
+/// query when the adapter and the compiled RT shader allow it, the software BVH otherwise. The
+/// explicit backends let a caller compare paths or render on a machine with no GPU at all:
+/// [`Backend::Cpu`] is the standalone CPU path tracer that never opens a device, `GpuSoftware`
+/// and `GpuRt` select the WGSL software BVH or the hardware ray-query integrator respectively.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// Pick the GPU path automatically from the device's capabilities.
+    #[default]
+    Auto,
+    /// The standalone CPU path tracer, with no device or window required.
+    Cpu,
+    /// The WGSL software BVH on a GPU.
+    GpuSoftware,
+    /// The hardware ray-query integrator on a GPU.
+    GpuRt,
+}
+
+impl Backend {
+    /// The word a command line or a report prints.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+            Self::GpuSoftware => "gpu-software",
+            Self::GpuRt => "gpu-rt",
+        }
+    }
+
+    /// Parses one backend word; `gpu` is accepted as an alias for `auto`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "auto" | "gpu" => Some(Self::Auto),
+            "cpu" => Some(Self::Cpu),
+            "gpu-software" => Some(Self::GpuSoftware),
+            "gpu-rt" => Some(Self::GpuRt),
+            _ => None,
+        }
+    }
+
+    /// Whether this choice renders without a GPU device.
+    pub const fn is_cpu(self) -> bool {
+        matches!(self, Self::Cpu)
+    }
+
+    /// The backend word recorded in the picture metadata, when the choice fixes it.
+    pub const fn render_backend(self) -> Option<crate::RenderBackend> {
+        match self {
+            Self::Auto => None,
+            Self::Cpu => Some(crate::RenderBackend::Cpu),
+            Self::GpuSoftware => Some(crate::RenderBackend::GpuSoftware),
+            Self::GpuRt => Some(crate::RenderBackend::GpuRt),
+        }
+    }
+}
+
 /// What one render was asked for: the image, the exposure and the studio.
 ///
 /// There is no destination here: a run draws a picture and the save writes it, so a person can look
@@ -122,6 +180,8 @@ pub struct Settings {
     /// sample count or post-only settings changed, and leave its own for the next render (Y74). Off
     /// is the one-shot render of before.
     resume: bool,
+    /// The tracing backend this render asks for (Y92); auto keeps the device probe.
+    backend: Backend,
 }
 
 impl Settings {
@@ -165,6 +225,7 @@ impl Settings {
             batch_target: crate::FINAL_BATCH_TARGET,
             volume: crate::Volume::default(),
             resume: false,
+            backend: Backend::Auto,
         })
     }
 
@@ -642,6 +703,17 @@ impl Settings {
         self.global_light
     }
 
+    /// The same render on `backend` (Y92). Auto keeps the device probe's choice.
+    pub fn with_backend(mut self, backend: Backend) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    /// The tracing backend this render asks for.
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
     /// The image size and sample count.
     pub fn request(&self) -> Request {
         self.request
@@ -874,6 +946,57 @@ pub fn run(
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
+    snapshots.publish(Snapshot::of(&image, taken)?);
+    Ok(pictures)
+}
+
+/// Renders `input` on the standalone CPU path tracer (Y92), with no `wgpu::Device`.
+///
+/// This is the same entry point as [`run`] for a caller that selected [`Backend::Cpu`]: the
+/// settings, progress counter, snapshots and refusal vocabulary are shared, so a CPU render
+/// publishes checkpoints, honours cancel and a time budget and returns the same [`Pictures`] pair.
+pub fn run_cpu(
+    input: Input<'_>,
+    settings: &Settings,
+    progress: &Progress,
+    snapshots: &Snapshots,
+) -> Result<Pictures, FinalError> {
+    let request = settings.request;
+    if progress.total() != request.samples() {
+        return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
+    }
+    let Input { frame, camera, revisions, light_ids } = input;
+    check_combinations(settings)?;
+    let mut lighting = frame.lighting.clone();
+    if settings.global_light {
+        lighting.environment = settings.environment();
+    } else {
+        if lighting.key_is_default {
+            lighting.key_color = [0.0; 3];
+        }
+        lighting.environment = [0.0; 3];
+    }
+    let accumulation =
+        crate::cpu::render(frame, camera, revisions, &lighting, light_ids, request, settings, progress, snapshots)?;
+    if progress.outdated() {
+        return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
+    }
+    let taken = accumulation.samples_taken();
+    let mix = accumulation.mix().cloned();
+    let aovs = accumulation.aovs().to_vec();
+    let raw = accumulation.raw_image()?;
+    let filtered = accumulation.into_image()?;
+    let kept_mix = mix.map(|mix| KeptMix {
+        ids: mix.ids,
+        channels: mix.channels,
+        guides: mix.guides,
+        variances: mix.variances,
+        counts: mix.counts,
+        total_raw: raw.clone(),
+        total_filtered: filtered.clone(),
+    });
+    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None, aovs };
+    let image = pictures.finished(settings)?;
     snapshots.publish(Snapshot::of(&image, taken)?);
     Ok(pictures)
 }

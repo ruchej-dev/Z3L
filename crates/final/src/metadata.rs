@@ -35,12 +35,13 @@ pub const MAX_METADATA_BYTES: usize = 64 * 1024;
 
 /// Which tracing backend produced a saved picture (Y87).
 ///
-/// The three words are the product's own: `cpu` names a future CPU path tracer, `gpu-software`
-/// the WGSL software BVH on a GPU, and `gpu-rt` the hardware ray-query path. The backend is
-/// chosen at runtime from the adapter feature bits and the smoke probe, never from a vendor name.
+/// The three words are the product's own: `cpu` names the standalone CPU path tracer (Y92),
+/// `gpu-software` the WGSL software BVH on a GPU, and `gpu-rt` the hardware ray-query path. The
+/// GPU backend is chosen at runtime from the adapter feature bits and the smoke probe, never from a
+/// vendor name; the CPU backend is an explicit request and opens no device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderBackend {
-    /// A CPU path tracer (not implemented in this tree yet; accepted in the record's vocabulary).
+    /// The standalone CPU path tracer (Y92).
     Cpu,
     /// The software BVH traced in WGSL on a GPU.
     #[default]

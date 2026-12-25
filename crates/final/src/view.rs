@@ -67,7 +67,23 @@ pub fn camera_ray_through(
     width: u32,
     height: u32,
 ) -> Option<Ray> {
-    let ndc = ndc_of_point(f64::from(pixel.0) + 0.5 + jitter.x, f64::from(pixel.1) + 0.5 + jitter.y, width, height)?;
+    camera_ray_sample(
+        camera,
+        DVec2::new(f64::from(pixel.0) + 0.5 + jitter.x, f64::from(pixel.1) + 0.5 + jitter.y),
+        lens,
+        width,
+        height,
+    )
+}
+
+/// The ray through one sample given as an image coordinate in pixels from the top-left corner.
+///
+/// This is the shader's `camera_ray`: the caller has already turned a cropped window's sample into
+/// the full frame's coordinate, so the crop takes the exact ray the full render takes. A pinhole
+/// ignores `lens`; a perspective camera with a lens starts on the lens disc and aims at the focal
+/// plane point the pinhole ray would meet.
+pub fn camera_ray_sample(camera: Camera, sample: DVec2, lens: [f32; 2], width: u32, height: u32) -> Option<Ray> {
+    let ndc = ndc_of_point(sample.x, sample.y, width, height)?;
     let aspect = aspect(width, height)?;
     let ray = camera.ray_ndc(ndc.x, ndc.y, aspect);
     let (origin, direction) = (ray.origin(), ray.direction());

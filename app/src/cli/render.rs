@@ -449,6 +449,28 @@ fn device_metadata(probe: &r#final::DeviceProbe, tracer: &Tracer) -> r#final::De
     metadata
 }
 
+/// The deterministic device facts of a CPU render (Y92): no adapter was opened.
+fn cpu_device_metadata() -> r#final::DeviceMetadata {
+    r#final::DeviceMetadata {
+        backend: r#final::RenderBackend::Cpu,
+        adapter: r#final::AdapterMetadata::default(),
+        ray_query_supported: false,
+        ray_query_enabled: false,
+    }
+}
+
+/// One CPU render's device section in the batch report.
+fn cpu_adapter_json() -> Value {
+    json!({
+        "name": "",
+        "vendor": 0,
+        "device": 0,
+        "api": "",
+        "driver": "",
+        "driver_info": "",
+    })
+}
+
 /// Builds the tracer request and the crop plan for one variant (U192).
 fn plan_request(args: &RenderArgs, camera: scene::Camera, project: &model::Project) -> Result<WindowPlan, CliError> {
     let input = crate::render_plan::PlanInput {
@@ -477,10 +499,9 @@ struct Rendered {
 fn render_one(
     prepared: &Prepared,
     args: &RenderArgs,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    tracer: &mut Tracer,
-    probe: &r#final::DeviceProbe,
+    device: Option<(&wgpu::Device, &wgpu::Queue)>,
+    tracer: Option<&mut Tracer>,
+    probe: Option<&r#final::DeviceProbe>,
 ) -> Result<Rendered, CliError> {
     let camera = camera_of(prepared, args);
     let camera_look = if args.only.is_none() && matches!(args.camera, CameraChoice::Scene) {
@@ -494,6 +515,7 @@ fn render_one(
     let settings = Settings::new(request, args.exposure)
         .and_then(|settings| settings.with_environment(args.studio / 100.0))
         .map(|settings| settings.with_global_light(args.global_light))
+        .map(|settings| settings.with_backend(args.backend))
         .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
         .and_then(|settings| settings.with_denoise_levels(args.denoise_levels))
         .map(|settings| settings.with_aovs(args.aovs.iter().copied()))
@@ -519,8 +541,6 @@ fn render_one(
             .map_err(CliError::Render)?;
     let settings = settings.with_environment_map(environment);
     let progress = Progress::new(request.samples());
-    // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
-    // takes, which is exactly the case the replace rule is for (Y6).
     let snapshots = Snapshots::new();
     let stop = AtomicBool::new(false);
     let light_ids = crate::scene_build::authored_lighting_slots(
@@ -530,26 +550,47 @@ fn render_one(
     )
     .map(|(_, slots)| slots.to_final())
     .unwrap_or_default();
-    let progress_lines = std::thread::scope(|scope| {
-        scope.spawn(|| watch(&progress, &stop));
-        let result = run(
-            tracer,
-            device,
-            queue,
-            Input {
-                frame: &prepared.evaluated.frame,
-                camera,
-                revisions: r#final::Revisions::at(prepared.revision),
-                light_ids: &light_ids,
-            },
-            &settings,
-            &progress,
-            &snapshots,
-        );
-        stop.store(true, Ordering::Relaxed);
-        result
-    });
-    let pictures = progress_lines.map_err(describe)?;
+    let input = Input {
+        frame: &prepared.evaluated.frame,
+        camera,
+        revisions: r#final::Revisions::at(prepared.revision),
+        light_ids: &light_ids,
+    };
+    let (pictures, device_metadata) = if settings.backend().is_cpu() {
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| watch(&progress, &stop));
+            let result = r#final::run_cpu(input, &settings, &progress, &snapshots);
+            stop.store(true, Ordering::Relaxed);
+            result
+        });
+        let pictures = result.map_err(describe)?;
+        (pictures, cpu_device_metadata())
+    } else {
+        let (Some((device, queue)), Some(tracer), Some(probe)) = (device, tracer, probe) else {
+            return Err(CliError::Render("no GPU device was opened for the GPU render backend".to_owned()));
+        };
+        match args.backend {
+            r#final::Backend::GpuSoftware => {
+                let _ = tracer.set_trace_backend(r#final::TraceBackend::Software);
+            }
+            r#final::Backend::GpuRt if !tracer.set_trace_backend(r#final::TraceBackend::RayQuery) => {
+                return Err(CliError::Render(
+                    "the GPU ray-query backend is not available on this device; name `gpu-software` or `auto`"
+                        .to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| watch(&progress, &stop));
+            let result = run(tracer, device, queue, input, &settings, &progress, &snapshots);
+            stop.store(true, Ordering::Relaxed);
+            result
+        });
+        let pictures = result.map_err(describe)?;
+        let metadata = device_metadata(probe, tracer);
+        (pictures, metadata)
+    };
     let pictures = if let Some((x, y, rect)) = plan.inner {
         pictures.cropped(x, y, rect.width, rect.height).map_err(describe)?
     } else {
@@ -585,7 +626,7 @@ fn render_one(
         area,
         region: args.region,
         revision: prepared.revision,
-        device: device_metadata(probe, tracer),
+        device: device_metadata,
     });
     Ok(Rendered { image, aovs, samples: taken, metadata, look })
 }
@@ -598,9 +639,60 @@ pub fn perform(args: &RenderArgs) -> Result<Vec<String>, CliError> {
     perform_with(args, store.as_ref())
 }
 
+/// Renders one scene on the standalone CPU backend, without opening a GPU device (Y92).
+fn perform_cpu_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>, CliError> {
+    let started = Instant::now();
+    let cpu_started = process_cpu_time();
+    let prepared = prepare(args, store)?;
+    let render_started = Instant::now();
+    let Rendered { image, aovs, samples, metadata, look } = render_one(&prepared, args, None, None, None)?;
+    let trace = render_started.elapsed();
+    save_with_format_metadata(&image, args.exposure, &look, args.format, &metadata, &args.out).map_err(describe)?;
+    let measured = Measured {
+        wall: started.elapsed(),
+        cpu: cpu_since(cpu_started),
+        timing: RenderTiming::new(Duration::ZERO, trace, Duration::ZERO),
+        batches: BatchReport::default(),
+        samples,
+        pixels: u64::from(image.width()) * u64::from(image.height()),
+    };
+    let mut lines = Vec::new();
+    if let Some(refusal) = prepared.refusal {
+        lines.push(format!("the workshop's material library could not be read, so no board is faced: {refusal}"));
+    }
+    let bytes = std::fs::metadata(&args.out).map(|metadata| metadata.len()).unwrap_or(0);
+    lines.push(format!(
+        "{}: {} x {}, {} sample(s), {} bytes",
+        args.out.display(),
+        image.width(),
+        image.height(),
+        samples,
+        bytes
+    ));
+    lines.push(measured.line("render"));
+    lines.push("render device: cpu path tracer (backend cpu, no GPU device)".to_owned());
+    for (aov, picture) in &aovs {
+        let path = aov.beside(&args.out);
+        r#final::save_aov(picture, *aov, &path).map_err(describe)?;
+        let bytes = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+        lines.push(format!(
+            "{}: {} linear AOV, {} x {}, {} bytes",
+            path.display(),
+            aov.name(),
+            picture.width(),
+            picture.height(),
+            bytes
+        ));
+    }
+    Ok(lines)
+}
+
 /// The same render over an explicit workshop folder: a scene's own library when the caller read it,
 /// and a test's fixture folder with no settings directory behind it (U179).
 fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>, CliError> {
+    if args.backend.is_cpu() {
+        return perform_cpu_with(args, store);
+    }
     let started = Instant::now();
     let cpu_started = process_cpu_time();
     let prepared = prepare(args, store)?;
@@ -614,7 +706,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     .map_err(describe)?;
     let compile = tracer.pipeline_timing();
     let Rendered { image, aovs, samples, metadata, look } =
-        render_one(&prepared, args, &device, &queue, &mut tracer, &probe)?;
+        render_one(&prepared, args, Some((&device, &queue)), Some(&mut tracer), Some(&probe))?;
     if let Some(store) = &cache
         && let Err(error) = store.save(&tracer)
     {
@@ -649,7 +741,11 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         bytes
     ));
     lines.push(measured.line("render"));
-    lines.push(format!("render device: {}", probe.sentence()));
+    lines.push(format!(
+        "render device: {} (render backend: {})",
+        probe.sentence(),
+        device_metadata(&probe, &tracer).backend.word()
+    ));
     lines.push(format!("pipeline compile: {}", compile.sentence()));
     for (aov, picture) in &aovs {
         let path = aov.beside(&args.out);
@@ -700,18 +796,30 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         .map_err(|error| CliError::Render(format!("variant 1 ({}): {error}", first.label)))?;
     std::fs::create_dir_all(&args.out)
         .map_err(|error| CliError::Render(format!("cannot create {}: {error}", args.out.display())))?;
-    let opened = device()?;
-    let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
-    let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&probe.adapter);
-    let mut tracer = match &cache {
-        Some(store) => store.tracer(&device),
-        None => Tracer::new(&device),
-    }
-    .map_err(describe)?;
-    let compile = tracer.pipeline_timing();
+    let cpu = first.args.backend.is_cpu();
+    let (gpu_device, cache, mut tracer) = if cpu {
+        (None, None, None)
+    } else {
+        let opened = device()?;
+        let (device, queue, probe) = (opened.device, opened.queue, opened.probe);
+        let cache = crate::pipeline_cache::PipelineCacheStore::for_adapter(&probe.adapter);
+        let tracer = match &cache {
+            Some(store) => store.tracer(&device),
+            None => Tracer::new(&device),
+        }
+        .map_err(describe)?;
+        (Some((device, queue, probe)), cache, Some(tracer))
+    };
+    let compile = tracer.as_ref().map(|tracer| tracer.pipeline_timing());
     let mut lines = Vec::new();
-    lines.push(format!("render device: {}", probe.sentence()));
-    lines.push(format!("pipeline compile: {}", compile.sentence()));
+    if let Some((_, _, probe)) = &gpu_device {
+        lines.push(format!("render device: {}", probe.sentence()));
+    } else {
+        lines.push("render device: cpu path tracer (backend cpu, no GPU device)".to_owned());
+    }
+    if let Some(compile) = &compile {
+        lines.push(format!("pipeline compile: {}", compile.sentence()));
+    }
     let mut metadata = Vec::new();
     let mut cells = Vec::new();
     for (offset, variant) in variants.iter().enumerate() {
@@ -722,14 +830,40 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         variant_args.out = out_path.clone();
         let variant_started = Instant::now();
         let variant_cpu_started = process_cpu_time();
-        let Rendered { image, samples, metadata: render_metadata, look, .. } =
-            render_one(&prepared, &variant_args, &device, &queue, &mut tracer, &probe)
-                .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
+        let rendered = if let (Some((device, queue, probe)), Some(tracer)) = (gpu_device.as_ref(), tracer.as_mut()) {
+            render_one(&prepared, &variant_args, Some((device, queue)), Some(tracer), Some(probe))
+        } else {
+            render_one(&prepared, &variant_args, None, None, None)
+        }
+        .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
+        let Rendered { image, samples, metadata: render_metadata, look, .. } = rendered;
+        let render_finished = variant_started.elapsed();
+        let (timing, batches, _device_backend, device_adapter, ray_supported, ray_enabled) =
+            if let (Some((_, _, probe)), Some(tracer)) = (gpu_device.as_ref(), tracer.as_ref()) {
+                let meta = device_metadata(probe, tracer);
+                (
+                    tracer.last_timing(),
+                    tracer.last_batch_report(),
+                    meta.backend,
+                    adapter_json(&meta.adapter),
+                    meta.ray_query_supported,
+                    meta.ray_query_enabled,
+                )
+            } else {
+                (
+                    RenderTiming::new(Duration::ZERO, render_finished, Duration::ZERO),
+                    BatchReport::default(),
+                    r#final::RenderBackend::Cpu,
+                    cpu_adapter_json(),
+                    false,
+                    false,
+                )
+            };
         let measured = Measured {
             wall: variant_started.elapsed(),
             cpu: cpu_since(variant_cpu_started),
-            timing: tracer.last_timing(),
-            batches: tracer.last_batch_report(),
+            timing,
+            batches,
             samples,
             pixels: u64::from(image.width()) * u64::from(image.height()),
         };
@@ -799,9 +933,9 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "look_transmission": look.transmission(),
             "look_grain": look.grain(),
             "backend": render_metadata.backend.word(),
-            "adapter": adapter_json(&render_metadata.adapter),
-            "ray_query_supported": render_metadata.ray_query_supported,
-            "ray_query_enabled": render_metadata.ray_query_enabled,
+            "adapter": device_adapter,
+            "ray_query_supported": ray_supported,
+            "ray_query_enabled": ray_enabled,
             "sweep": Value::Object(sweep),
             "timing": measured.json(&format!("variant-{index:03}")),
         }));
@@ -817,13 +951,18 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         "scene": args.scene.display().to_string(),
         "contact_sheet": "contact-sheet.png",
         "device": {
-            "backend": match tracer.trace_backend() {
-                r#final::TraceBackend::RayQuery => r#final::RenderBackend::GpuRt,
-                r#final::TraceBackend::Software => r#final::RenderBackend::GpuSoftware,
-            }.word(),
-            "adapter": adapter_json(&r#final::AdapterMetadata::from_info(&probe.adapter)),
-            "ray_query_supported": probe.ray_query_supported,
-            "ray_query_enabled": tracer.ray_query_enabled(),
+            "backend": gpu_device
+                .as_ref()
+                .zip(tracer.as_ref())
+                .map_or(r#final::RenderBackend::Cpu, |((_, _, probe), tracer)| {
+                    device_metadata(probe, tracer).backend
+                })
+                .word(),
+            "adapter": gpu_device
+                .as_ref()
+                .map_or_else(cpu_adapter_json, |(_, _, probe)| adapter_json(&r#final::AdapterMetadata::from_info(&probe.adapter))),
+            "ray_query_supported": gpu_device.as_ref().is_some_and(|(_, _, probe)| probe.ray_query_supported),
+            "ray_query_enabled": tracer.as_ref().is_some_and(|tracer| tracer.ray_query_enabled()),
         },
         "variants": metadata,
     });
@@ -832,8 +971,8 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
     let metadata_path = args.out.join("metadata.json");
     std::fs::write(&metadata_path, metadata_text + "\n")
         .map_err(|error| CliError::Render(format!("cannot write {}: {error}", metadata_path.display())))?;
-    if let Some(store) = &cache
-        && let Err(error) = store.save(&tracer)
+    if let (Some(store), Some(tracer)) = (&cache, tracer.as_ref())
+        && let Err(error) = store.save(tracer)
     {
         log::warn!(target: "z3l::render", "pipeline cache was not saved: {error}");
     }
@@ -1221,6 +1360,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         studio: batch.studio,
         global_light: batch.global_light,
         camera: batch.camera,
+        backend: batch.backend,
         no_denoise: batch.no_denoise,
         no_retire: batch.no_retire,
         denoise_strength: batch.denoise_strength,
@@ -1407,7 +1547,7 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
         if progress.cancelled() {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -1581,6 +1721,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -1662,6 +1803,7 @@ mod tests {
                 studio: 30.0,
                 global_light: true,
                 camera: super::super::CameraChoice::Fit,
+                backend: r#final::Backend::Auto,
                 no_denoise: true,
                 no_retire: false,
                 denoise_strength: 100.0,
@@ -1715,6 +1857,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: true,
             denoise_strength: 100.0,
@@ -1831,6 +1974,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -1936,6 +2080,7 @@ mod tests {
             studio: 30.0,
             global_light: false,
             camera: super::super::CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2054,6 +2199,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2135,6 +2281,7 @@ mod tests {
                             studio: 30.0,
                             global_light: true,
                             camera: CameraChoice::Scene,
+                            backend: r#final::Backend::Auto,
                             no_denoise: !denoise,
                             no_retire: !retire,
                             denoise_strength: 100.0,
@@ -2332,6 +2479,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2490,6 +2638,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2552,6 +2701,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2647,6 +2797,7 @@ mod tests {
             studio: 40.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2711,6 +2862,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2777,6 +2929,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2873,6 +3026,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2925,6 +3079,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: super::super::CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -2994,6 +3149,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -3133,6 +3289,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -3317,6 +3474,7 @@ mod tests {
             studio: 0.0,
             global_light: false,
             camera: CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
@@ -3600,6 +3758,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
@@ -3925,6 +4084,7 @@ mod tests {
             studio: 30.0,
             global_light: true,
             camera: CameraChoice::Scene,
+            backend: r#final::Backend::Auto,
             no_denoise: true,
             no_retire: true,
             denoise_strength: 100.0,
@@ -4073,5 +4233,57 @@ mod tests {
                 "the aperture mesh does not regress against the rectangle: {mesh} against {rectangle}"
             );
         }
+    }
+    #[test]
+    fn the_cpu_backend_renders_a_scene_without_opening_a_device_and_records_cpu() {
+        let directory = testkit::scratch_dir("cli-render-cpu-backend");
+        let (project, _, _, _) = two_groups();
+        let scene = directory.join("cpu.z3l");
+        SceneFile::new(project).write(&scene).expect("the scene writes");
+        let args = RenderArgs {
+            scene,
+            out: directory.join("cpu.png"),
+            width: 24,
+            height: 18,
+            samples: 1,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: super::super::CameraChoice::Fit,
+            backend: r#final::Backend::Cpu,
+            no_denoise: true,
+            no_retire: true,
+            denoise_strength: 100.0,
+            denoise_levels: 0,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: r#final::DEFAULT_BOUNCES,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            clamp: 0.0,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let lines = perform_with(&args, None).expect("the CPU render works without a GPU");
+        assert!(lines.iter().any(|line| line.contains("backend cpu")), "{lines:?}");
+        let metadata = r#final::read_image_metadata(&args.out)
+            .expect("the written PNG carries its record")
+            .expect("a render record is embedded");
+        assert_eq!(metadata.backend, r#final::RenderBackend::Cpu);
+        assert_eq!((metadata.width, metadata.height), (24, 18));
+        assert!(!metadata.ray_query_enabled, "the CPU backend never enables ray query");
     }
 }

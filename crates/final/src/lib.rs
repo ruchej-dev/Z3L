@@ -40,6 +40,7 @@
 
 pub mod bsdf;
 pub mod bvh;
+pub mod cpu;
 pub mod denoise;
 #[cfg(test)]
 mod device_tests;
@@ -73,7 +74,9 @@ pub use image::{
     encode_with_metadata, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format,
     save_with_format_metadata, save_with_metadata, to_linear_aov8,
 };
-pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, RenderTiming, Revisions, Settings, run};
+pub use job::{
+    Backend, Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, RenderTiming, Revisions, Settings, run, run_cpu,
+};
 pub use metadata::{
     AdapterMetadata, CameraMetadata, DeviceMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY,
     METADATA_VERSION, RenderBackend, RenderMetadata, read_image_metadata,
@@ -819,6 +822,12 @@ pub enum FinalError {
         picture: usize,
         /// How many pixels the reference holds.
         reference: usize,
+    },
+    /// A render setting the standalone CPU backend does not implement (Y92).
+    #[error("the CPU render backend does not support {feature}")]
+    CpuUnsupported {
+        /// What the request asked the CPU backend to do.
+        feature: &'static str,
     },
 }
 

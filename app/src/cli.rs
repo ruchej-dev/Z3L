@@ -79,7 +79,7 @@ usage: z3l                 open the editor
        z3l export-mesh <scene.z3l> --out <path> [--format glb|stl]
                     [--selection <id>[,<id>...]] [--force]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
-                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
+                    [--studio <percent>] [--global-light] [--camera scene|fit] [--backend auto|cpu|gpu-software|gpu-rt] [--no-denoise] [--no-retire]
                     [--bounces <n>] [--diffuse-bounces <n>] [--glossy-bounces <n>]
                     [--transmission-bounces <n>] [--clamp <radiance>] [--indirect-clamp <radiance>]
                     [--denoise-strength <percent>]
@@ -205,6 +205,11 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      `scene` (the default) is the active authored camera, which is the view the
                      viewport shows; `fit` is the framing the viewport opens a scene with, which
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
+  --backend <auto|cpu|gpu-software|gpu-rt>
+                     which tracing backend runs the render: `auto` (the default) chooses hardware
+                     ray query or the GPU software BVH from the device; `cpu` is the standalone CPU
+                     path tracer that opens no GPU device; `gpu-software` and `gpu-rt` pin the two
+                     GPU paths for comparison
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
   --no-retire        trace every pixel to the full --samples count instead of letting a pixel stop
@@ -960,6 +965,8 @@ pub struct RenderArgs {
     pub global_light: bool,
     /// Which camera the image is drawn from.
     pub camera: CameraChoice,
+    /// Which tracing backend renders the image (Y92); auto is the default.
+    pub backend: r#final::Backend,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
     pub no_denoise: bool,
     /// Whether early pixel retirement is off, tracing every pixel to the full request (Y39).
@@ -1048,6 +1055,8 @@ pub struct RenderBatchArgs {
     pub global_light: bool,
     /// Which camera the base variant is drawn from.
     pub camera: CameraChoice,
+    /// Which tracing backend renders the batch (Y92); auto is the default.
+    pub backend: r#final::Backend,
     /// Whether the base variant is left unfiltered.
     pub no_denoise: bool,
     /// Whether early pixel retirement is off for the base variant (Y39).
@@ -1670,6 +1679,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut studio = 30.0f32;
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
+    let mut backend = r#final::Backend::Auto;
     let mut no_denoise = false;
     let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
@@ -1710,6 +1720,14 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
+            "--backend" => {
+                let text = value(&mut words, "--backend")?;
+                backend = r#final::Backend::parse(text).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "`{text}` is not a render backend; name `auto`, `cpu`, `gpu-software` or `gpu-rt`"
+                    ))
+                })?;
+            }
             "--no-denoise" => no_denoise = true,
             "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
@@ -1782,6 +1800,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         studio,
         global_light,
         camera,
+        backend,
         no_denoise,
         no_retire,
         denoise_strength,
@@ -1845,6 +1864,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut studio = 30.0f32;
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
+    let mut backend = r#final::Backend::Auto;
     let mut no_denoise = false;
     let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
@@ -1889,6 +1909,14 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
+            "--backend" => {
+                let text = value(&mut words, "--backend")?;
+                backend = r#final::Backend::parse(text).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "`{text}` is not a render backend; name `auto`, `cpu`, `gpu-software` or `gpu-rt`"
+                    ))
+                })?;
+            }
             "--no-denoise" => no_denoise = true,
             "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
@@ -1954,6 +1982,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         studio,
         global_light,
         camera,
+        backend,
         no_denoise,
         no_retire,
         denoise_strength,
@@ -4681,6 +4710,40 @@ mod tests {
     }
 
     #[test]
+    fn render_reads_the_backend_choice_and_refuses_an_unknown_one() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.backend, r#final::Backend::Auto);
+        for (word, backend) in [
+            ("auto", r#final::Backend::Auto),
+            ("cpu", r#final::Backend::Cpu),
+            ("gpu-software", r#final::Backend::GpuSoftware),
+            ("gpu-rt", r#final::Backend::GpuRt),
+        ] {
+            let parsed = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--backend", word]))
+                .expect("a known backend");
+            let Command::Render(parsed) = parsed else { panic!("a render") };
+            assert_eq!(parsed.backend, backend);
+            let batch = parse(&words(&[
+                "render-batch",
+                "scene.z3l",
+                "--out",
+                "out",
+                "--sweep",
+                "samples=1,2",
+                "--backend",
+                word,
+            ]))
+            .expect("a batch with a backend");
+            let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+            assert_eq!(batch.backend, backend);
+        }
+        let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--backend", "metal"]))
+            .expect_err("an unknown backend is refused");
+        assert!(error.to_string().contains("metal") && error.to_string().contains("cpu"), "{error}");
+    }
+
+    #[test]
     fn render_reads_spectral_and_an_output_format_and_refuses_a_hostile_format() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -4720,6 +4783,7 @@ mod tests {
                 studio: 30.0,
                 global_light: false,
                 camera: CameraChoice::Scene,
+                backend: r#final::Backend::Auto,
                 no_denoise: false,
                 no_retire: false,
                 denoise_strength: 100.0,
@@ -4778,6 +4842,7 @@ mod tests {
                 studio: 40.0,
                 global_light: true,
                 camera: CameraChoice::Fit,
+                backend: r#final::Backend::Auto,
                 no_denoise: true,
                 no_retire: false,
                 denoise_strength: 100.0,
@@ -4820,6 +4885,7 @@ mod tests {
                 studio: 30.0,
                 global_light: false,
                 camera: CameraChoice::Scene,
+                backend: r#final::Backend::Auto,
                 no_denoise: false,
                 no_retire: false,
                 denoise_strength: 100.0,
