@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Curved surfaces now tessellate with curvature-adaptive Delaunay density (flat regions stay coarse, bends become denser within the deflection bound), sliver triangles are flipped or removed and meshes relaxed with boundary and crease vertices pinned and tangential projection preserving the surface, while flat panels keep their minimal triangles; the probe shows 8.3x fewer triangles on a 0.05 mm bumpy surface (F7).
+
 - Multi-section lofts and Coons patches now sample contours at uniform arc length, match closed-ring seams and open-contour directions, interpolate sections with C1 or C2 continuity (periodic cubic in u for closed sections, clamped or natural cubic in v for C2, quadratic for C1) and cap closed ends with outward normals; the kernel port exposes resample_contour, align_contour, loft_surfaces and coons_surface, and NURBS jets provide exact first and second derivatives and curvature (F6).
 
 - Final renders split across multiple bands no longer break at band boundaries, show black strips at the bottom or double the top: the GPU denoise combine now writes the whole padded band frame aligned with the caller's padded offset, covered by a multi-band regression test (Y81).

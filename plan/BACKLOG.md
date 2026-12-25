@@ -47,25 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **F7** Curvature-adaptive Delaunay meshing and sliver triangle post-processing (Laplacian smoothing) to optimize mesh density and visual quality
-  Why: Tessellation currently produces overly dense flat regions and sliver/thin triangles on
-   curved or complex surfaces, hurting mesh quality and performance; owner-requested kernel
-   task for curvature-adaptive Delaunay meshing with sliver post-processing and Laplacian
-   smoothing to optimize density and visual quality.
-  Shape: Implement curvature-adaptive refinement and anisotropic sizing for Delaunay
-   triangulation in crates/kernel-truck (or the mesh/kernel tessellation path behind the kernel
-   port), with sliver-triangle detection/removal/flipping and boundary-preserving Laplacian
-   smoothing; respect feature edges, creases and tolerances; pure Rust, non-panic §4.4,
-   layering unchanged; add tests for curvature-adaptive density (fewer triangles on flat
-   regions, more on high curvature), sliver removal and surface deviation bounds, boundary
-   preservation and tessellation validity; regression tests fail before and pass after; measure
-   triangle counts and performance.
-  Done: Curvature-adaptive Delaunay meshing and sliver/Laplacian post-processing are
-   implemented with tests proving adaptive density, sliver reduction, surface deviation and
-   boundary preservation, and tessellation validity; existing kernel/mesh/param tests stay
-   green; triangle counts and performance are measured; cargo xtask ci --changed green;
-   committed in stream/core.
-  `files: crates/kernel-truck/src,crates/kernel/src,crates/mesh/src,crates/param/src`
 - `[ ]` **M73** Rayon parallelization for independent body evaluations and content-addressable parameter hashing caches in the mesh/engine layers
   Why: Independent body evaluations run sequentially and repeated parameter derivations/caches
    are keyed too coarsely or recomputed, costing CPU on larger projects; owner-requested task
@@ -357,6 +338,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **F7** Curvature-adaptive Delaunay meshing and sliver triangle post-processing (Laplacian smoothing) to optimize mesh density and visual quality
+  Why: Tessellation currently produces overly dense flat regions and sliver/thin triangles on
+   curved or complex surfaces, hurting mesh quality and performance; owner-requested kernel
+   task for curvature-adaptive Delaunay meshing with sliver post-processing and Laplacian
+   smoothing to optimize density and visual quality.
+  Shape: Implement curvature-adaptive refinement and anisotropic sizing for Delaunay
+   triangulation in crates/kernel-truck (or the mesh/kernel tessellation path behind the kernel
+   port), with sliver-triangle detection/removal/flipping and boundary-preserving Laplacian
+   smoothing; respect feature edges, creases and tolerances; pure Rust, non-panic §4.4,
+   layering unchanged; add tests for curvature-adaptive density (fewer triangles on flat
+   regions, more on high curvature), sliver removal and surface deviation bounds, boundary
+   preservation and tessellation validity; regression tests fail before and pass after; measure
+   triangle counts and performance.
+  Done: Curvature-adaptive Delaunay meshing and sliver/Laplacian post-processing are
+   implemented with tests proving adaptive density, sliver reduction, surface deviation and
+   boundary preservation, and tessellation validity; existing kernel/mesh/param tests stay
+   green; triangle counts and performance are measured; cargo xtask ci --changed green;
+   committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/mesh/src,crates/param/src` — `649409c`
 
 - `[x]` **F6** Arc-length contour re-parameterization and Coons/Gordon surface lofting for smooth multi-section skinning with C1/C2 continuity
   Why: Multi-section skinning and lofting between profile contours can distort parametrization

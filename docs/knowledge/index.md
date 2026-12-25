@@ -274,6 +274,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:corner-orientation-widget` | map | Corner orientation widget | `plan/map.md` |
 | `map:creation-frame` | map | Creation frame | `plan/map.md` |
 | `map:creation-guard` | map | Creation guard | `plan/map.md` |
+| `map:curvature-adaptive-tessellation` | map | Curvature-adaptive tessellation | `plan/map.md` |
 | `map:cutaway-wall` | map | Cutaway wall | `plan/map.md` |
 | `map:decision-index` | map | Decision index | `plan/map.md` |
 | `map:decor-mapping-of-a-node` | map | Decor mapping of a node | `plan/map.md` |
@@ -344,6 +345,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:material-picker` | map | Material picker | `plan/map.md` |
 | `map:material-window-a-window-of-the-shell-opened-from-the-render-place-or-the-render-menu` | map | Material window (a window of the shell, opened from the render place or the Render menu) | `plan/map.md` |
 | `map:measure-the-ruler` | map | Measure (the ruler) | `plan/map.md` |
+| `map:mesh-cleanup` | map | Mesh cleanup | `plan/map.md` |
 | `map:model-import` | map | Model import | `plan/map.md` |
 | `map:model-panel` | map | Model panel | `plan/map.md` |
 | `map:model-project` | map | Model project | `plan/map.md` |
