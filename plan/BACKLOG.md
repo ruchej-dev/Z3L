@@ -280,23 +280,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
+- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
+  Why: ADR 0192 makes learning data: a workshop's skill card names materials, methods and gaps
+   and builds through a recorded prototype. The workshop profile and standards now exist in
+   Settings > Workshop (J60) and recorded prototypes in the Q3 library and window, but there is
+   no skill-card record tying a build's materials, methods and gaps to a recorded prototype,
+   and no build path that takes the card's numbers from the profile and instantiates that
+   prototype without code changes.
+  Shape: A skill card is a validated data record that names the materials, methods and gaps of
+   a build and references a recorded prototype from the Q3 workshop prototype library
+   (`crates/model/src/prototype.rs`, `crates/catalog/src/prototype.rs`,
+   `crates/ui/src/prototype_window.rs`); the workshop profile and standards are the live
+   `WorkshopProfile` edited in Settings > Workshop through `StandardsStore` (J60,
+   `crates/ui/src/settings.rs`, `app/src/settings_store.rs`). A build through the card reads
+   its numbers from the profile (for example an 18 mm board thickness) and instantiates the
+   referenced prototype without a code change; a card naming a material the catalogue does not
+   hold is a readable refusal naming that material; the document stores the card/prototype
+   reference, not the card data itself. Keep the prototype record/library validation from Q3
+   and add no schema field beyond the reference.
+  Done: Tests prove a build through a card with an 18 mm profile board uses 18 mm and
+   instantiates the referenced prototype without code changes, a card naming a missing material
+   is refused readably with the material named, and the document carries the card/prototype
+   reference rather than the card itself; `cargo xtask ci --changed` green.
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Bugs
 
 ## Next
-- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
-  Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
-   becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
-   and there is no card, no record and no path from one to the other, so every build starts
-   from the same defaults.
-  Shape: A profile section in `ui::settings` seeded from the standards the build reads, a
-   skill-card record that names materials, methods and gaps, and a recorded prototype a recipe
-   instantiates. The model picks a card and fills its numbers; the geometry stays code, and a
-   card that names a material the catalogue does not hold is a readable refusal.
-  Done: A test edits the profile to an 18 mm board and asserts that a build through a card uses
-   18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
-   refused with the material named; the document carries the card reference, not the card.
-  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
 
