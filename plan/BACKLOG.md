@@ -48,23 +48,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
-  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
-   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
-   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
-   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
-   land, an imported file keeps those shapes as the entities they are instead of refusing them
-   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
-  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
-   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
-   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
-   panel; update the import report and the open question, and keep a named refusal only for a
-   shape the entities cannot express.
-  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
-   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
-   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
-   object; cargo xtask ci is green.
-  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 - `[ ]` **U265** Picker preview shows material colour or hardware model; single click previews only, confirm with Choose button or double-click
   Why: Owner request 2026-12-25: in the picker card add a part where the material colour or
    hardware model is visible; add a Choose button so choosing does not happen by clicking a
@@ -372,6 +355,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
+  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
+   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
+   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
+   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
+   land, an imported file keeps those shapes as the entities they are instead of refusing them
+   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
+  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
+   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
+   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
+   panel; update the import report and the open question, and keep a named refusal only for a
+   shape the entities cannot express.
+  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
+   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
+   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
+   object; cargo xtask ci is green.
+  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs` — `24a8245`
 
 - `[x]` **Q4** Prototype window: visible refusals, catalogue pickers/defaults, unclassified K3 mechanism support and UI targets
   Why: Owner tried to add a built-in prototype in the live app and nothing appeared. Live MCP

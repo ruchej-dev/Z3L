@@ -243,6 +243,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:basis-mebelshchik-import` | map | Basis-Mebelshchik import | `plan/map.md` |
 | `map:basis-scene-import` | map | Basis scene import | `plan/map.md` |
 | `map:bent-panel` | map | Bent panel | `plan/map.md` |
+| `map:bent-panel-and-long-member-import` | map | Bent panel and long-member import | `plan/map.md` |
 | `map:bishop-frames-rotation-minimizing` | map | Bishop frames (rotation-minimizing) | `plan/map.md` |
 | `map:blind-panel-cutout` | map | Blind panel cutout | `plan/map.md` |
 | `map:board-drawn-by-points` | map | Board drawn by points | `plan/map.md` |
