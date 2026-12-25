@@ -83,14 +83,15 @@ with no empty Decor/Thickness for hardware or tools; the card groups Main, Dimen
 
 ## Material picker (catalogue material browser over the scene)
 
-**Owner:** `crates/ui/src/material_picker.rs` (`MaterialPicker`, `families` , `visible_boards` , `show_preview` ), `crates/ui/src/panel_card.rs`
-(`PanelCard::show_material_picker`, `Action::OpenMaterialPicker` ), `crates/ui/src/editor/cards.rs` (`Editor::show_material_picker`), `app/src/document.rs`
-(`Document::show_material_picker`), `app/src/side_panels.rs` (`Chrome::picker`), `app/src/main.rs` (`show_material_picker`), `xtask/src/ui_rules.rs`
-(`HOST_OWNERS`)
+**Owner:** `crates/ui/src/item_picker.rs` (`ItemPicker`, `PickerSource`, `PickerWords` , `PickerPreview` , `BandingSource` , `ToolSource` , `FastenerSource` ), `crates/ui/src/material_picker.rs`
+(`MaterialPicker`, `BoardSource`, `families` , `visible_boards` , `show_preview` ), `crates/ui/src/panel_card.rs` (`PanelCard::show_material_picker`, `Action::OpenMaterialPicker` ),
+`crates/ui/src/editor/cards.rs` (`Editor::show_material_picker`), `app/src/document.rs` (`Document::show_material_picker`), `app/src/side_panels.rs` (`Chrome::picker`), `app/src/main.rs` (`show_material_picker`), `xtask/src/ui_rules.rs` (`HOST_OWNERS`).
 
-**Decisions:** ADR 0297 (a panel material is chosen in a browser window, not a combo box): an `Area` on `Order::Middle` over the scene with the catalogue's sheet families
-on the left, a search field and the directory's boards in the middle, and a preview on the right; the panel row is a button naming its record, a pick writes
-one `panel.material.set` , Escape closes without a write, and the window is chrome (U141)
+**Decisions:** ADR 0297 (a panel material is chosen in a browser window, not a combo box) and ADR 0419 (one shared host, configurations per record kind): an `Area` on `Order::Middle`
+over the scene with the source's families on the left, a search field and the matching rows in the middle, and a preview on the right; the panel row is a button naming its
+record, a pick writes one `panel.material.set` , Escape clears an active filter then closes without a write, Enter takes the preview or first row, and the window is chrome (U141, U256).
+`BandingSource` (banded non-sheet kinds), `ToolSource` (tool classes, optionally one class) and `FastenerSource` (the fastener kind with its properties) are prepared on the
+same host for U258-U260 without a second `Middle` popup.
 
 ## Numeric field (scrub)
 

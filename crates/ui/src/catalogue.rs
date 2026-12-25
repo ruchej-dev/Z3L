@@ -7290,7 +7290,7 @@ pub(crate) fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
 }
 
 /// The word a property is drawn with, under the same rule as [`kind_label`].
-fn property_label(slug: &str, label: &str, lang: Lang) -> String {
+pub(crate) fn property_label(slug: &str, label: &str, lang: Lang) -> String {
     let word = match slug {
         "thickness" => Message::PropertyThickness,
         "width" => Message::PropertyWidth,
