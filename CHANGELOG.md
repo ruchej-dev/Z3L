@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Final renders now actually retire converged pixels early: the relative-error target is calibrated to 12% (0.08 error bar at 1.5 sigma with the 32-sample floor), so on the 512-sample parity scene 74.5% of pixels retire, pixel-samples drop 31.7% and wall time falls 11.5% (117.4 s to 103.9 s) with mean luminance down 1.03% and PSNR 44.36 dB against the full render; `--no-retire` still forces the full count and the filter blend and metadata contract stay unchanged (Y89, ADR 0421).
+
 - The free-move gizmo (`W`) now adds a round centre handle at the pivot that drags the selection in the screen-facing plane and a small square between each pair of axis arrows that drags on that two-axis plane (XY, XZ or YZ); arrows keep their single-axis and exact-distance behaviour, hover lifts a handle and the active handle takes the accent while the others fade, and a view-aligned axis hides its arrow and the two planes containing it; one release writes one `node.placement.set_many` undo entry, Escape cancels with no write, and sizes stay stable in screen points at every zoom (U263).
 
 - In an open frame or group, the right-click menu on the frame/group row or on empty space inside it now offers Add panel and Add accessory: Add panel arms the existing Panel tool inside that container with its class and build choice, Add accessory opens the existing insertion card of catalogue records and interior assets, and the next click writes one create command in one undo entry; both rows honour the target lock and missing-open-product guards with their reasons, and Create fitting is removed from context menus while staying available in the palette and tool card (U262).

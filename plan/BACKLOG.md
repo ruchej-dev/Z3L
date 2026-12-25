@@ -47,18 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y89** Adaptive sampling: реальное раннее завершение сэмплов
-  Why: замер Z3L линейный 64→128→256 spp; `retire` (MIN_SAMPLES=32, TARGET_RELATIVE_ERROR=
-   0.02, RETIRE_CONFIDENCE) почти не срабатывает на эталонной сцене, тогда как Cycles adaptive
-   0.01 существенно сокращает работу до 512 max.
-  Shape: исследовать распределение ошибки/пикселей на Y82-сцене; настроить/исправить критерий
-   retirement и порог (после clamp Y88), чтобы созревшие пиксели реально прекращали
-   сэмплироваться, не внося смещения; сохранить возможность `--no-retire`; тесты на
-   распределение retirement, несмещённость против полного прогона, ускорение на сцене;
-   замерить, сколько сэмплов реально тратится.
-  Done: на эталонной сцене раннее завершение даёт измеримое ускорение при сохранении
-   качества/средней яркости; тесты несмещённости и retirement зелёные.
-  `files: crates/final/src/denoise.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/job.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y90** Light Tree / один источник на вершину вместо обхода всех классов
   Why: на каждой вершине сейчас считаются key + point + area + portal + emissive + env (3–4+
    теневых лучей), тогда как Cycles Light Tree выбирает один источник на вершину; это лишние
@@ -158,6 +146,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y89** Adaptive sampling: реальное раннее завершение сэмплов
+  Why: замер Z3L линейный 64→128→256 spp; `retire` (MIN_SAMPLES=32, TARGET_RELATIVE_ERROR=
+   0.02, RETIRE_CONFIDENCE) почти не срабатывает на эталонной сцене, тогда как Cycles adaptive
+   0.01 существенно сокращает работу до 512 max.
+  Shape: исследовать распределение ошибки/пикселей на Y82-сцене; настроить/исправить критерий
+   retirement и порог (после clamp Y88), чтобы созревшие пиксели реально прекращали
+   сэмплироваться, не внося смещения; сохранить возможность `--no-retire`; тесты на
+   распределение retirement, несмещённость против полного прогона, ускорение на сцене;
+   замерить, сколько сэмплов реально тратится.
+  Done: на эталонной сцене раннее завершение даёт измеримое ускорение при сохранении
+   качества/средней яркости; тесты несмещённости и retirement зелёные.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/job.rs,crates/final/src/device_tests.rs` — `73f0534`
 
 - `[x]` **U263** Free-move gizmo: drag by the object centre and by plane-square handles between axes to move on two axes
   Why: Owner request 2026-12-24: improve free movement beyond the axis arrows — allow dragging
