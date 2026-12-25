@@ -59,6 +59,7 @@ mod properties;
 mod prototype;
 mod query;
 mod side;
+mod skill_card;
 mod sweep;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -156,8 +157,8 @@ pub use primitive::{
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,
 };
 pub use profile::{
-    Blank, BlankBore, BlankError, BlankId, MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION,
-    Sheet, Standards, StandardsError, WorkshopProfile,
+    Blank, BlankBore, BlankError, BlankId, MAX_BOARD_THICKNESS, MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE,
+    MIN_BOARD_THICKNESS, MIN_SHEET_SIDE, STANDARDS_VERSION, Sheet, Standards, StandardsError, WorkshopProfile,
 };
 pub use profile_member::{
     EndCut, EndTreatment, MAX_CUT_MILLIDEGREES, MAX_SECTION_POINTS, MemberError, ProfileEnds, ProfileGuide,
@@ -176,8 +177,8 @@ pub use project::{
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_ARRAY,
     SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
-    SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
-    SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+    SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_CARD,
+    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use prototype::{
     Formula, FormulaUnit, MAX_FORMULA_DEPTH, MAX_FORMULA_NODES, MAX_PARAMS_DEPTH, MAX_PROTOTYPE_DERIVED,
@@ -187,6 +188,11 @@ pub use prototype::{
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;
+pub use skill_card::{
+    MAX_SKILL_CARD_KEY_CHARS, MAX_SKILL_CARD_MATERIALS, MAX_SKILL_CARD_NOTES, MAX_SKILL_CARD_STANDARDS,
+    MAX_SKILL_CARD_TEXT_CHARS, SKILL_CARD_SCHEMA, SkillCard, SkillCardError, SkillMaterial, SkillStandard,
+    is_standard_field, standard_length,
+};
 pub use sweep::{
     DEFAULT_SWEEP_SCALE, MAX_SWEEP_SCALE, MAX_SWEEP_STATIONS, MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TRIANGLES,
     MAX_SWEEP_TWIST_MILLIDEGREES, MIN_SWEEP_SCALE, MIN_SWEEP_STATIONS, SWEEP_SECTION_TOLERANCE_UM, Sweep, SweepEnd,

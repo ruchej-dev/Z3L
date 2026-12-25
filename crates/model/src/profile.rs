@@ -3,8 +3,8 @@
 //! These values are settings and never document data (`PROJECT.md`, §Domain specifications): a scene
 //! file, a package and a product know nothing about the shop that made them, so the inspector reads
 //! them from here and a workshop with another board changes one value instead of editing code
-//! (ADR 0191). The record's values are the defaults, and a later session fills the same type from
-//! the workspace settings (J12) without moving a rule.
+//! (ADR 0191). The record's values are the defaults; the Workshop page edits the same type in the
+//! workspace settings (J60) and a skill card reads its numbers from it (J12), without moving a rule.
 //!
 //! The type is plain data with a [`Default`] a caller can start from. It is deliberately small: a
 //! field exists when a rule reads it, so the profile cannot drift into a second, unused copy of the
@@ -52,6 +52,9 @@ impl Default for Sheet {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkshopProfile {
+    /// The board thickness a prototype build takes from the workshop when its card binds one of
+    /// its parameters to the board standard (J12).
+    pub board_thickness: Length,
     /// The clearance on each side of a shelf in its opening: the shelf is cut this much narrower
     /// than the span between its uprights, on both ends together with [`Self::shelf_loose`].
     pub shelf_gap: Length,
@@ -242,6 +245,12 @@ pub enum BlankError {
 /// cabinet is assembled at needs more — so the reader refuses it and names the field.
 pub const MAX_GAP: Length = Length::from_micrometres(100_000);
 
+/// The narrowest board a workshop's standards may name: a millimetre.
+pub const MIN_BOARD_THICKNESS: Length = Length::from_micrometres(1_000);
+
+/// The thickest board a workshop's standards may name: a hundred millimetres.
+pub const MAX_BOARD_THICKNESS: Length = Length::from_micrometres(100_000);
+
 /// The furthest a hanging rail may stand below the top above it: a metre.
 pub const MAX_RAIL_DROP: Length = Length::from_micrometres(1_000_000);
 
@@ -257,6 +266,7 @@ impl Default for WorkshopProfile {
     /// sheet, and no drilling preset until the workshop states one (O38).
     fn default() -> Self {
         Self {
+            board_thickness: Length::from_micrometres(18_000),
             shelf_gap: Length::from_micrometres(2_000),
             shelf_loose: Length::from_micrometres(2_000),
             door_gap: Length::from_micrometres(2_000),
@@ -288,6 +298,7 @@ impl WorkshopProfile {
     /// them. Nothing is replaced: the caller keeps the defaults it had. A blank is checked field by
     /// field the same way, and its sentence names the blank as well as the field (O38).
     pub fn validate(&self) -> Result<(), StandardsError> {
+        within("board_thickness", self.board_thickness, MIN_BOARD_THICKNESS, MAX_BOARD_THICKNESS)?;
         let gap = |field, value: Length| within(field, value, Length::ZERO, MAX_GAP);
         gap("shelf_gap", self.shelf_gap)?;
         gap("shelf_loose", self.shelf_loose)?;
@@ -504,6 +515,7 @@ mod tests {
     #[test]
     fn either_end_of_every_range_is_accepted() {
         let edges = WorkshopProfile {
+            board_thickness: MAX_BOARD_THICKNESS,
             shelf_gap: MAX_GAP,
             shelf_loose: Length::ZERO,
             door_gap: Length::ZERO,
@@ -610,6 +622,7 @@ mod tests {
     #[test]
     fn the_defaults_are_the_numbers_the_record_holds() {
         let profile = WorkshopProfile::default();
+        assert_eq!(profile.board_thickness, Length::from_millimetres(18).expect("a length"));
         assert_eq!(profile.shelf_gap, Length::from_millimetres(2).expect("a length"));
         assert_eq!(profile.door_gap, Length::from_millimetres(2).expect("a length"));
         assert_eq!(profile.door_tolerance, Length::from_micrometres(500));

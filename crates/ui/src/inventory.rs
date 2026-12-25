@@ -856,6 +856,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
+    // A workshop skill card supplies its materials and profile numbers, then instantiates the
+    // recorded prototype it references in one undo entry (J12).
+    Row {
+        id: "skill_card.build",
+        label: Message::CmdBuildSkillCard,
+        places: &[Place::Card],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "node.delete",
         label: Message::CmdDelete,

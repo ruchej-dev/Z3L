@@ -38,6 +38,11 @@ pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
+/// The skill card a node was built through, by its id in the workshop library (J12).
+///
+/// A card is workspace data and never stored in the document: the root keeps only this reference
+/// beside `prototype.id`, so a card edit never rewrites existing work.
+pub const SYSTEM_PROTOTYPE_CARD: &str = "prototype.card";
 /// Whether a container is a compartment — a section of a case (Q1).
 ///
 /// A boolean, absent or false for an ordinary container. The prototype work needs the fact stored
@@ -509,6 +514,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
                 message: "must be a structured prototype parameter record".to_owned(),
             }),
         },
+        SYSTEM_PROTOTYPE_CARD => match value {
+            PropertyValue::Text { value } if !value.trim().is_empty() => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the skill card's non-empty id as text".to_owned(),
+            }),
+        },
         K3_ELEMENTS => match value {
             PropertyValue::Text { .. } => Ok(()),
             _ => Err(PropertyError::Invalid {
@@ -601,6 +613,11 @@ mod tests {
         }
         // `prototype.id` is the prototype's own slug as non-empty text (ADR 0315, Q3).
         assert!(Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::text("drawer-box")).is_ok());
+        assert!(Properties::new().insert(SYSTEM_PROTOTYPE_CARD, PropertyValue::text("drawer-shop")).is_ok());
+        assert!(
+            Properties::new().insert(SYSTEM_PROTOTYPE_CARD, PropertyValue::integer(1)).is_err(),
+            "prototype.card refuses a non-text value"
+        );
         assert!(
             Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::integer(1)).is_err(),
             "prototype.id refuses a non-text value"

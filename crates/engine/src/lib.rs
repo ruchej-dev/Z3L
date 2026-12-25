@@ -151,6 +151,7 @@ pub use profile_cmds::{
 };
 pub use prototype_cmds::{
     PROTOTYPE_INSTANTIATE_ID, PROTOTYPE_INSTANTIATE_LABEL, PrototypeInstantiate, PrototypeInstantiateError,
+    SKILL_CARD_BUILD_ID, SKILL_CARD_BUILD_LABEL, SkillCardBuild,
 };
 pub use read::{
     BoundsFilter, DEFAULT_MATERIAL_LIMIT, DEFAULT_NODE_LIMIT, FrameSelection, MAX_MATERIAL_LIMIT, MAX_NODE_LIMIT,

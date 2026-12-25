@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use catalog::{PrototypeLibrary, mechanism_numeric};
 use model::{
-    Formula, Id, ItemId, Numeric, Placement, Prototype, PrototypeValue, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND,
-    SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+    Formula, Id, ItemId, Numeric, Placement, Prototype, PrototypeParameterType, PrototypeValue, SYSTEM_PROTOTYPE_CARD,
+    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ use crate::session::Session;
 pub const PROTOTYPE_INSTANTIATE_ID: &str = "prototype.instantiate";
 /// User-facing label of the prototype instantiation command.
 pub const PROTOTYPE_INSTANTIATE_LABEL: Message = Message::CmdInstantiatePrototype;
+/// Stable id of the skill-card build command.
+pub const SKILL_CARD_BUILD_ID: &str = "skill_card.build";
+/// User-facing label of the skill-card build command.
+pub const SKILL_CARD_BUILD_LABEL: Message = Message::CmdBuildSkillCard;
 
 /// Parameters for `prototype.instantiate`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -44,6 +48,22 @@ pub struct PrototypeInstantiate {
     /// Card values that override the prototype's defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, PrototypeValue>,
+    /// Optional placement of the root node, replacing the first step's placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+    /// Optional name of the root node, replacing the first step's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Parameters for `skill_card.build`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillCardBuild {
+    /// Container that receives the prototype's root node.
+    pub parent: Id,
+    /// Stable id of the skill card in the workshop library.
+    pub card: String,
     /// Optional placement of the root node, replacing the first step's placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
@@ -101,6 +121,17 @@ fn instantiate_enabled(session: &Session, params: &Value) -> bool {
     session.project().is_container(params.parent) && session.prototypes().get(&params.prototype).is_some()
 }
 
+/// The `skill_card.build` command: resolve a workshop card and instantiate its referenced prototype.
+pub(crate) const SKILL_CARD_BUILD: CommandSpec =
+    CommandSpec::new::<SkillCardBuild>(SKILL_CARD_BUILD_ID, SKILL_CARD_BUILD_LABEL, card_build_enabled, card_build_run);
+
+fn card_build_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<SkillCardBuild>(params, SKILL_CARD_BUILD_ID) else {
+        return false;
+    };
+    session.project().is_container(params.parent) && session.skill_cards().get(&params.card).is_some()
+}
+
 fn instantiate_run(
     project: &mut model::Project,
     deps: &Deps<'_>,
@@ -116,11 +147,24 @@ fn instantiate_run(
     let prototype = resolve_prototype(deps.prototypes, &params)?;
     let resolved = Resolved::build(&prototype, &params, deps, project)?;
     let root = expand(project, deps, &prototype, &resolved, &params)?;
-    // Pin what built the root in one property write: id, version, card values and kind.
+    pin_root(project, root, &prototype, &resolved, None)?;
+    Ok(CommandOutcome::created(root))
+}
+
+/// Writes the prototype facts a node keeps, plus the skill card id when one built it (J12).
+///
+/// The card itself stays in the workshop library: the document stores the reference only.
+fn pin_root(
+    project: &mut model::Project,
+    root: Id,
+    prototype: &Prototype,
+    resolved: &Resolved,
+    card: Option<&str>,
+) -> Result<(), CommandError> {
     let parameters = Value::Object(
         resolved.parameters.iter().map(|(key, value)| (key.clone(), value.to_json())).collect::<Map<String, Value>>(),
     );
-    project.set_properties(&[
+    let mut changes = vec![
         model::PropertyChange {
             node: root,
             key: SYSTEM_PROTOTYPE_ID.to_owned(),
@@ -141,8 +185,135 @@ fn instantiate_run(
             key: SYSTEM_PROTOTYPE_KIND.to_owned(),
             value: model::PropertyValue::text(prototype.kind.key()),
         },
-    ])?;
+    ];
+    if let Some(card) = card {
+        changes.push(model::PropertyChange {
+            node: root,
+            key: SYSTEM_PROTOTYPE_CARD.to_owned(),
+            value: model::PropertyValue::text(card),
+        });
+    }
+    project.set_properties(&changes)?;
+    Ok(())
+}
+
+fn card_build_run(
+    project: &mut model::Project,
+    deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<SkillCardBuild>(params, SKILL_CARD_BUILD_ID)?;
+    if !project.is_container(params.parent) {
+        return Err(CommandError::InvalidParams {
+            command: SKILL_CARD_BUILD_ID,
+            message: format!("parent {} is not a container in this document", params.parent),
+        });
+    }
+    let Some(card) = deps.skill_cards.get(&params.card) else {
+        return Err(card_refusal(format!("skill card `{}` is not in the workshop library", params.card)));
+    };
+    card.validate().map_err(|error| card_refusal(format!("skill card `{}`: {error}", card.id)))?;
+    let prototype = resolve_prototype(
+        deps.prototypes,
+        &PrototypeInstantiate {
+            parent: params.parent,
+            prototype: card.prototype.clone(),
+            version: card.version,
+            mechanism: None,
+            parameters: BTreeMap::new(),
+            placement: params.placement,
+            name: params.name.clone(),
+        },
+    )
+    .map_err(|error| card_refusal(error.to_string()))?;
+    let mut request = PrototypeInstantiate {
+        parent: params.parent,
+        prototype: card.prototype.clone(),
+        version: card.version,
+        mechanism: None,
+        parameters: BTreeMap::new(),
+        placement: params.placement,
+        name: params.name,
+    };
+    for material in &card.materials {
+        if deps.catalogue.item(material.item).is_none() {
+            return Err(card_refusal(format!(
+                "skill card `{}` names material `{}` ({}) that the catalogue does not hold",
+                card.id, material.name, material.item
+            )));
+        }
+        if material.parameter == "mechanism" {
+            if prototype.mechanism.is_none() {
+                return Err(card_refusal(format!(
+                    "skill card `{}` names a mechanism material `{}`, but prototype `{}` binds no mechanism",
+                    card.id, material.name, prototype.id
+                )));
+            }
+            request.mechanism = Some(material.item);
+            continue;
+        }
+        let Some(parameter) = prototype.parameter(&material.parameter) else {
+            return Err(card_refusal(format!(
+                "skill card `{}` binds material `{}` to parameter `{}`, which prototype `{}` does not declare",
+                card.id, material.name, material.parameter, prototype.id
+            )));
+        };
+        if parameter.ty != PrototypeParameterType::Item {
+            return Err(card_refusal(format!(
+                "skill card `{}` binds material `{}` to parameter `{}`, which prototype `{}` declares as {} not item",
+                card.id,
+                material.name,
+                material.parameter,
+                prototype.id,
+                type_name(parameter.ty)
+            )));
+        }
+        request.parameters.insert(material.parameter.clone(), PrototypeValue::Item(material.item));
+    }
+    for binding in &card.standards {
+        let Some(parameter) = prototype.parameter(&binding.parameter) else {
+            return Err(card_refusal(format!(
+                "skill card `{}` binds standard `{}` to parameter `{}`, which prototype `{}` does not declare",
+                card.id, binding.standard, binding.parameter, prototype.id
+            )));
+        };
+        if parameter.ty != PrototypeParameterType::Length {
+            return Err(card_refusal(format!(
+                "skill card `{}` binds standard `{}` to parameter `{}`, which prototype `{}` declares as {} not length",
+                card.id,
+                binding.standard,
+                binding.parameter,
+                prototype.id,
+                type_name(parameter.ty)
+            )));
+        }
+        let Some(length) = model::standard_length(deps.profile, &binding.standard) else {
+            return Err(card_refusal(format!(
+                "skill card `{}` names standard `{}`, which the workshop profile does not hold",
+                card.id, binding.standard
+            )));
+        };
+        request.parameters.insert(binding.parameter.clone(), PrototypeValue::Length(length));
+    }
+    let resolved = Resolved::build(&prototype, &request, deps, project)?;
+    let root = expand(project, deps, &prototype, &resolved, &request)?;
+    pin_root(project, root, &prototype, &resolved, Some(&card.id))?;
     Ok(CommandOutcome::created(root))
+}
+
+fn card_refusal(message: String) -> CommandError {
+    CommandError::InvalidParams { command: SKILL_CARD_BUILD_ID, message }
+}
+
+fn type_name(ty: PrototypeParameterType) -> &'static str {
+    match ty {
+        PrototypeParameterType::Length => "length",
+        PrototypeParameterType::Number => "number",
+        PrototypeParameterType::Count => "count",
+        PrototypeParameterType::Bool => "bool",
+        PrototypeParameterType::Text => "text",
+        PrototypeParameterType::Item => "item",
+    }
 }
 
 fn resolve_prototype(library: &PrototypeLibrary, params: &PrototypeInstantiate) -> Result<Prototype, CommandError> {
@@ -289,20 +460,7 @@ fn lookup_name(
         return value.numeric().ok_or_else(|| format!("parameter `{name}` is not numeric"));
     }
     if let Some(suffix) = name.strip_prefix("standard.") {
-        let profile = deps.profile;
-        let length = match suffix {
-            "shelf-gap" | "shelf_gap" => Some(profile.shelf_gap),
-            "shelf-loose" | "shelf_loose" => Some(profile.shelf_loose),
-            "door-gap" | "door_gap" => Some(profile.door_gap),
-            "door-tolerance" | "door_tolerance" => Some(profile.door_tolerance),
-            "rail-drop" | "rail_drop" => Some(profile.rail_drop),
-            "rail-tolerance" | "rail_tolerance" => Some(profile.rail_tolerance),
-            "rail-clearance" | "rail_clearance" => Some(profile.rail_clearance),
-            "sheet-length" | "sheet_length" => Some(profile.sheet.length),
-            "sheet-width" | "sheet_width" => Some(profile.sheet.width),
-            _ => None,
-        };
-        if let Some(length) = length {
+        if let Some(length) = model::standard_length(deps.profile, suffix) {
             return Ok(Numeric::Length(length.micrometres()));
         }
         return Err(format!("unknown workshop standard `{suffix}`"));
@@ -573,5 +731,136 @@ mod tests {
         let fittings = container.children().iter().filter(|node| matches!(node, Node::Instance(_))).count();
         assert_eq!(panels, 1, "one door leaf");
         assert_eq!(fittings, 2, "two hinges from the mechanism record");
+    }
+    fn shop_card(id: &str, prototype: &str, board: ItemId, board_name: &str) -> model::SkillCard {
+        model::SkillCard {
+            schema: model::SKILL_CARD_SCHEMA,
+            id: id.to_owned(),
+            name: "Shop card secret name".to_owned(),
+            prototype: prototype.to_owned(),
+            version: None,
+            materials: vec![
+                model::SkillMaterial { parameter: "board".to_owned(), item: board, name: board_name.to_owned() },
+                model::SkillMaterial {
+                    parameter: "mechanism".to_owned(),
+                    item: runner(305),
+                    name: "Runner 450".to_owned(),
+                },
+            ],
+            standards: vec![model::SkillStandard {
+                parameter: "thickness".to_owned(),
+                standard: "board-thickness".to_owned(),
+            }],
+            methods: vec!["Secret card method".to_owned()],
+            gaps: vec!["Secret card gap".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_card_build_uses_the_profile_board_and_instantiates_its_recorded_prototype() {
+        let catalogue = catalogue_with_two_runners(450, 520);
+        let mut custom = catalog::drawer_box();
+        custom.id = "shop-drawer".to_owned();
+        custom.version = 2;
+        custom.name = "Shop drawer record".to_owned();
+        let prototypes =
+            PrototypeLibrary::from_parts(catalog::built_in_prototypes(), vec![custom]).expect("prototype library");
+        let board = ItemId::new(1, 2).expect("the starter board");
+        let cards = catalog::SkillCardLibrary::from_parts(vec![shop_card(
+            "drawer-shop",
+            "shop-drawer",
+            board,
+            "White melamine",
+        )])
+        .expect("card library");
+        let profile = model::WorkshopProfile { board_thickness: millimetres(18), ..model::WorkshopProfile::default() };
+        let mut session = Session::with_directory(empty_project(), catalogue)
+            .with_prototypes(prototypes)
+            .with_skill_cards(cards)
+            .with_profile(profile);
+        let parent = session.project().root().id();
+        let root = session
+            .dispatch("skill_card.build", &json!({"parent": parent, "card": "drawer-shop"}))
+            .expect("the card builds")
+            .created_id()
+            .expect("a created root");
+        let properties = session.project().properties(root).expect("root properties");
+        assert_eq!(
+            properties.get(model::SYSTEM_PROTOTYPE_ID),
+            Some(&model::PropertyValue::text("shop-drawer")),
+            "the referenced prototype record was instantiated without a code change"
+        );
+        assert_eq!(
+            properties.get(model::SYSTEM_PROTOTYPE_VERSION),
+            Some(&model::PropertyValue::integer(2)),
+            "the card instantiates the library record's version"
+        );
+        assert_eq!(
+            properties.get(model::SYSTEM_PROTOTYPE_CARD),
+            Some(&model::PropertyValue::text("drawer-shop")),
+            "the document keeps the card reference"
+        );
+        let sizes = panel_sizes(&session, root);
+        let bottom = sizes
+            .iter()
+            .find(|(name, _)| name == "Drawer bottom")
+            .map(|(_, size)| size.length())
+            .expect("the bottom panel");
+        assert_eq!(bottom, millimetres(564), "600 mm width minus two 18 mm profile boards");
+        let stored = properties.get(model::SYSTEM_PROTOTYPE_PARAMETERS).expect("stored parameters");
+        assert!(
+            serde_json::to_string(stored).expect("parameters serialize").contains("18000"),
+            "the pinned parameters carry the profile's 18 mm number: {stored:?}"
+        );
+        let scene = serde_json::to_string(session.project()).expect("scene serializes");
+        assert!(scene.contains("prototype.card"), "the scene carries the card reference key");
+        assert!(!scene.contains("Secret card method"), "the scene does not store the card's methods");
+        assert!(!scene.contains("Secret card gap"), "the scene does not store the card's gaps");
+        assert!(!scene.contains("Shop card secret name"), "the scene does not store the card's name");
+
+        // The same card reads a different workshop board with no edit to the card or the prototype.
+        session.set_profile(model::WorkshopProfile {
+            board_thickness: millimetres(25),
+            ..model::WorkshopProfile::default()
+        });
+        let second = session
+            .dispatch("skill_card.build", &json!({"parent": parent, "card": "drawer-shop"}))
+            .expect("the card builds with another profile")
+            .created_id()
+            .expect("a second root");
+        let bottom = panel_sizes(&session, second)
+            .into_iter()
+            .find(|(name, _)| name == "Drawer bottom")
+            .map(|(_, size)| size.length())
+            .expect("the second bottom panel");
+        assert_eq!(bottom, millimetres(550), "600 mm width minus two 25 mm profile boards");
+    }
+
+    #[test]
+    fn a_card_naming_a_missing_material_is_refused_with_the_material_named() {
+        let catalogue = catalogue_with_two_runners(450, 520);
+        let missing = ItemId::new(1, 999).expect("an absent catalogue id");
+        let cards = catalog::SkillCardLibrary::from_parts(vec![shop_card(
+            "drawer-missing",
+            DRAWER_PROTOTYPE_ID,
+            missing,
+            "Oak veneer missing",
+        )])
+        .expect("card library");
+        let mut session = Session::with_directory(empty_project(), catalogue)
+            .with_prototypes(PrototypeLibrary::built_in())
+            .with_skill_cards(cards);
+        let parent = session.project().root().id();
+        let error = session
+            .dispatch("skill_card.build", &json!({"parent": parent, "card": "drawer-missing"}))
+            .expect_err("the missing material refuses the build");
+        let sentence = error.to_string();
+        assert!(sentence.contains("Oak veneer missing"), "the refusal names the material: {sentence}");
+        assert!(sentence.contains("1-999"), "the refusal names the missing record: {sentence}");
+        assert_eq!(
+            session.project().container(parent).expect("root").children().len(),
+            0,
+            "a refused card build writes nothing"
+        );
     }
 }

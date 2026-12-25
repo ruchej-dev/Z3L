@@ -553,7 +553,7 @@ const TOPICS: &[Topic] = &[
         title: "Gaps and workshop standards",
         summary: "WorkshopProfile fields, defaults, ranges and standards.json",
         rules: &[
-            "Workshop numbers come from `model::WorkshopProfile` read by the inspector and rules, never hard-coded: `shelf_gap` 2 mm, `shelf_loose` 2 mm, `door_gap` 2 mm, `door_tolerance` 0.5 mm, `rail_drop` 40 mm, `rail_tolerance` 5 mm, `rail_clearance` 50 mm, fallback `sheet` 2800 x 2070 mm and factory `blanks` (empty until the shop states one).",
+            "Workshop numbers come from `model::WorkshopProfile` read by the inspector and rules, never hard-coded: `board_thickness` 18 mm, `shelf_gap` 2 mm, `shelf_loose` 2 mm, `door_gap` 2 mm, `door_tolerance` 0.5 mm, `rail_drop` 40 mm, `rail_tolerance` 5 mm, `rail_clearance` 50 mm, fallback `sheet` 2800 x 2070 mm and factory `blanks` (empty until the shop states one).",
             "All profile lengths are whole micrometres; gaps and tolerances are 0..100 mm, rail drop 0..1000 mm, sheet sides 100 mm..10 m; a false value is a readable refusal naming the field, never clamped.",
             "`standards.json` is versioned (`STANDARDS_VERSION` 1) beside the workspace settings; a missing field takes its default, an unknown key or another version is refused.",
             "The Blueprint reads a gap, material or thickness from the catalogue, sheet or settings, or asks a blocking question; never encode an unconfirmed workshop standard in a recipe.",
@@ -562,6 +562,7 @@ const TOPICS: &[Topic] = &[
         commands: &[],
         guide_keys: &[],
         profile_fields: &[
+            "board_thickness",
             "shelf_gap",
             "shelf_loose",
             "door_gap",

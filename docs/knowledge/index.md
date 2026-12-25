@@ -157,6 +157,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:scene.active_camera.set` | command | Set active camera / Сделать камеру активной — scene.active_camera.set | `crates/engine/src/scene_cmds.rs` |
 | `command:scene.environment.set` | command | Set scene environment / Задать окружение сцены — scene.environment.set | `crates/engine/src/scene_cmds.rs` |
 | `command:scene.room.create` | command | Create room shell / Создать оболочку комнаты — scene.room.create | `crates/engine/src/scene_cmds.rs` |
+| `command:skill_card.build` | command | Build from skill card / Собрать по карточке навыка — skill_card.build | `crates/engine/src/prototype_cmds.rs` |
 | `class:10.01` | class | Cabinet / «Шкаф корпусный» — cabinet | `docs/domain/classes.md` |
 | `class:10.01.01` | class | Base cabinet / «Шкаф нижний» — base-cabinet | `docs/domain/classes.md` |
 | `class:10.01.02` | class | Wall cabinet / «Шкаф навесной» — wall-cabinet | `docs/domain/classes.md` |

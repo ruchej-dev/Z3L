@@ -551,9 +551,17 @@ impl App {
             },
             None => (Arc::new(catalog::PrototypeLibrary::built_in()), None),
         };
+        let (skill_cards, skill_card_refusal) = match settings_store.skill_cards() {
+            Some(store) => match store.read() {
+                Ok(library) => (Arc::new(library), None),
+                Err(error) => (Arc::new(catalog::SkillCardLibrary::empty()), Some(error.to_string())),
+            },
+            None => (Arc::new(catalog::SkillCardLibrary::empty()), None),
+        };
         let session = empty_session_with(start.catalogue)?
             .with_interior(interior)
             .with_prototypes(prototypes)
+            .with_skill_cards(skill_cards)
             .with_materials(materials.library)
             .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
@@ -580,6 +588,10 @@ impl App {
         }
         if let Some(refusal) = prototype_refusal {
             log::warn!("the prototype library could not be read; the built-ins are in use: {refusal}");
+            app.failed(refusal);
+        }
+        if let Some(refusal) = skill_card_refusal {
+            log::warn!("the skill card library could not be read; no cards are in use: {refusal}");
             app.failed(refusal);
         }
         Ok(app)
@@ -663,6 +675,11 @@ impl App {
             None => Arc::new(catalog::PrototypeLibrary::built_in()),
         };
         let session = session.with_prototypes(prototypes);
+        let skill_cards = match settings_store.skill_cards() {
+            Some(store) => store.read().map(Arc::new).unwrap_or_else(|_| Arc::new(catalog::SkillCardLibrary::empty())),
+            None => Arc::new(catalog::SkillCardLibrary::empty()),
+        };
+        let session = session.with_skill_cards(skill_cards);
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -863,8 +880,9 @@ impl App {
             return;
         }
         let library = self.tabs.active().session.prototypes_shared();
+        let skill_cards = self.tabs.active().session.skill_cards_shared();
         let lang = self.settings.appearance.language.lang();
-        let Some(act) = self.prototype_window.show(ctx, &library, lang) else {
+        let Some(act) = self.prototype_window.show(ctx, &library, &skill_cards, lang) else {
             return;
         };
         match act {
@@ -911,6 +929,15 @@ impl App {
                     }
                 }
                 if let Err(error) = document.instantiate_prototype(&serde_json::Value::Object(params)) {
+                    self.prototype_window.refused(error);
+                }
+            }
+            ui::prototype_window::Act::BuildCard { card } => {
+                let document = self.tabs.active_mut();
+                let parent =
+                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id());
+                let params = serde_json::json!({"parent": parent, "card": card});
+                if let Err(error) = document.build_skill_card(&params) {
                     self.prototype_window.refused(error);
                 }
             }
@@ -2193,6 +2220,7 @@ impl App {
             directory: self.tabs.active().session.catalogue_shared(),
             interior: self.tabs.active().session.interior_shared(),
             prototypes: self.tabs.active().session.prototypes_shared(),
+            skill_cards: self.tabs.active().session.skill_cards_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
             camera_size_mm: self.settings.viewport.camera_size_mm,
@@ -2273,6 +2301,7 @@ impl App {
         let library = self.tabs.active().session.materials_shared();
         let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
             .with_prototypes(self.tabs.active().session.prototypes_shared())
+            .with_skill_cards(self.tabs.active().session.skill_cards_shared())
             .with_materials(library)
             .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
@@ -2392,6 +2421,7 @@ impl App {
         let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
         let prototypes = self.tabs.active().session.prototypes_shared();
+        let skill_cards = self.tabs.active().session.skill_cards_shared();
         let built = empty_session_with(directory).and_then(|session| {
             Document::new(
                 self.render_state.as_ref(),
@@ -2400,6 +2430,7 @@ impl App {
                 plan_mode(
                     session
                         .with_prototypes(prototypes)
+                        .with_skill_cards(skill_cards)
                         .with_materials(library)
                         .with_profile(self.standards.profile.clone()),
                 ),

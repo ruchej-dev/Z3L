@@ -2617,6 +2617,36 @@ fn workshop_ui(ui: &mut Ui, view: &mut WorkshopView<'_>, lang: Lang) -> bool {
         changed
     })
     .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.workshop.board", Message::WorkshopBoard.text(lang), true, |ui| {
+        let mut changed = false;
+        ui.label(egui::RichText::new(Message::WorkshopBoardHint.text(lang)).small().color(theme::text_dim(ui)));
+        ui.add_space(theme::STEP);
+        let mut error = None;
+        egui::Grid::new("settings_workshop_board").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.board_thickness",
+                        label: Message::WorkshopBoardThickness,
+                        hint: Message::WorkshopBoardThicknessHint,
+                        value: &mut profile.board_thickness,
+                        min: model::MIN_BOARD_THICKNESS,
+                        max: model::MAX_BOARD_THICKNESS,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+            },
+        );
+        if let Some(message) = error {
+            ui.label(egui::RichText::new(message.text(lang)).small().color(theme::warn(ui)));
+        }
+        changed
+    })
+    .unwrap_or(false);
     changed |= crate::section::section(ui, "settings.workshop.sheet", Message::WorkshopSheet.text(lang), true, |ui| {
         let mut changed = false;
         ui.label(egui::RichText::new(Message::WorkshopSheetHint.text(lang)).small().color(theme::text_dim(ui)));
