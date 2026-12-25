@@ -58,6 +58,10 @@ pub(crate) enum Notice {
     /// The workshop standards are not ones this build reads: another version, an unknown key or a
     /// number outside its range. The detail is the model's own sentence.
     StandardsUnusable(String),
+    /// The edited workshop standards did not pass the model's validation, so nothing was written.
+    StandardsInvalid(String),
+    /// The workshop standards could not be written; the file keeps its previous numbers.
+    StandardsSaveFailed(String),
 }
 
 impl Notice {
@@ -73,7 +77,26 @@ impl Notice {
             }
             Self::StandardsReadFailed(detail) => Message::NoticeStandardsReadFailed.with(lang, [detail]),
             Self::StandardsUnusable(detail) => Message::NoticeStandardsUnusable.with(lang, [detail]),
+            Self::StandardsInvalid(detail) => Message::NoticeStandardsInvalid.with(lang, [detail]),
+            Self::StandardsSaveFailed(detail) => Message::NoticeStandardsSaveFailed.with(lang, [detail]),
         }
+    }
+
+    /// Whether this notice is about `standards.json`, so the Workshop page and the status bar keep
+    /// showing it and a settings save does not clear it.
+    pub(crate) fn is_standards(&self) -> bool {
+        matches!(
+            self,
+            Self::StandardsReadFailed(_)
+                | Self::StandardsUnusable(_)
+                | Self::StandardsInvalid(_)
+                | Self::StandardsSaveFailed(_)
+        )
+    }
+
+    /// The sentence in `lang` when the notice names the workshop standards.
+    pub(crate) fn standards_text(&self, lang: Lang) -> Option<String> {
+        self.is_standards().then(|| self.text(lang))
     }
 }
 
@@ -282,15 +305,14 @@ impl StandardsStore {
 
     /// Writes the standards atomically, creating the config directory if it is missing.
     ///
-    /// The card that edits the numbers writes here (J12); until it lands, a workshop states its
-    /// numbers by editing the file it already has.
+    /// The Workshop page in Settings writes here (J60); the returned detail is the short reason the
+    /// shell wraps in a localized [`Notice::StandardsSaveFailed`].
     pub(crate) fn save(&self, standards: &model::Standards) -> Result<(), String> {
         let Some(path) = self.path() else {
             return Ok(());
         };
         let text = standards.to_json().map_err(|error| error.to_string())?;
-        write_atomically(path, text.as_bytes())
-            .map_err(|error| format!("Could not save the workshop standards: {error}"))
+        write_atomically(path, text.as_bytes()).map_err(|error| reason(&error))
     }
 }
 
@@ -664,5 +686,25 @@ mod tests {
         store.save(&standards).expect("save");
         assert_eq!(store.load().standards, standards, "the file the card writes is the file the build reads");
         assert!(!directory.join(format!("{STANDARDS_FILE}.tmp")).exists(), "the temporary file is renamed away");
+    }
+
+    #[test]
+    fn a_failed_standards_save_is_a_readable_notice_in_both_languages() {
+        let directory = scratch("standards-save-failed");
+        let path = directory.join(STANDARDS_FILE);
+        fs::create_dir_all(&path).expect("a directory in place of the file makes the rename fail");
+        let store = StandardsStore::at(path.clone());
+        let error = store.save(&model::Standards::default()).expect_err("the save is refused");
+        assert!(
+            !error.contains("Could not save"),
+            "the detail is the reason, not a duplicated English prefix: {error}"
+        );
+        assert!(!directory.join(format!("{STANDARDS_FILE}.tmp")).exists(), "a failed save leaves no temporary file");
+        let notice = Notice::StandardsSaveFailed(error);
+        assert!(notice.is_standards());
+        assert!(notice.text(Lang::En).contains("standards"));
+        assert!(notice.text(Lang::Ru).contains("стандарт"));
+        assert!(notice.standards_text(Lang::Ru).is_some());
+        assert!(Notice::ReadFailed(String::new()).standards_text(Lang::En).is_none());
     }
 }

@@ -124,6 +124,14 @@ messages! {
         "Could not use the workshop standards ({}); the record's numbers are in use.",
         "Не удалось применить стандарты мастерской ({}); используются числа из записи."
     ],
+    NoticeStandardsInvalid = [
+        "The workshop standards are not usable ({}); nothing was saved.",
+        "Стандарты мастерской непригодны ({}); ничего не сохранено."
+    ],
+    NoticeStandardsSaveFailed = [
+        "Could not save the workshop standards ({}); the file keeps the previous numbers.",
+        "Не удалось сохранить стандарты мастерской ({}); файл сохраняет прежние числа."
+    ],
 
     // ── Status bar ──────────────────────────────────────────────────────────
     LockedStatus = ["Locked · {}", "Заблокировано · {}"],
@@ -3350,6 +3358,7 @@ messages! {
     SectionPanels = ["Panels", "Панели"],
     SectionFiles = ["File import", "Импорт файлов"],
     SectionScene = ["Scene", "Сцена"],
+    SectionWorkshop = ["Workshop", "Мастерская"],
     SceneDefaultMaterials = ["New panel materials", "Материалы новых панелей"],
     SceneDefaultBoard = ["Board", "Плита"],
     SceneDefaultEdge = ["Edge band", "Кромка"],
@@ -3378,6 +3387,68 @@ messages! {
         "Допуск — ответ мастерской, а не документа: сцену, открытую в другой мастерской, читают её числом. Ноль сваривает только углы, записанные в файле одинаково."
     ],
     ResetFiles = ["Reset file import", "Сбросить импорт файлов"],
+    WorkshopGaps = ["Gaps", "Зазоры"],
+    WorkshopGapsHint = [
+        "Clearances the workshop uses for shelves and fronts; each takes 0 to 100 mm.",
+        "Зазоры мастерской для полок и фасадов; каждый — от 0 до 100 мм."
+    ],
+    WorkshopShelfGap = ["Shelf gap", "Зазор полки"],
+    WorkshopShelfGapHint = [
+        "The clearance on each side of a shelf in its opening, in millimetres (0 to 100 mm).",
+        "Зазор с каждой стороны полки в проёме, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopShelfLoose = ["Loose shelf margin", "Люфт полки"],
+    WorkshopShelfLooseHint = [
+        "How much narrower than nominal still counts as a loose shelf, in millimetres (0 to 100 mm).",
+        "На сколько полка может быть уже номинала и всё ещё считаться свободной, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopDoorGap = ["Front gap", "Зазор фасадов"],
+    WorkshopDoorGapHint = [
+        "The gap between two fronts and the reveal of a single front, in millimetres (0 to 100 mm).",
+        "Зазор между двумя фасадами и нахлёст одиночного фасада, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopDoorTolerance = ["Front gap tolerance", "Допуск зазора фасадов"],
+    WorkshopDoorToleranceHint = [
+        "How far a front gap or width may drift before a warning, in millimetres (0 to 100 mm).",
+        "На сколько зазор или ширина фасада может отклониться до предупреждения, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopRail = ["Hanging rail", "Штанга"],
+    WorkshopRailHint = [
+        "Where the hanging rail stands and how close a shelf may come; drop and tolerance take 0 to 100 mm, the drop up to 1000 mm.",
+        "Где стоит штанга и как близко к ней может быть полка; зазор и допуск — до 100 мм, опускание — до 1000 мм."
+    ],
+    WorkshopRailDrop = ["Rail drop", "Опускание штанги"],
+    WorkshopRailDropHint = [
+        "How far the rail centre stands below the underside of the top, in millimetres (0 to 1000 mm).",
+        "На сколько центр штанги ниже нижней кромки верха, в миллиметрах (от 0 до 1000 мм)."
+    ],
+    WorkshopRailTolerance = ["Rail drop tolerance", "Допуск опускания штанги"],
+    WorkshopRailToleranceHint = [
+        "How far the rail drop may drift before a warning, in millimetres (0 to 100 mm).",
+        "На сколько опускание штанги может отклониться до предупреждения, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopRailClearance = ["Rail-to-shelf clearance", "Зазор штанги до полки"],
+    WorkshopRailClearanceHint = [
+        "The least clear distance between the rail and a shelf, in millimetres (0 to 100 mm).",
+        "Наименьшее свободное расстояние между штангой и полкой, в миллиметрах (от 0 до 100 мм)."
+    ],
+    WorkshopSheet = ["Sheet", "Лист"],
+    WorkshopSheetHint = [
+        "The sheet a part is cut from when no material names one, in millimetres (100 to 10000 mm).",
+        "Лист для раскроя детали, когда материал его не задаёт, в миллиметрах (от 100 до 10000 мм)."
+    ],
+    WorkshopSheetLength = ["Sheet length", "Длина листа"],
+    WorkshopSheetWidth = ["Sheet width", "Ширина листа"],
+    WorkshopPresets = ["Drilling presets", "Наколки сверления"],
+    WorkshopPresetsHint = [
+        "{} drilling preset(s) are stored in standards.json with their tools and bores; edit them in the file.",
+        "В standards.json хранится наколок сверления: {}; их инструменты и отверстия правятся в файле."
+    ],
+    WorkshopPresetsNone = ["No drilling presets are stored.", "Наколки сверления не заданы."],
+    WorkshopFileHint = [
+        "Changes are saved to standards.json beside the workspace settings and applied to every open scene at once; the scene file does not change.",
+        "Изменения сохраняются в standards.json рядом с настройками рабочей области и сразу применяются ко всем открытым сценам; файл сцены не меняется."
+    ],
     SectionShortcuts = ["Shortcuts", "Горячие клавиши"],
     SectionAssistant = ["Assistant", "Ассистент"],
     SectionAbout = ["About", "О программе"],

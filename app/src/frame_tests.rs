@@ -17271,6 +17271,146 @@ fn a_stale_standards_file_is_a_sentence_in_the_status_bar_and_the_record_numbers
         "the status bar says which version it found and which it reads: {:?}",
         harness.drawn
     );
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Workshop;
+    harness.settle();
+    let page = recolorless(&harness.drawn);
+    assert!(
+        page.iter().any(|line| line.contains("workshop standards") && line.contains("version")),
+        "the Workshop page repeats the read error a shop must fix: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn the_workshop_page_edits_validates_saves_and_applies_the_profile_live() {
+    // J60: the Workshop page edits standards.json through StandardsStore::save and pushes the same
+    // profile into every open tab through Session::set_profile without touching a document revision
+    // or an undo entry. Invalid text is refused readably and leaves the file alone.
+    let mut harness = Harness::new("frame-workshop-edit-save");
+    harness.settle();
+    harness.app.new_tab().expect("a second scene to prove the live hand-off");
+    harness.settle();
+    assert_eq!(harness.app.tabs.iter().count(), 2, "two scenes are open");
+    let revisions: Vec<_> =
+        harness.app.tabs.iter().map(|(_, document)| document.session.project().revision()).collect();
+    let undo_before: Vec<bool> = harness.app.tabs.iter().map(|(_, document)| document.session.can_undo()).collect();
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Workshop;
+    harness.settle();
+    for text in [
+        Message::SectionWorkshop.text(Lang::En),
+        Message::WorkshopGaps.text(Lang::En),
+        Message::WorkshopShelfGap.text(Lang::En),
+        Message::WorkshopRail.text(Lang::En),
+        Message::WorkshopSheet.text(Lang::En),
+        Message::WorkshopPresets.text(Lang::En),
+    ] {
+        assert!(harness.drew(text), "the Workshop page draws `{text}`: {:?}", harness.drawn);
+    }
+    for id in [
+        "ui.settings.workshop.shelf_gap",
+        "ui.settings.workshop.shelf_loose",
+        "ui.settings.workshop.door_gap",
+        "ui.settings.workshop.door_tolerance",
+        "ui.settings.workshop.rail_drop",
+        "ui.settings.workshop.rail_tolerance",
+        "ui.settings.workshop.rail_clearance",
+        "ui.settings.workshop.sheet_length",
+        "ui.settings.workshop.sheet_width",
+    ] {
+        let target = ui::targets::find(&harness.ctx, id).unwrap_or_else(|| panic!("field {id} is registered"));
+        assert!(target.rect.is_some(), "field {id} has a drawn rectangle");
+    }
+    let gap = ui::targets::find(&harness.ctx, "ui.settings.workshop.shelf_gap")
+        .and_then(|target| target.rect)
+        .expect("the shelf gap field drew")
+        .center();
+    harness.click(gap, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "3.5");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+
+    let wanted = Length::from_micrometres(3_500);
+    assert_eq!(harness.app.standards.profile.shelf_gap, wanted, "the shell keeps the new number");
+    for (_, document) in harness.app.tabs.iter() {
+        assert_eq!(document.session.profile().shelf_gap, wanted, "every open tab's session measured by it at once");
+    }
+    let revisions_after: Vec<_> =
+        harness.app.tabs.iter().map(|(_, document)| document.session.project().revision()).collect();
+    assert_eq!(revisions_after, revisions, "the workshop profile moves no document revision");
+    let undo_after: Vec<bool> = harness.app.tabs.iter().map(|(_, document)| document.session.can_undo()).collect();
+    assert_eq!(undo_after, undo_before, "and leaves the undo history exactly as it was");
+
+    let standards_path = harness.path.parent().expect("a scratch settings folder").join("standards.json");
+    let written = std::fs::read_to_string(&standards_path).expect("standards.json was written");
+    let read = model::Standards::read_json(&written).expect("the written file reads back");
+    assert_eq!(read.profile.shelf_gap, wanted, "the change is in standards.json for the next start");
+
+    // Invalid text is refused by the field with a readable sentence, keeps the old number and writes
+    // nothing: the file on disk stays the one the last valid edit wrote.
+    let gap = ui::targets::find(&harness.ctx, "ui.settings.workshop.shelf_gap")
+        .and_then(|target| target.rect)
+        .expect("the shelf gap field still drew")
+        .center();
+    harness.click(gap, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "1.2345");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(
+        harness.drew(Message::LengthErrorTooPrecise.text(Lang::En)),
+        "the field says why the typed number is refused: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.app.standards.profile.shelf_gap, wanted, "invalid text keeps the previous number");
+    assert_eq!(harness.app.tabs.active().session.profile().shelf_gap, wanted, "and the live session keeps it");
+    assert_eq!(
+        std::fs::read_to_string(&standards_path).expect("the file still reads"),
+        written,
+        "invalid input leaves standards.json untouched"
+    );
+}
+
+#[test]
+fn a_failed_workshop_save_is_a_readable_notice_in_the_page_and_status_bar() {
+    let session = crate::scene_build::demo_session().expect("the sample session builds");
+    let mut harness = Harness::in_folder("frame-workshop-save-failed", session, |folder| {
+        std::fs::create_dir_all(folder.join("standards.json")).expect("a folder where the file should be");
+    });
+    harness.settle();
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Workshop;
+    harness.settle();
+    let gap = ui::targets::find(&harness.ctx, "ui.settings.workshop.shelf_gap")
+        .and_then(|target| target.rect)
+        .expect("the shelf gap field drew")
+        .center();
+    harness.click(gap, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "4");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(
+        matches!(harness.app.settings_notice, Some(crate::settings_store::Notice::StandardsSaveFailed(_))),
+        "a failed write is a notice, not a silent loss: {:?}",
+        harness.app.settings_notice
+    );
+    let page = recolorless(&harness.drawn);
+    assert!(
+        page.iter().any(|line| line.contains("Could not save") && line.contains("standards")),
+        "the Workshop page names the write failure: {:?}",
+        harness.drawn
+    );
+    harness.app.settings_open = false;
+    harness.frame();
+    let bar = recolorless(&harness.drawn);
+    assert!(
+        bar.iter().any(|line| line.contains("Could not save") && line.contains("standards")),
+        "and the status bar keeps it after Settings closes: {:?}",
+        harness.drawn
+    );
 }
 
 /// The drawn text with its whitespace kept as one space, so a sentence that wraps still matches.

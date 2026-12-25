@@ -1453,6 +1453,8 @@ pub enum SettingsSection {
     Viewport,
     /// The active scene's factory material defaults and the rare file-import tolerance.
     Scene,
+    /// The workshop's own numbers: gaps, rail drop and the default sheet.
+    Workshop,
     /// The shortcut table.
     Shortcuts,
     /// The assistant: the local control channel an agent attaches to.
@@ -1463,8 +1465,8 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Every section in the order the window lists them, frequent sections first (U231).
-    pub const ALL: [Self; 6] =
-        [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant, Self::About];
+    pub const ALL: [Self; 7] =
+        [Self::Appearance, Self::Viewport, Self::Scene, Self::Workshop, Self::Shortcuts, Self::Assistant, Self::About];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
@@ -1472,6 +1474,7 @@ impl SettingsSection {
             Self::Appearance => Message::SectionAppearance,
             Self::Viewport => Message::SectionViewport,
             Self::Scene => Message::SectionScene,
+            Self::Workshop => Message::SectionWorkshop,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
             Self::About => Message::SectionAbout,
@@ -1484,6 +1487,7 @@ impl SettingsSection {
             Self::Appearance => "appearance",
             Self::Viewport => "viewport",
             Self::Scene => "scene",
+            Self::Workshop => "workshop",
             Self::Shortcuts => "shortcuts",
             Self::Assistant => "assistant",
             Self::About => "about",
@@ -1526,6 +1530,20 @@ pub struct SessionsView<'a> {
     pub note: Option<&'a str>,
 }
 
+/// The workshop's own numbers as the Workshop page edits them (J60).
+///
+/// The page edits the profile the shell already loaded from `standards.json`; the shell owns the
+/// file, validation and the live hand-off to every tab's session. The page never reads or writes the
+/// file itself, and `error` carries a read, validation or write sentence for the shop to see.
+pub struct WorkshopView<'a> {
+    /// The numbers the page edits in place.
+    pub profile: &'a mut model::WorkshopProfile,
+    /// The file the numbers live in, shown read-only when the workspace has a location.
+    pub path: Option<&'a str>,
+    /// The last read, validation or write error, already in the workspace language.
+    pub error: Option<&'a str>,
+}
+
 /// The active scene's factory material defaults and the records they choose from.
 ///
 /// The window edits the values through this view; the shell owns the document copy and writes them
@@ -1539,22 +1557,34 @@ pub struct SceneMaterialDefaults<'a> {
     pub materials: &'a materials::Catalog,
 }
 
+/// The shell-owned views and context the Settings pages draw from.
+///
+/// `models` is what the shell has listed for the address the Assistant page shows; the page draws
+/// it and asks for another listing, and it never waits for one.
+pub struct SettingsView<'a> {
+    /// The model list of the address the Assistant page shows.
+    pub models: &'a ListedModels,
+    /// The active scene's factory defaults, when a scene is open.
+    pub scene: Option<SceneMaterialDefaults<'a>>,
+    /// The workshop's standards, when the workspace has them to edit.
+    pub workshop: Option<WorkshopView<'a>>,
+    /// The running build line the About page prints.
+    pub build: &'a str,
+    /// Saved-chat context for the Assistant page.
+    pub sessions: SessionsView<'a>,
+}
+
 /// Draws the Settings modal and returns whether a value changed or the window closed.
 ///
 /// The window never writes a file: the shell applies the change at once and owns the atomic save.
 /// Escape and a click on the backdrop close it, like every other modal of the application.
-///
-/// `models` is what the shell has listed for the address the page shows; the page draws it and asks
-/// for another listing, and it never waits for one.
 pub fn show(
     ctx: &Context,
     settings: &mut Settings,
     section: &mut SettingsSection,
-    models: &ListedModels,
-    scene: Option<SceneMaterialDefaults<'_>>,
-    build: &str,
-    sessions: SessionsView<'_>,
+    view: SettingsView<'_>,
 ) -> SettingsOutcome {
+    let SettingsView { models, scene, workshop, build, sessions } = view;
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
     let content = ctx.content_rect();
@@ -1636,6 +1666,11 @@ pub fn show(
                                 SettingsSection::Scene => {
                                     if let Some(mut view) = scene {
                                         outcome.scene_changed |= scene_ui(ui, settings, &mut view, lang);
+                                    }
+                                }
+                                SettingsSection::Workshop => {
+                                    if let Some(mut view) = workshop {
+                                        outcome.changed |= workshop_ui(ui, &mut view, lang);
                                     }
                                 }
                                 SettingsSection::Shortcuts => {
@@ -2435,6 +2470,278 @@ fn scene_ui(ui: &mut Ui, settings: &mut Settings, scene: &mut SceneMaterialDefau
     })
     .unwrap_or(false);
     changed
+}
+
+/// The *Workshop* page: the shop's own gaps, rail drop and default sheet (J60).
+///
+/// Every number travels as a millimetre field with the model's own range; the page edits the
+/// profile in place and the shell validates, applies and saves it on the frame it changed, so the
+/// inspector reads the same numbers at once and `standards.json` holds them for the next start.
+fn workshop_ui(ui: &mut Ui, view: &mut WorkshopView<'_>, lang: Lang) -> bool {
+    let mut changed = false;
+    let path = view.path;
+    let note = view.error;
+    let profile = &mut *view.profile;
+    ui.heading(Message::SectionWorkshop.text(lang));
+    if let Some(error) = note {
+        ui.label(egui::RichText::new(error).small().color(theme::warn(ui)));
+        ui.add_space(theme::STEP);
+    }
+    changed |= crate::section::section(ui, "settings.workshop.gaps", Message::WorkshopGaps.text(lang), true, |ui| {
+        let mut changed = false;
+        ui.label(egui::RichText::new(Message::WorkshopGapsHint.text(lang)).small().color(theme::text_dim(ui)));
+        ui.add_space(theme::STEP);
+        let mut error = None;
+        egui::Grid::new("settings_workshop_gaps").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.shelf_gap",
+                        label: Message::WorkshopShelfGap,
+                        hint: Message::WorkshopShelfGapHint,
+                        value: &mut profile.shelf_gap,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.shelf_loose",
+                        label: Message::WorkshopShelfLoose,
+                        hint: Message::WorkshopShelfLooseHint,
+                        value: &mut profile.shelf_loose,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.door_gap",
+                        label: Message::WorkshopDoorGap,
+                        hint: Message::WorkshopDoorGapHint,
+                        value: &mut profile.door_gap,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.door_tolerance",
+                        label: Message::WorkshopDoorTolerance,
+                        hint: Message::WorkshopDoorToleranceHint,
+                        value: &mut profile.door_tolerance,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+            },
+        );
+        if let Some(message) = error {
+            ui.label(egui::RichText::new(message.text(lang)).small().color(theme::warn(ui)));
+        }
+        changed
+    })
+    .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.workshop.rail", Message::WorkshopRail.text(lang), true, |ui| {
+        let mut changed = false;
+        ui.label(egui::RichText::new(Message::WorkshopRailHint.text(lang)).small().color(theme::text_dim(ui)));
+        ui.add_space(theme::STEP);
+        let mut error = None;
+        egui::Grid::new("settings_workshop_rail").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.rail_drop",
+                        label: Message::WorkshopRailDrop,
+                        hint: Message::WorkshopRailDropHint,
+                        value: &mut profile.rail_drop,
+                        min: units::Length::ZERO,
+                        max: model::MAX_RAIL_DROP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.rail_tolerance",
+                        label: Message::WorkshopRailTolerance,
+                        hint: Message::WorkshopRailToleranceHint,
+                        value: &mut profile.rail_tolerance,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.rail_clearance",
+                        label: Message::WorkshopRailClearance,
+                        hint: Message::WorkshopRailClearanceHint,
+                        value: &mut profile.rail_clearance,
+                        min: units::Length::ZERO,
+                        max: model::MAX_GAP,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+            },
+        );
+        if let Some(message) = error {
+            ui.label(egui::RichText::new(message.text(lang)).small().color(theme::warn(ui)));
+        }
+        changed
+    })
+    .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.workshop.sheet", Message::WorkshopSheet.text(lang), true, |ui| {
+        let mut changed = false;
+        ui.label(egui::RichText::new(Message::WorkshopSheetHint.text(lang)).small().color(theme::text_dim(ui)));
+        ui.add_space(theme::STEP);
+        let mut error = None;
+        egui::Grid::new("settings_workshop_sheet").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.sheet_length",
+                        label: Message::WorkshopSheetLength,
+                        hint: Message::WorkshopSheetHint,
+                        value: &mut profile.sheet.length,
+                        min: model::MIN_SHEET_SIDE,
+                        max: model::MAX_SHEET_SIDE,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+                changed |= workshop_length_row(
+                    ui,
+                    WorkshopLengthRow {
+                        id: "ui.settings.workshop.sheet_width",
+                        label: Message::WorkshopSheetWidth,
+                        hint: Message::WorkshopSheetHint,
+                        value: &mut profile.sheet.width,
+                        min: model::MIN_SHEET_SIDE,
+                        max: model::MAX_SHEET_SIDE,
+                    },
+                    lang,
+                    &mut error,
+                );
+                ui.end_row();
+            },
+        );
+        if let Some(message) = error {
+            ui.label(egui::RichText::new(message.text(lang)).small().color(theme::warn(ui)));
+        }
+        changed
+    })
+    .unwrap_or(false);
+    let _ = crate::section::section(ui, "settings.workshop.presets", Message::WorkshopPresets.text(lang), true, |ui| {
+        if profile.blanks.is_empty() {
+            ui.label(egui::RichText::new(Message::WorkshopPresetsNone.text(lang)).small().color(theme::text_dim(ui)));
+        } else {
+            let count = profile.blanks.len().to_string();
+            ui.label(
+                egui::RichText::new(Message::WorkshopPresetsHint.with(lang, [count]))
+                    .small()
+                    .color(theme::text_dim(ui)),
+            );
+            let names = profile.blanks.iter().map(|blank| blank.label().as_str()).collect::<Vec<_>>().join(", ");
+            ui.label(egui::RichText::new(names).small().color(theme::text_dim(ui)));
+        }
+    });
+    ui.add_space(theme::STEP);
+    ui.label(egui::RichText::new(Message::WorkshopFileHint.text(lang)).small().color(theme::text_dim(ui)));
+    if let Some(path) = path {
+        ui.label(egui::RichText::new(path).monospace().small().color(theme::text_dim(ui)));
+    }
+    changed
+}
+
+/// One millimetre field of the Workshop page, editing a `Length` inside the model's range.
+struct WorkshopLengthRow<'a> {
+    /// Stable UI target id of the field.
+    id: &'a str,
+    /// The field's label, in both languages.
+    label: Message,
+    /// The tooltip that states what the number means and its range.
+    hint: Message,
+    /// The profile value the field edits in place.
+    value: &'a mut units::Length,
+    /// The smallest value the model accepts.
+    min: units::Length,
+    /// The largest value the model accepts.
+    max: units::Length,
+}
+
+/// Draws one Workshop field. The shared scrub box works in `f64` millimetres and becomes a `Length`
+/// once, on commit; invalid text keeps the old length, paints the box and returns the sentence
+/// through `error`, so the page never hands the shell a number it could not store.
+fn workshop_length_row(ui: &mut Ui, row: WorkshopLengthRow<'_>, lang: Lang, error: &mut Option<Message>) -> bool {
+    let WorkshopLengthRow { id, label, hint, value, min, max } = row;
+    let mut millimetres = value.millimetres_f64();
+    let outcome = ui
+        .horizontal(|ui| {
+            ui.label(label.text(lang));
+            Scrub::new(&mut millimetres)
+                .speed(0.5)
+                .range(min.millimetres_f64()..=max.millimetres_f64())
+                .decimals(3)
+                .unit("mm")
+                .parse(crate::scrub::parse_millimetres)
+                .policy(crate::scrub::CommitPolicy::OnRelease)
+                .show(ui)
+        })
+        .inner;
+    let crate::scrub::FieldOutcome { response, commit, error: field_error, .. } = outcome;
+    let response = response.on_hover_text(hint.text(lang));
+    crate::targets::register_field(
+        ui.ctx(),
+        id,
+        label.text(lang),
+        format!("{:.3}", value.millimetres_f64()),
+        true,
+        Some(hint.text(lang).to_owned()),
+        &response,
+    );
+    if let Some(message) = field_error
+        && error.is_none()
+    {
+        *error = Some(message);
+    }
+    if commit
+        && let Some(length) = crate::scrub::millimetres(millimetres)
+        && length != *value
+    {
+        *value = length;
+        return true;
+    }
+    false
 }
 
 /// The *File import* page: the one number a reader of another program's model is given.
@@ -3834,6 +4141,14 @@ mod tests {
     }
 
     #[test]
+    fn the_workshop_section_has_a_stable_id_and_both_language_labels() {
+        assert_eq!(SettingsSection::parse("workshop"), Some(SettingsSection::Workshop));
+        assert_eq!(SettingsSection::Workshop.label().text(Lang::En), "Workshop");
+        assert_eq!(SettingsSection::Workshop.label().text(Lang::Ru), "Мастерская");
+        assert!(SettingsSection::ALL.contains(&SettingsSection::Workshop));
+    }
+
+    #[test]
     fn the_settings_modal_keeps_one_rect_across_every_section_and_language() {
         // U231: the modal is one fixed rectangle; a short page, a long page, a scrollbar and Russian
         // text never change its outer rect.
@@ -3855,10 +4170,13 @@ mod tests {
                                 ui.ctx(),
                                 &mut settings,
                                 &mut selected,
-                                &ListedModels::default(),
-                                None,
-                                "Z3L 0.1.0 (5574772, file format 62)",
-                                SessionsView::default(),
+                                SettingsView {
+                                    models: &ListedModels::default(),
+                                    scene: None,
+                                    workshop: None,
+                                    build: "Z3L 0.1.0 (5574772, file format 62)",
+                                    sessions: SessionsView::default(),
+                                },
                             );
                         });
                     output.textures_delta.clear();

@@ -348,9 +348,11 @@ struct Watching {
     materials: materials_watch::Watch,
 }
 
-/// The local stores the shell composes around one window: the watched workshop folders and the
-/// assistant chat sidecar (J47).
+/// The local stores the shell composes around one window: the workspace files, the watched workshop
+/// folders and the assistant chat sidecar (J47).
 struct Stores {
+    settings_store: SettingsStore,
+    standards_store: StandardsStore,
     watching: Watching,
     sessions: mcp::SessionStore,
 }
@@ -402,6 +404,8 @@ struct App {
     /// Every tab's session is seeded from this one value: a scene opened later measures by the same
     /// gaps and sheet as the first, and a scene carries none of them (ADR 0191).
     standards: model::Standards,
+    /// Where [`Self::standards`] is written when the Workshop page changes it (J60).
+    standards_store: StandardsStore,
     /// The pick the system file manager is answering, if one is in flight (ADR 0182).
     picker: Picker,
     /// The tab that asked for the pick in flight, so its answer lands there and not in whichever tab
@@ -547,11 +551,10 @@ impl App {
         let mut app = Self::build(
             ctx,
             render_state,
-            settings_store,
             loaded,
             standards,
             session,
-            Stores { watching, sessions: session_store },
+            Stores { settings_store, standards_store, watching, sessions: session_store },
         )?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
@@ -660,11 +663,15 @@ impl App {
         let mut app = Self::build(
             ctx,
             render_state,
-            settings_store,
             loaded,
             standards,
             session,
-            Stores { watching: Watching { catalogue: directory, materials }, sessions: session_store },
+            Stores {
+                settings_store,
+                standards_store,
+                watching: Watching { catalogue: directory, materials },
+                sessions: session_store,
+            },
         )?;
         app.apply_library_refusal(start.refusal);
         Ok(app)
@@ -677,14 +684,13 @@ impl App {
     fn build(
         ctx: &egui::Context,
         render_state: Option<egui_wgpu::RenderState>,
-        settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
         standards: crate::settings_store::StandardsLoaded,
         session: engine::Session,
         stores: Stores,
     ) -> Result<Self, String> {
         let settings = loaded.settings;
-        let Stores { watching, sessions: session_store } = stores;
+        let Stores { settings_store, standards_store, watching, sessions: session_store } = stores;
         let shell = Shell {
             panels: Panels::from_settings(&settings.panels),
             colors: theme::scene_colors(ctx.theme()),
@@ -723,6 +729,7 @@ impl App {
             render_camera_card: ui::CameraCard::default(),
             settings_notice: standards.notice.or(loaded.notice),
             standards: standards.standards,
+            standards_store,
             picker: Picker::new(),
             pick_tab: None,
             scene_reader: crate::opening::disk_reader(),
@@ -3988,7 +3995,11 @@ impl App {
     /// skip.
     fn persist_settings(&mut self) {
         match self.settings_store.save(&self.settings) {
-            Ok(()) => self.settings_notice = None,
+            Ok(()) => {
+                if !self.settings_notice.as_ref().is_some_and(crate::settings_store::Notice::is_standards) {
+                    self.settings_notice = None;
+                }
+            }
             Err(error) => self.failed(error),
         }
     }
@@ -4291,6 +4302,10 @@ impl App {
         self.assistant_models.poll();
         let mut scene = self.tabs.active().scene_settings();
         let before_scene = scene;
+        let before_profile = self.standards.profile.clone();
+        let lang = self.settings.appearance.language.lang();
+        let workshop_error = self.settings_notice.as_ref().and_then(|notice| notice.standards_text(lang));
+        let standards_path = self.standards_store.path().map(|path| path.display().to_string());
         let (catalogue, materials) = {
             let active = self.tabs.active();
             (active.session.catalogue_shared(), active.session.materials_shared())
@@ -4302,15 +4317,30 @@ impl App {
             ctx,
             &mut self.settings,
             &mut self.settings_section,
-            self.assistant_models.listed(),
-            Some(ui::settings::SceneMaterialDefaults {
-                panel: &mut scene.panel,
-                catalogue: &catalogue,
-                materials: &materials,
-            }),
-            &build,
-            ui::settings::SessionsView { path: session_path.as_deref(), note: session_note.as_deref() },
+            ui::settings::SettingsView {
+                models: self.assistant_models.listed(),
+                scene: Some(ui::settings::SceneMaterialDefaults {
+                    panel: &mut scene.panel,
+                    catalogue: &catalogue,
+                    materials: &materials,
+                }),
+                workshop: Some(ui::settings::WorkshopView {
+                    profile: &mut self.standards.profile,
+                    path: standards_path.as_deref(),
+                    error: workshop_error.as_deref(),
+                }),
+                build: &build,
+                sessions: ui::settings::SessionsView { path: session_path.as_deref(), note: session_note.as_deref() },
+            },
         );
+        if self.standards.profile != before_profile {
+            if let Err(error) = self.standards.profile.validate() {
+                self.standards.profile = before_profile;
+                self.settings_notice = Some(crate::settings_store::Notice::StandardsInvalid(error.to_string()));
+            } else {
+                self.apply_workshop_profile();
+            }
+        }
         if outcome.prune_sessions {
             self.chat_mut().start_prune();
         }
@@ -4333,6 +4363,24 @@ impl App {
             self.settings_open = false;
             self.settings.sanitize();
             self.persist_settings();
+        }
+    }
+
+    /// Applies the workshop's edited numbers to every open tab and writes `standards.json` (J60).
+    ///
+    /// The profile is session state and never document data (ADR 0191), so `Session::set_profile`
+    /// moves no revision and no undo entry. The file is written atomically at the moment the number
+    /// changes; a write that fails becomes a readable notice the Workshop page and status bar show.
+    fn apply_workshop_profile(&mut self) {
+        let standards = self.standards.clone();
+        for (_, document) in self.tabs.iter_mut() {
+            document.use_standards(&standards);
+        }
+        match self.standards_store.save(&standards) {
+            Ok(()) => self.settings_notice = None,
+            Err(detail) => {
+                self.settings_notice = Some(crate::settings_store::Notice::StandardsSaveFailed(detail));
+            }
         }
     }
 
