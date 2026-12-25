@@ -7,7 +7,7 @@
 //! writes the workspace file and installs the fresh snapshot into every tab. The window itself
 //! opens no file and mutates no document.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use catalog::{BoardView, Catalogue, PrototypeLibrary, SkillCardLibrary};
@@ -22,9 +22,13 @@ use units::Length;
 use crate::targets::{self, Target, TargetKind};
 
 /// The window's first size in points.
-const WIDTH: f32 = 760.0;
+const WIDTH: f32 = 1020.0;
 /// The window's first height in points.
-const HEIGHT: f32 = 640.0;
+const HEIGHT: f32 = 720.0;
+/// The width of the library column on the left, in points.
+const LIBRARY_WIDTH: f32 = 224.0;
+/// The label column width of a card or record row, in points.
+const LABEL_WIDTH: f32 = 148.0;
 /// The width of a parameter row's numeric field.
 const FIELD_WIDTH: f32 = 64.0;
 
@@ -184,6 +188,8 @@ pub struct PrototypeWindow {
     inst_mechanism: String,
     board_search: String,
     mechanism_search: String,
+    derived_folds: BTreeSet<usize>,
+    steps_folds: BTreeSet<usize>,
     status: Option<String>,
     status_is_error: bool,
 }
@@ -205,6 +211,8 @@ impl PrototypeWindow {
             inst_mechanism: String::new(),
             board_search: String::new(),
             mechanism_search: String::new(),
+            derived_folds: BTreeSet::new(),
+            steps_folds: BTreeSet::new(),
             status: None,
             status_is_error: false,
         }
@@ -240,6 +248,8 @@ impl PrototypeWindow {
         self.inst_values.clear();
         self.board_search.clear();
         self.mechanism_search.clear();
+        self.derived_folds.clear();
+        self.steps_folds.clear();
     }
 
     /// Makes a copy of the current draft under a free user id, as Duplicate does.
@@ -389,6 +399,8 @@ impl PrototypeWindow {
         self.inst_mechanism.clear();
         self.board_search.clear();
         self.mechanism_search.clear();
+        self.derived_folds.clear();
+        self.steps_folds.clear();
         self.inst_values = prototype
             .parameters
             .iter()
@@ -480,150 +492,185 @@ impl PrototypeWindow {
         let mut act = None;
         let mut open = self.open;
         let title = Message::PrototypesTitle.text(lang);
-        let shown =
-            Window::new(title).open(&mut open).collapsible(false).resizable(true).default_size([WIDTH, HEIGHT]).show(
-                ctx,
-                |ui| {
-                    // The refusal/saved banner stays outside the scroll area so a click is never silent.
-                    let status_text = self.status.as_ref().map(|status| {
+        let shown = Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([WIDTH, HEIGHT])
+            .show(ctx, |ui| {
+                // The refusal/saved banner stays outside the scroll areas so a click is never silent.
+                let status_text = self.status.as_ref().map(|status| {
+                    if self.status_is_error {
+                        Message::PrototypesRefused.with(lang, [status.as_str()])
+                    } else {
+                        status.clone()
+                    }
+                });
+                if let Some(text) = &status_text {
+                    let response = ui.horizontal(|ui| {
                         if self.status_is_error {
-                            Message::PrototypesRefused.with(lang, [status.as_str()])
+                            ui.label(egui::RichText::new(text).color(crate::theme::danger(ui)).strong())
                         } else {
-                            status.clone()
+                            ui.label(text)
                         }
                     });
-                    if let Some(text) = &status_text {
-                        ui.horizontal(|ui| {
-                            let response = if self.status_is_error {
-                                ui.label(egui::RichText::new(text).color(crate::theme::danger(ui)).strong())
-                            } else {
-                                ui.label(text)
-                            };
-                            targets::register_field(
-                                ui.ctx(),
-                                "ui.prototypes.status",
-                                Message::PrototypesTitle.text(lang),
-                                text.as_str(),
-                                true,
-                                None,
-                                &response,
-                            );
-                        });
-                        ui.separator();
-                    }
-                    ScrollArea::vertical().max_height(HEIGHT - 96.0).show(ui, |ui| {
-                        let mut selected_now = None;
-                        let mut new_clicked = false;
-                        let mut duplicate_clicked = false;
-                        ui.label(Message::PrototypesLibrary.text(lang));
-                        for prototype in library.all() {
-                            let suffix = if library.is_built_in(&prototype.id) {
-                                format!(" — {}", Message::PrototypesBuiltIn.text(lang))
-                            } else {
-                                String::new()
-                            };
-                            let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
-                            let selected = self.selected.as_deref() == Some(prototype.id.as_str());
-                            let row = ui.selectable_label(selected, &label);
-                            let id = format!("ui.prototypes.row.{}", prototype.id);
-                            targets::register(
-                                ui.ctx(),
-                                Target::new(id, label.clone(), TargetKind::Row)
-                                    .value(if selected { "selected" } else { "idle" })
-                                    .rect(row.rect.is_positive().then_some(row.rect)),
-                            );
-                            if row.clicked() {
-                                selected_now = Some(prototype.id.clone());
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            let new = ui.button(Message::PrototypesNew.text(lang));
-                            targets::register_control(
-                                ui.ctx(),
-                                "ui.prototypes.control.new",
-                                Message::PrototypesNew.text(lang),
-                                true,
-                                None,
-                                &new,
-                            );
-                            if new.clicked() {
-                                new_clicked = true;
-                            }
-                            let duplicate = ui.button(Message::PrototypesDuplicate.text(lang));
-                            targets::register_control(
-                                ui.ctx(),
-                                "ui.prototypes.control.duplicate",
-                                Message::PrototypesDuplicate.text(lang),
-                                true,
-                                None,
-                                &duplicate,
-                            );
-                            if duplicate.clicked() {
-                                duplicate_clicked = true;
-                            }
-                        });
-                        if let Some(id) = selected_now {
-                            self.select(&id, library, catalogue);
-                        }
-                        if new_clicked {
-                            self.new_draft();
-                        }
-                        if duplicate_clicked {
-                            self.duplicate(library, lang);
-                        }
-
-                        ui.separator();
-                        ui.label(Message::SkillCardsTitle.text(lang));
-                        if cards.is_empty() {
-                            ui.label(
-                                egui::RichText::new(Message::SkillCardsEmpty.text(lang))
-                                    .small()
-                                    .color(crate::theme::text_dim(ui)),
-                            );
-                        }
-                        for card in cards.all() {
-                            ui.horizontal(|ui| {
-                                let summary = Message::SkillCardsSummary
-                                    .with(lang, [card.prototype.as_str(), card.materials.len().to_string().as_str()]);
-                                let row = ui.label(format!("{} — {}", card.name, summary));
-                                targets::register(
-                                    ui.ctx(),
-                                    Target::new(
-                                        format!("ui.prototypes.card.{}", card.id),
-                                        card.name.clone(),
-                                        TargetKind::Row,
-                                    )
-                                    .value(summary.clone())
-                                    .rect(row.rect.is_positive().then_some(row.rect)),
-                                );
-                                let build = ui
-                                    .button(Message::SkillCardsBuild.text(lang))
-                                    .on_hover_text(Message::SkillCardsBuildHint.text(lang));
-                                targets::register_control(
-                                    ui.ctx(),
-                                    &format!("ui.prototypes.control.build_card.{}", card.id),
-                                    Message::SkillCardsBuild.text(lang),
-                                    true,
-                                    Some(Message::SkillCardsBuildHint.text(lang).to_owned()),
-                                    &build,
-                                );
-                                if build.clicked() {
-                                    act = Some(Act::BuildCard { card: card.id.clone() });
+                    targets::register_field(
+                        ui.ctx(),
+                        "ui.prototypes.status",
+                        Message::PrototypesTitle.text(lang),
+                        text.as_str(),
+                        true,
+                        None,
+                        &response.response,
+                    );
+                    ui.separator();
+                }
+                let body_height = (HEIGHT - 120.0).max(260.0);
+                let mut selected_now = None;
+                let mut new_clicked = false;
+                let mut duplicate_clicked = false;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(LIBRARY_WIDTH, body_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(LIBRARY_WIDTH);
+                            ui.label(Message::PrototypesLibrary.text(lang));
+                            ScrollArea::vertical().id_salt("prototypes_library").max_height(230.0).show(ui, |ui| {
+                                for prototype in library.all() {
+                                    let suffix = if library.is_built_in(&prototype.id) {
+                                        format!(" — {}", Message::PrototypesBuiltIn.text(lang))
+                                    } else {
+                                        String::new()
+                                    };
+                                    let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
+                                    let selected = self.selected.as_deref() == Some(prototype.id.as_str());
+                                    let row = ui.selectable_label(selected, &label);
+                                    let id = format!("ui.prototypes.row.{}", prototype.id);
+                                    targets::register(
+                                        ui.ctx(),
+                                        Target::new(id, label.clone(), TargetKind::Row)
+                                            .value(if selected { "selected" } else { "idle" })
+                                            .rect(row.rect.is_positive().then_some(row.rect)),
+                                    );
+                                    if row.clicked() {
+                                        selected_now = Some(prototype.id.clone());
+                                    }
                                 }
                             });
-                        }
-                        ui.separator();
-                        if let Some(selected) = self.selected.clone().and_then(|id| library.get(&id).cloned()) {
-                            self.ensure_card_defaults(&selected, catalogue);
-                            ui.label(format!("{} — {}", Message::PrototypesCard.text(lang), selected.name));
-                            self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                            ui.horizontal_wrapped(|ui| {
+                                let new = ui.button(Message::PrototypesNew.text(lang));
+                                targets::register_control(
+                                    ui.ctx(),
+                                    "ui.prototypes.control.new",
+                                    Message::PrototypesNew.text(lang),
+                                    true,
+                                    None,
+                                    &new,
+                                );
+                                if new.clicked() {
+                                    new_clicked = true;
+                                }
+                                let duplicate = ui.button(Message::PrototypesDuplicate.text(lang));
+                                targets::register_control(
+                                    ui.ctx(),
+                                    "ui.prototypes.control.duplicate",
+                                    Message::PrototypesDuplicate.text(lang),
+                                    true,
+                                    None,
+                                    &duplicate,
+                                );
+                                if duplicate.clicked() {
+                                    duplicate_clicked = true;
+                                }
+                            });
                             ui.separator();
-                        }
-
-                        self.record_ui(ui, lang, &mut act, library);
-                    });
-                },
-            );
+                            ui.label(Message::SkillCardsTitle.text(lang));
+                            ScrollArea::vertical().id_salt("prototypes_cards").max_height(body_height - 330.0).show(
+                                ui,
+                                |ui| {
+                                    if cards.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(Message::SkillCardsEmpty.text(lang))
+                                                .small()
+                                                .color(crate::theme::text_dim(ui)),
+                                        );
+                                    }
+                                    for card in cards.all() {
+                                        let summary = Message::SkillCardsSummary.with(
+                                            lang,
+                                            [card.prototype.as_str(), card.materials.len().to_string().as_str()],
+                                        );
+                                        let row = ui.label(format!("{} — {}", card.name, summary));
+                                        targets::register(
+                                            ui.ctx(),
+                                            Target::new(
+                                                format!("ui.prototypes.card.{}", card.id),
+                                                card.name.clone(),
+                                                TargetKind::Row,
+                                            )
+                                            .value(summary.clone())
+                                            .rect(row.rect.is_positive().then_some(row.rect)),
+                                        );
+                                        let build = ui
+                                            .button(Message::SkillCardsBuild.text(lang))
+                                            .on_hover_text(Message::SkillCardsBuildHint.text(lang));
+                                        targets::register_control(
+                                            ui.ctx(),
+                                            &format!("ui.prototypes.control.build_card.{}", card.id),
+                                            Message::SkillCardsBuild.text(lang),
+                                            true,
+                                            Some(Message::SkillCardsBuildHint.text(lang).to_owned()),
+                                            &build,
+                                        );
+                                        if build.clicked() {
+                                            act = Some(Act::BuildCard { card: card.id.clone() });
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width().max(260.0), body_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ScrollArea::vertical().id_salt("prototypes_body").max_height(body_height).show(ui, |ui| {
+                                if let Some(id) = selected_now {
+                                    self.select(&id, library, catalogue);
+                                }
+                                if new_clicked {
+                                    self.new_draft();
+                                }
+                                if duplicate_clicked {
+                                    self.duplicate(library, lang);
+                                }
+                                if let Some(selected) = self.selected.clone().and_then(|id| library.get(&id).cloned()) {
+                                    self.ensure_card_defaults(&selected, catalogue);
+                                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} — {}",
+                                                Message::PrototypesCard.text(lang),
+                                                selected.name
+                                            ))
+                                            .strong(),
+                                        );
+                                        self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    self.record_ui(ui, lang, &mut act, library);
+                                });
+                            });
+                        },
+                    );
+                });
+            });
         if let Some(inner) = shown {
             let rect = inner.response.rect;
             targets::register(
@@ -688,10 +735,11 @@ impl PrototypeWindow {
             }
             let current =
                 self.inst_values.get(&parameter.key).cloned().unwrap_or_else(|| format_value(&parameter.default));
-            let mut value = current.clone();
+            let mut value = current;
             ui.horizontal(|ui| {
-                ui.label(&parameter.name);
-                let response = ui.add(egui::TextEdit::singleline(&mut value).desired_width(FIELD_WIDTH * 2.0));
+                ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&parameter.name).truncate());
+                let width = (ui.available_width() - 44.0).max(120.0);
+                let response = ui.add(egui::TextEdit::singleline(&mut value).desired_width(width));
                 targets::register_field(
                     ui.ctx(),
                     &format!("ui.prototypes.field.param.{}", parameter.key),
@@ -701,7 +749,7 @@ impl PrototypeWindow {
                     None,
                     &response,
                 );
-                ui.label(type_suffix(parameter.ty));
+                ui.label(egui::RichText::new(type_suffix(parameter.ty)).small().color(crate::theme::text_dim(ui)));
             });
             self.inst_values.insert(parameter.key.clone(), value);
         }
@@ -709,6 +757,7 @@ impl PrototypeWindow {
             self.mechanism_picker(ui, prototype, binding, catalogue, lang);
         }
         let can_create = library.get(&prototype.id).is_some();
+        ui.add_space(4.0);
         let create = ui
             .add_enabled(can_create, egui::Button::new(Message::PrototypesInstantiate.text(lang)))
             .on_hover_text(Message::PrototypesInstantiateHint.text(lang));
@@ -743,13 +792,16 @@ impl PrototypeWindow {
             .unwrap_or_else(|| current.clone());
         let mut chosen = None;
         ui.horizontal(|ui| {
-            ui.label(&parameter.name);
-            let combo = egui::ComboBox::from_id_salt("prototype_board_picker").selected_text(&selected_label).show_ui(
-                ui,
-                |ui| {
+            ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&parameter.name).truncate());
+            let width = (ui.available_width() - 8.0).max(160.0);
+            let combo = egui::ComboBox::from_id_salt("prototype_board_picker")
+                .width(width)
+                .selected_text(&selected_label)
+                .show_ui(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.board_search)
-                            .hint_text(Message::PrototypesSearch.text(lang)),
+                            .hint_text(Message::PrototypesSearch.text(lang))
+                            .desired_width(260.0),
                     );
                     if boards.is_empty() {
                         ui.label(Message::PrototypesNoBoards.text(lang));
@@ -766,7 +818,7 @@ impl PrototypeWindow {
                         .collect();
                     let total = matched.len();
                     let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                         for board in matched {
                             if shown >= 80 {
                                 break;
@@ -788,8 +840,7 @@ impl PrototypeWindow {
                                 .with(lang, [shown.to_string().as_str(), total.to_string().as_str()]),
                         );
                     }
-                },
-            );
+                });
             targets::register(
                 ui.ctx(),
                 Target::new(
@@ -826,16 +877,23 @@ impl PrototypeWindow {
             .unwrap_or_else(|| Message::PrototypesChoose.text(lang).to_owned());
         let mut chosen = None;
         ui.horizontal(|ui| {
-            ui.label(
-                Message::PrototypesMechanismRecord
-                    .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
+            ui.add_sized(
+                [LABEL_WIDTH, 22.0],
+                egui::Label::new(
+                    Message::PrototypesMechanismRecord
+                        .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
+                )
+                .truncate(),
             );
+            let width = (ui.available_width() - 8.0).max(160.0);
             let combo = egui::ComboBox::from_id_salt("prototype_mechanism_picker")
+                .width(width)
                 .selected_text(&selected_label)
                 .show_ui(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.mechanism_search)
-                            .hint_text(Message::PrototypesSearch.text(lang)),
+                            .hint_text(Message::PrototypesSearch.text(lang))
+                            .desired_width(260.0),
                     );
                     if candidates.is_empty() {
                         ui.label(Message::PrototypesNoMechanism.text(lang));
@@ -852,7 +910,7 @@ impl PrototypeWindow {
                         .collect();
                     let total = matched.len();
                     let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                         for (item, name) in matched {
                             if shown >= 80 {
                                 break;
@@ -888,10 +946,13 @@ impl PrototypeWindow {
     }
 
     fn record_ui(&mut self, ui: &mut Ui, lang: Lang, act: &mut Option<Act>, library: &PrototypeLibrary) {
-        ui.label(Message::PrototypesRecord.text(lang));
-        egui::Grid::new("prototype_record_fields").num_columns(2).show(ui, |ui| {
+        ui.label(egui::RichText::new(Message::PrototypesRecord.text(lang)).strong());
+        egui::Grid::new("prototype_record_fields").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(Message::PrototypesId.text(lang));
-            let id = ui.text_edit_singleline(&mut self.draft.id);
+            let id = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.id)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.id",
@@ -903,7 +964,10 @@ impl PrototypeWindow {
             );
             ui.end_row();
             ui.label(Message::PrototypesName.text(lang));
-            let name = ui.text_edit_singleline(&mut self.draft.name);
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.name)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.name",
@@ -915,7 +979,10 @@ impl PrototypeWindow {
             );
             ui.end_row();
             ui.label(Message::PrototypesVersion.text(lang));
-            let version = ui.text_edit_singleline(&mut self.draft.version);
+            let version = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.version)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.version",
@@ -937,7 +1004,10 @@ impl PrototypeWindow {
             );
             ui.end_row();
             ui.label(Message::PrototypesMechanismRole.text(lang));
-            let role = ui.text_edit_singleline(&mut self.draft.role);
+            let role = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.role)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.role",
@@ -949,7 +1019,10 @@ impl PrototypeWindow {
             );
             ui.end_row();
             ui.label(Message::PrototypesMechanismClass.text(lang));
-            let class = ui.text_edit_singleline(&mut self.draft.class);
+            let class = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.class)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.class",
@@ -961,7 +1034,10 @@ impl PrototypeWindow {
             );
             ui.end_row();
             ui.label(Message::PrototypesMechanismProperties.text(lang));
-            let props = ui.text_edit_singleline(&mut self.draft.properties);
+            let props = ui.add(
+                egui::TextEdit::singleline(&mut self.draft.properties)
+                    .desired_width((ui.available_width() - LABEL_WIDTH).max(140.0)),
+            );
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.record.properties",
@@ -973,14 +1049,16 @@ impl PrototypeWindow {
             );
             ui.end_row();
         });
+        ui.add_space(6.0);
         ui.label(Message::PrototypesParameters.text(lang));
         let mut remove = None;
         for (index, row) in self.draft.params.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut row.key).desired_width(FIELD_WIDTH * 1.6));
-                ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(FIELD_WIDTH * 1.8));
+                ui.add(egui::TextEdit::singleline(&mut row.key).desired_width(FIELD_WIDTH * 1.6).hint_text("key"));
+                ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(FIELD_WIDTH * 2.0).hint_text("name"));
                 egui::ComboBox::from_id_salt(("prototype_param_type", index))
                     .selected_text(type_label(row.ty, lang))
+                    .width(96.0)
                     .show_ui(ui, |ui| {
                         for ty in [
                             PrototypeParameterType::Length,
@@ -993,9 +1071,11 @@ impl PrototypeWindow {
                             ui.selectable_value(&mut row.ty, ty, type_label(ty, lang));
                         }
                     });
-                ui.add(egui::TextEdit::singleline(&mut row.default).desired_width(FIELD_WIDTH * 1.4));
-                ui.add(egui::TextEdit::singleline(&mut row.min).desired_width(FIELD_WIDTH));
-                ui.add(egui::TextEdit::singleline(&mut row.max).desired_width(FIELD_WIDTH));
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.default).desired_width(FIELD_WIDTH * 1.5).hint_text("default"),
+                );
+                ui.add(egui::TextEdit::singleline(&mut row.min).desired_width(FIELD_WIDTH * 0.9).hint_text("min"));
+                ui.add(egui::TextEdit::singleline(&mut row.max).desired_width(FIELD_WIDTH * 0.9).hint_text("max"));
                 if ui.button(Message::PrototypesRemove.text(lang)).clicked() {
                     remove = Some(index);
                 }
@@ -1016,28 +1096,41 @@ impl PrototypeWindow {
                 max: String::new(),
             });
         }
-        ui.label(Message::PrototypesDerived.text(lang));
-        let derived = ui.add(egui::TextEdit::multiline(&mut self.draft.derived).desired_rows(3).code_editor());
-        targets::register_field(
-            ui.ctx(),
-            "ui.prototypes.field.derived",
-            Message::PrototypesDerived.text(lang),
-            self.draft.derived.as_str(),
-            true,
-            None,
-            &derived,
-        );
-        ui.label(Message::PrototypesSteps.text(lang));
-        let steps = ui.add(egui::TextEdit::multiline(&mut self.draft.steps).desired_rows(7).code_editor());
-        targets::register_field(
-            ui.ctx(),
-            "ui.prototypes.field.steps",
-            Message::PrototypesSteps.text(lang),
-            self.draft.steps.as_str(),
-            true,
-            None,
-            &steps,
-        );
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(Message::PrototypesDerived.text(lang))
+            .id_salt("prototype_derived_json")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let response =
+                    json_editor(ui, "prototype_derived_editor", &mut self.draft.derived, &mut self.derived_folds);
+                targets::register_field(
+                    ui.ctx(),
+                    "ui.prototypes.field.derived",
+                    Message::PrototypesDerived.text(lang),
+                    self.draft.derived.as_str(),
+                    true,
+                    None,
+                    &response,
+                );
+            });
+        egui::CollapsingHeader::new(Message::PrototypesSteps.text(lang))
+            .id_salt("prototype_steps_json")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let response = json_editor(ui, "prototype_steps_editor", &mut self.draft.steps, &mut self.steps_folds);
+                targets::register_field(
+                    ui.ctx(),
+                    "ui.prototypes.field.steps",
+                    Message::PrototypesSteps.text(lang),
+                    self.draft.steps.as_str(),
+                    true,
+                    None,
+                    &response,
+                );
+            });
+        ui.add_space(6.0);
         let built_in = library.is_built_in(self.draft.id.trim());
         let save = ui
             .add_enabled(!built_in, egui::Button::new(Message::PrototypesSave.text(lang)))
@@ -1056,6 +1149,218 @@ impl PrototypeWindow {
             *act = Some(next);
         }
     }
+}
+
+/// A full-width JSON line editor with syntax colours and fold controls on nested objects/arrays.
+fn json_editor(ui: &mut Ui, id_salt: &str, text: &mut String, folds: &mut BTreeSet<usize>) -> egui::Response {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut lines: Vec<String> =
+                if text.is_empty() { vec![String::new()] } else { text.split('\n').map(str::to_owned).collect() };
+            folds.retain(|line| *line < lines.len());
+            let fold_ends = json_fold_ends(&lines);
+            let mut changed = false;
+            let mut toggle = None;
+            let mut insert_after = None;
+            let mut index = 0usize;
+            while index < lines.len() {
+                let foldable = fold_ends.get(&index).copied().filter(|end| *end > index);
+                let folded = foldable.is_some() && folds.contains(&index);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if foldable.is_some() {
+                        let arrow = if folded { "▸" } else { "▾" };
+                        if ui.add(egui::Button::new(arrow).frame(false).small()).clicked() {
+                            toggle = Some(index);
+                        }
+                    } else {
+                        ui.add_space(14.0);
+                    }
+                    ui.add_sized(
+                        [30.0, 18.0],
+                        egui::Label::new(
+                            egui::RichText::new(format!("{:>3}", index + 1))
+                                .monospace()
+                                .small()
+                                .color(crate::theme::text_dim(ui)),
+                        ),
+                    );
+                    let mut line = lines[index].clone();
+                    let mut layouter =
+                        |ui: &Ui, buffer: &dyn egui::TextBuffer, _wrap: f32| json_layout_job(ui, buffer.as_str());
+                    let width = (ui.available_width() - 4.0).max(120.0);
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut line)
+                            .id_salt((id_salt, index))
+                            .frame(egui::Frame::NONE)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(width)
+                            .layouter(&mut layouter),
+                    );
+                    if response.changed() {
+                        lines[index] = line;
+                        changed = true;
+                    }
+                    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        let indent: String = lines[index]
+                            .chars()
+                            .take_while(|character| *character == ' ' || *character == '\t')
+                            .collect();
+                        let trimmed = lines[index].trim_end();
+                        let extra = if trimmed.ends_with('{') || trimmed.ends_with('[') { "  " } else { "" };
+                        insert_after = Some((index, format!("{indent}{extra}")));
+                    }
+                });
+                if let Some(end) = foldable
+                    && folded
+                {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.label(
+                            egui::RichText::new(format!("… {} lines", end - index))
+                                .monospace()
+                                .small()
+                                .color(crate::theme::text_dim(ui)),
+                        );
+                    });
+                    index = end + 1;
+                } else {
+                    index += 1;
+                }
+            }
+            if let Some((after, indent)) = insert_after {
+                lines.insert(after + 1, indent);
+                changed = true;
+            }
+            if let Some(at) = toggle
+                && !folds.remove(&at)
+            {
+                folds.insert(at);
+            }
+            if changed {
+                *text = lines.join("\n");
+            }
+        })
+        .response
+}
+
+/// Maps the opening line of each nested JSON object/array to its closing line.
+fn json_fold_ends(lines: &[String]) -> BTreeMap<usize, usize> {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut ends = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let mut in_string = false;
+        let mut escaped = false;
+        for character in line.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match character {
+                '"' => in_string = true,
+                '{' | '[' => stack.push((character, index)),
+                '}' => {
+                    if let Some((opened, start)) = stack.pop()
+                        && opened == '{'
+                        && index > start
+                    {
+                        ends.insert(start, index);
+                    }
+                }
+                ']' => {
+                    if let Some((opened, start)) = stack.pop()
+                        && opened == '['
+                        && index > start
+                    {
+                        ends.insert(start, index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    ends
+}
+
+/// Lays one JSON line out with monospace syntax colours from the current theme.
+fn json_layout_job(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::monospace(12.0);
+    let key_color = crate::theme::accent(ui);
+    let string_color = crate::theme::helper(ui);
+    let number_color = crate::theme::warn(ui);
+    let punctuation = crate::theme::text_dim(ui);
+    let text_color = crate::theme::text(ui);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let append = |job: &mut egui::text::LayoutJob, slice: &str, color: egui::Color32| {
+        if slice.is_empty() {
+            return;
+        }
+        job.append(slice, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+    };
+    let characters: Vec<char> = text.chars().collect();
+    let mut index = 0usize;
+    while index < characters.len() {
+        let character = characters[index];
+        if character == '"' {
+            let start = index;
+            index += 1;
+            let mut escaped = false;
+            while index < characters.len() {
+                let current = characters[index];
+                index += 1;
+                if escaped {
+                    escaped = false;
+                } else if current == '\\' {
+                    escaped = true;
+                } else if current == '"' {
+                    break;
+                }
+            }
+            let mut look = index;
+            while look < characters.len() && characters[look].is_whitespace() {
+                look += 1;
+            }
+            let is_key = characters.get(look) == Some(&':');
+            let slice: String = characters[start..index].iter().collect();
+            append(&mut job, &slice, if is_key { key_color } else { string_color });
+        } else if character.is_ascii_digit() || character == '-' {
+            let start = index;
+            index += 1;
+            while index < characters.len()
+                && (characters[index].is_ascii_digit() || matches!(characters[index], '.' | 'e' | 'E' | '+' | '-'))
+            {
+                index += 1;
+            }
+            let slice: String = characters[start..index].iter().collect();
+            append(&mut job, &slice, number_color);
+        } else if character.is_ascii_alphabetic() {
+            let start = index;
+            index += 1;
+            while index < characters.len() && characters[index].is_ascii_alphabetic() {
+                index += 1;
+            }
+            let slice: String = characters[start..index].iter().collect();
+            append(&mut job, &slice, number_color);
+        } else {
+            let start = index;
+            index += 1;
+            let slice: String = characters[start..index].iter().collect();
+            let color = if character.is_whitespace() { text_color } else { punctuation };
+            append(&mut job, &slice, color);
+        }
+    }
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
 fn is_board_parameter(parameter: &PrototypeParameter) -> bool {
@@ -1288,6 +1593,18 @@ mod tests {
         assert_eq!(window.inst_values.get("board").map(String::as_str), Some("1-7897"));
         assert_eq!(window.inst_mechanism, "1-487", "the hinge record is picked from the active catalogue");
         assert_eq!(window.inst_values.get("hinge").map(String::as_str), Some("1-487"));
+    }
+
+    #[test]
+    fn json_folds_find_nested_blocks_and_skip_strings() {
+        let lines: Vec<String> = "{\n  \"a\": {\n    \"text\": \"}{\"\n  },\n  \"b\": [\n    1\n  ]\n}"
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
+        let ends = json_fold_ends(&lines);
+        assert_eq!(ends.get(&0), Some(&7), "the outer object folds over the whole record");
+        assert_eq!(ends.get(&1), Some(&3), "the nested object folds at its brace");
+        assert_eq!(ends.get(&4), Some(&6), "the array folds at its bracket");
     }
 
     #[test]
