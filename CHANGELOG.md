@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Settings now has a Workshop page where the maker edits the workshop's shelf, door and rail gaps and sheet size: every valid change is saved atomically to `standards.json` and applied live to every open session without changing document revision or undo, invalid input and read/write failures show readable EN/RU messages, and drilling presets stay read-only (J60).
+
 - The material browser's searchable family/list/preview popup is now one shared ItemPicker host: the material picker keeps its existing board behaviour as a BoardView configuration, and banding, cutter and fastener configurations sit on the same single Middle popup with search, preview and Enter/Escape handling ready for the next card rows (U256, ADR 0419).
 
 - The final render can now build and cache hardware ray-tracing acceleration structures from the same scene BVH: one opaque BLAS per geometry template, a TLAS over instances with 24-bit custom keys and an explicit primitive-to-face map, with cache invalidation split by topology, vertex, transform and material changes (transform-only rebuilds the TLAS with zero uploads and material edits rebuild nothing); the software shader remains the integrator until Y85 (Y84).

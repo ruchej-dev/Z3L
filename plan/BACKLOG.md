@@ -181,23 +181,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J60** Workshop standards section in Settings: edit the workshop profile and apply it live
-  Why: O2 завёл `StandardsStore` (`standards.json`), загрузку `WorkshopProfile` и передачу в
-   сессию при старте/новом документе, но секции «Мастерская» в настройках нет,
-   `StandardsStore::save` никем не вызывается и живого обновления профиля после правки нет —
-   мастер не может изменить нормы мастерской из интерфейса.
-  Shape: Секция «Мастерская» в `ui::settings` над `WorkshopProfile` (поля стандартов с
-   диапазонами/подсказками и EN/RU сообщениями), сохранение через `StandardsStore::save` при
-   изменении/применении, живое применение через `Session::set_profile` (без пересоздания
-   документа, ревизия/undo не ломаются), показ ошибок чтения/записи `standards.json`; добавить
-   CPU-тесты (значение меняет профиль сессии и сохраняется/перечитывается; ошибки читаемы).
-   Документ/схему сцены не менять.
-  Done: В окне настроек есть секция «Мастерская» с полями `WorkshopProfile` и лимитами;
-   изменение сохраняется в `standards.json` и сразу применяется к текущей сессии
-   (`Session::set_profile`); некорректный ввод показывает читаемую ошибку и не пишет битый
-   файл; CPU-тесты на сохранение/перечитывание/применение зелёные; `cargo xtask ci --changed`
-   зелёный.
-  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/model/src/profile.rs,crates/engine/src/session.rs,crates/text/src/messages.rs`
 - `[ ]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
   Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
    cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
@@ -366,6 +349,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
+
+- `[x]` **J60** Workshop standards section in Settings: edit the workshop profile and apply it live
+  Why: O2 завёл `StandardsStore` (`standards.json`), загрузку `WorkshopProfile` и передачу в
+   сессию при старте/новом документе, но секции «Мастерская» в настройках нет,
+   `StandardsStore::save` никем не вызывается и живого обновления профиля после правки нет —
+   мастер не может изменить нормы мастерской из интерфейса.
+  Shape: Секция «Мастерская» в `ui::settings` над `WorkshopProfile` (поля стандартов с
+   диапазонами/подсказками и EN/RU сообщениями), сохранение через `StandardsStore::save` при
+   изменении/применении, живое применение через `Session::set_profile` (без пересоздания
+   документа, ревизия/undo не ломаются), показ ошибок чтения/записи `standards.json`; добавить
+   CPU-тесты (значение меняет профиль сессии и сохраняется/перечитывается; ошибки читаемы).
+   Документ/схему сцены не менять.
+  Done: В окне настроек есть секция «Мастерская» с полями `WorkshopProfile` и лимитами;
+   изменение сохраняется в `standards.json` и сразу применяется к текущей сессии
+   (`Session::set_profile`); некорректный ввод показывает читаемую ошибку и не пишет битый
+   файл; CPU-тесты на сохранение/перечитывание/применение зелёные; `cargo xtask ci --changed`
+   зелёный.
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/model/src/profile.rs,crates/engine/src/session.rs,crates/text/src/messages.rs` — `be1cfea`
 
 - `[x]` **U256** Unified ItemPicker foundation: one configurable popup browser for boards, bandings, fasteners and tools
   Why: MaterialPicker already provides one Area(Order::Middle) browser with search, sheet
