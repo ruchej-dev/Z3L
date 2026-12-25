@@ -1337,6 +1337,8 @@ messages! {
     TreeOpenFrame = ["Open frame", "Открыть каркас"],
     TreeCloseFrame = ["Close frame", "Закрыть каркас"],
     TreeCloseGroup = ["Close group", "Закрыть группу"],
+    MenuAddPanel = ["Add panel", "Добавить панель"],
+    MenuAddAccessory = ["Add accessory", "Добавить аксессуар"],
     MenuParameters = ["Parameters", "Параметры"],
     TreeActiveProduct = ["Open for parts", "Открыто для деталей"],
     /// The tree's top-level groups: a maker looks for what an object *means*, not for the frame that

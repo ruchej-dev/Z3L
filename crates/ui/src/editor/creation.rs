@@ -190,6 +190,24 @@ impl Editor {
         created.ok_or_else(|| "the panel command created no node".to_owned())
     }
 
+    /// Arms the existing Panel tool to create the next part in `parent` (U262).
+    ///
+    /// The open frame/group menu uses the same empty-space fill arm the ribbon's Panel cell uses:
+    /// the tool card offers the class and build, the next click measures the void and writes one
+    /// `panel.create` inside `parent`. Nothing is written and no undo entry is made by arming.
+    pub fn arm_panel_creation(&mut self, session: &Session, parent: Id, lang: Lang) -> Result<(), String> {
+        engine::allow_creation(session.project(), parent, session.active_product())
+            .map_err(|refusal| refusal.message().text(lang).to_owned())?;
+        let build = self.panel_build();
+        let previous = self.creation_parent;
+        self.arm_creation(session.project(), parent);
+        if let Err(error) = self.arm_fill(session, build.class, build.mode, lang) {
+            self.creation_parent = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// A default name no sibling already carries: the word, then its number (X63).
     ///
     /// The creation paths here name a node after what it is — a sphere, a panel, a camera — and a

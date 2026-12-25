@@ -433,11 +433,15 @@ impl Editor {
                 self.reveal_inspector = true;
                 self.name_field.request_focus();
             }
-            NodeAction::ArmFitting { parent } => {
-                // The fitting arm is the same gesture over the fitting records; the next click
-                // commits `catalogue.fitting.create` (U251).
-                self.arm_creation(session.project(), parent);
-                self.arm_fitting();
+            NodeAction::AddPanel { parent } => {
+                // The open frame/group menu arms the same Panel tool the ribbon owns; the next
+                // click creates the part in this container through one `panel.create` (U262).
+                self.arm_panel_creation(session, parent, lang)?;
+            }
+            NodeAction::AddAccessory { parent } => {
+                // Add accessory opens the generic insertion card (catalogue records and interior
+                // assets) with this container as the destination (U262).
+                self.arm_accessory_creation(session.project(), parent);
             }
             NodeAction::OpenProduct { node } => {
                 self.open_product(session, node);

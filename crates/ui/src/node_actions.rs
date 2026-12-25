@@ -70,9 +70,14 @@ pub enum NodeAction {
         /// The node whose name is edited.
         node: Id,
     },
-    /// Arms the fitting insertion tool in this container, so the next click places a bought fitting
-    /// from a catalogue record under it (U251). View state only, like the catalogue arm.
-    ArmFitting {
+    /// Arms the existing Panel creation tool in this open frame or group, so the next click creates
+    /// a panel inside it through one `panel.create` (U262). View state only.
+    AddPanel {
+        parent: Id,
+    },
+    /// Opens the existing insertion card for a catalogue record or interior asset, targeted at this
+    /// open frame or group, so the next click places one `catalogue.insert` inside it (U262).
+    AddAccessory {
         parent: Id,
     },
     /// Makes this product the session's one open working product.
@@ -171,7 +176,7 @@ impl NodeAction {
             | NodeAction::Ungroup { node }
             | NodeAction::PanelBuild { panel: node, .. } => vec![*node],
             NodeAction::DeleteSelection { nodes } | NodeAction::Group { nodes } => nodes.clone(),
-            NodeAction::ArmFitting { parent } => vec![*parent],
+            NodeAction::AddPanel { parent } | NodeAction::AddAccessory { parent } => vec![*parent],
             NodeAction::Reparent { nodes, parent, .. } => {
                 let mut targets = nodes.clone();
                 targets.push(*parent);
@@ -304,6 +309,12 @@ fn node_entries(node: Id, source: &MenuSource<'_>) -> Vec<Entry> {
         entries.push(session_entry(label, action, section));
     }
 
+    // An open frame or group offers the two creation rows that target this container at the menu
+    // point; a closed container and every child node keep the ordinary skeleton (U262).
+    if let Some(parent) = node_creation_target(Subject::Node(node), source, container) {
+        push_creation_entries(&mut entries, parent, source);
+    }
+
     // Kind edits come from the inventory, in frequency order; *Duplicate* is the last kind edit.
     let mut kind_edits = Vec::new();
     let mut duplicate = None;
@@ -406,6 +417,9 @@ fn empty_entries(source: &MenuSource<'_>) -> Vec<Entry> {
     if source.active_product.is_some() {
         entries.push(session_entry(Message::TreeCloseFrame, NodeAction::CloseProduct, entries.is_empty()));
     }
+    if let Some(parent) = node_creation_target(Subject::Empty, source, None) {
+        push_creation_entries(&mut entries, parent, source);
+    }
     let any_hidden = !source.flags.hidden().is_empty();
     entries.push(Entry {
         id: None,
@@ -417,6 +431,53 @@ fn empty_entries(source: &MenuSource<'_>) -> Vec<Entry> {
         mark: Mark::None,
     });
     entries
+}
+
+/// The open frame or group a menu at `subject` targets for its creation rows, when there is one.
+///
+/// A node must be the open frame itself (the working product) or an open group itself; a child inside
+/// an open level keeps its own menu. Empty space targets the innermost open group under the pointer,
+/// else the open frame. Closed containers and a scene with no open level offer no target.
+fn node_creation_target(subject: Subject, source: &MenuSource<'_>, container: Option<&Container>) -> Option<Id> {
+    match subject {
+        Subject::Node(node) => {
+            let container = container?;
+            if container.is_product() {
+                (source.active_product == Some(node)).then_some(node)
+            } else {
+                (source.open_group == Some(node)).then_some(node)
+            }
+        }
+        Subject::Root | Subject::Empty => source.open_group.or(source.active_product),
+    }
+}
+
+/// Appends the open container's Add panel and Add accessory rows as one section.
+///
+/// Both arm an existing tool rather than writing the document: Add panel arms the Panel fill in the
+/// container and Add accessory opens the generic insertion card for it. Add panel is refused with
+/// the open-frame sentence when no product is open, because the void it fills belongs to that frame.
+fn push_creation_entries(entries: &mut Vec<Entry>, parent: Id, source: &MenuSource<'_>) {
+    let panel_refusal = engine::allow_creation(source.project, parent, source.active_product).err();
+    let first_section = !entries.is_empty();
+    entries.push(Entry {
+        id: None,
+        label: Message::MenuAddPanel,
+        action: NodeAction::AddPanel { parent },
+        enabled: panel_refusal.is_none(),
+        reason: panel_refusal.map(engine::CreationRefusal::message),
+        section: first_section,
+        mark: Mark::None,
+    });
+    entries.push(Entry {
+        id: None,
+        label: Message::MenuAddAccessory,
+        action: NodeAction::AddAccessory { parent },
+        enabled: true,
+        reason: None,
+        section: false,
+        mark: Mark::None,
+    });
 }
 
 /// Disables every edit row whose target is locked, with the one lock sentence. View rows have no
@@ -533,7 +594,6 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         {
             NodeAction::Reparent { nodes: source.selection.to_vec(), parent: node, index: None }
         }
-        "catalogue.fitting.create" if container.is_some() => NodeAction::ArmFitting { parent: node },
         _ => return None,
     })
 }
@@ -863,7 +923,15 @@ mod tests {
             );
         }
         let component_entries = menu(&project, &flags, &[component], Subject::Node(component));
-        assert!(labels(&component_entries).contains(&Message::CmdCreateFitting), "a container may receive a fitting");
+        assert!(
+            !labels(&component_entries).contains(&Message::CmdCreateFitting),
+            "Create fitting left the context menu (U262)"
+        );
+        assert!(
+            !labels(&component_entries).contains(&Message::MenuAddPanel),
+            "a closed container is not an open creation target"
+        );
+        assert!(!labels(&component_entries).contains(&Message::MenuAddAccessory));
         assert!(!labels(&component_entries).contains(&Message::CmdUngroup), "a component converts, never ungroups");
         let group_entries = menu(&project, &flags, &[group], Subject::Node(group));
         assert!(labels(&group_entries).contains(&Message::CmdUngroup), "a group ungroups");
@@ -888,6 +956,7 @@ mod tests {
             assert!(!labels(&entries).contains(&Message::FindInTree));
             assert!(!labels(&entries).contains(&Message::TreeAddChild));
             assert!(!labels(&entries).contains(&Message::CmdInsertRecord));
+            assert!(!labels(&entries).contains(&Message::CmdCreateFitting));
         }
     }
 
@@ -932,8 +1001,25 @@ mod tests {
         assert!(labels(&closed).contains(&Message::TreeOpenFrame));
         assert!(!labels(&closed).contains(&Message::TreeCloseFrame));
 
-        // An open frame on a locked product: Close frame is live and quiet.
+        // An open frame on a locked product: Close frame is live and quiet, and the creation rows
+        // are refused on the locked target.
         let product_menu = entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None));
+        assert_eq!(
+            labels(&product_menu),
+            vec![
+                Message::MenuParameters,
+                Message::CmdRename,
+                Message::TreeHide,
+                Message::TreeUnlock,
+                Message::TreeIsolate,
+                Message::TreeCloseFrame,
+                Message::MenuAddPanel,
+                Message::MenuAddAccessory,
+                Message::CmdDuplicate,
+                Message::CmdDelete,
+            ],
+            "the open frame adds its two creation rows between the exit and its kind edits"
+        );
         let close_frame = product_menu
             .iter()
             .find(|entry| entry.action == NodeAction::CloseProduct)
@@ -942,6 +1028,11 @@ mod tests {
         assert!(close_frame.enabled, "a view exit is enabled even when the frame is locked");
         assert!(close_frame.reason.is_none());
         assert!(!labels(&product_menu).contains(&Message::TreeOpenFrame));
+        for label in [Message::MenuAddPanel, Message::MenuAddAccessory] {
+            let row = product_menu.iter().find(|entry| entry.label == label).expect("creation row");
+            assert!(!row.enabled, "a locked frame refuses its creation rows: {label:?}");
+            assert_eq!(row.reason, Some(Message::MenuLocked));
+        }
 
         let selection =
             entries(Subject::Node(shelf), &source(&project, &flags, &[shelf, id(3)], Some(product), Some(group)));
@@ -953,12 +1044,22 @@ mod tests {
         let empty = entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group)));
         assert_eq!(
             labels(&empty),
-            vec![Message::TreeCloseGroup, Message::TreeCloseFrame, Message::TreeShowAll],
-            "empty space leads with level exits, then the view row"
+            vec![
+                Message::TreeCloseGroup,
+                Message::TreeCloseFrame,
+                Message::MenuAddPanel,
+                Message::MenuAddAccessory,
+                Message::TreeShowAll,
+            ],
+            "empty space leads with level exits, then the open target's creation rows, then the view row"
         );
+        let add_panel = empty.iter().find(|entry| entry.label == Message::MenuAddPanel).expect("Add panel");
+        assert_eq!(add_panel.action, NodeAction::AddPanel { parent: group });
+        let add_accessory = empty.iter().find(|entry| entry.label == Message::MenuAddAccessory).expect("Add accessory");
+        assert_eq!(add_accessory.action, NodeAction::AddAccessory { parent: group });
         assert_eq!(empty.last().map(|entry| entry.section), Some(true), "the view row opens its own section");
-        assert!(!empty[2].enabled, "nothing is hidden yet");
-        assert_eq!(empty[2].reason, Some(Message::TreeShowAllNothing));
+        assert!(!empty[4].enabled, "nothing is hidden yet");
+        assert_eq!(empty[4].reason, Some(Message::TreeShowAllNothing));
 
         // A closed group or no open frame leaves the exits out of every menu.
         let bare = entries(Subject::Empty, &source(&project, &ViewFlags::default(), &[], None, None));
@@ -985,6 +1086,151 @@ mod tests {
                     Lang::Ru => "Закрыть группу",
                 }
             );
+        }
+    }
+
+    #[test]
+    fn an_open_group_node_menu_offers_the_creation_rows_targeting_the_group() {
+        let (mut project, product) = sample_product_project();
+        let size = model::PanelNominalSize::new(millimetres(400), millimetres(300)).expect("a panel size");
+        let first = project
+            .add_panel(product, "First", size, None, millimetres(18), Placement::IDENTITY)
+            .expect("a panel inside the product");
+        let second = project
+            .add_panel(product, "Second", size, None, millimetres(18), Placement::IDENTITY)
+            .expect("a second panel inside the product");
+        let group = project.group_nodes(&[first, second], "Group").expect("a group inside the product");
+        let flags = ViewFlags::default();
+        let open_group = menu_with_source(&project, &flags, &[group], Some(product), Some(group), Subject::Node(group));
+        assert_eq!(
+            labels(&open_group),
+            vec![
+                Message::MenuParameters,
+                Message::CmdRename,
+                Message::TreeHide,
+                Message::TreeLock,
+                Message::TreeIsolate,
+                Message::TreeCloseGroup,
+                Message::MenuAddPanel,
+                Message::MenuAddAccessory,
+                Message::CmdUngroup,
+                Message::CmdDuplicate,
+                Message::CmdDelete,
+            ],
+            "the open group offers Add panel and Add accessory for itself"
+        );
+        let add_panel = open_group.iter().find(|entry| entry.label == Message::MenuAddPanel).expect("Add panel");
+        assert_eq!(add_panel.action, NodeAction::AddPanel { parent: group });
+        assert!(add_panel.enabled, "an open frame receives a panel");
+        let add_accessory =
+            open_group.iter().find(|entry| entry.label == Message::MenuAddAccessory).expect("Add accessory");
+        assert_eq!(add_accessory.action, NodeAction::AddAccessory { parent: group });
+        assert!(add_accessory.enabled);
+
+        // A closed group offers neither row, and the child inside it keeps its own menu.
+        let closed = menu_with_source(&project, &flags, &[group], Some(product), None, Subject::Node(group));
+        assert!(!labels(&closed).contains(&Message::MenuAddPanel));
+        assert!(!labels(&closed).contains(&Message::MenuAddAccessory));
+        assert!(!labels(&closed).contains(&Message::CmdCreateFitting));
+        let child = entries(Subject::Node(first), &source(&project, &flags, &[first], Some(product), Some(group)));
+        assert!(!labels(&child).contains(&Message::MenuAddPanel));
+        assert!(!labels(&child).contains(&Message::MenuAddAccessory));
+    }
+
+    #[test]
+    fn empty_space_targets_the_open_group_else_the_open_frame_and_needs_an_open_frame_for_panels() {
+        let (project, product, shelf, ..) = all_kinds();
+        let flags = ViewFlags::default();
+        let group = project.parent_of(shelf).expect("group");
+        let in_frame = entries(Subject::Empty, &source(&project, &flags, &[], Some(product), None));
+        let add_panel = in_frame.iter().find(|entry| entry.label == Message::MenuAddPanel).expect("Add panel");
+        assert_eq!(add_panel.action, NodeAction::AddPanel { parent: product });
+        assert!(add_panel.enabled);
+        let add_accessory =
+            in_frame.iter().find(|entry| entry.label == Message::MenuAddAccessory).expect("Add accessory");
+        assert_eq!(add_accessory.action, NodeAction::AddAccessory { parent: product });
+
+        let in_group = entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group)));
+        assert_eq!(
+            in_group.iter().find(|entry| entry.label == Message::MenuAddPanel).map(|entry| &entry.action),
+            Some(&NodeAction::AddPanel { parent: group })
+        );
+        assert_eq!(
+            in_group.iter().find(|entry| entry.label == Message::MenuAddAccessory).map(|entry| &entry.action),
+            Some(&NodeAction::AddAccessory { parent: group })
+        );
+
+        // An open group outside any open frame still offers the rows, but Add panel names why it
+        // cannot fill a void with no open frame while Add accessory stays available.
+        let outside = entries(Subject::Empty, &source(&project, &flags, &[], None, Some(group)));
+        let add_panel = outside.iter().find(|entry| entry.label == Message::MenuAddPanel).expect("Add panel");
+        assert!(!add_panel.enabled);
+        assert_eq!(add_panel.reason, Some(Message::CreationNeedsProduct));
+        let add_accessory =
+            outside.iter().find(|entry| entry.label == Message::MenuAddAccessory).expect("Add accessory");
+        assert!(add_accessory.enabled);
+    }
+
+    #[test]
+    fn the_creation_rows_print_their_english_and_russian_words_and_draw_in_both_themes() {
+        for lang in [Lang::En, Lang::Ru] {
+            assert_eq!(
+                Message::MenuAddPanel.text(lang),
+                match lang {
+                    Lang::En => "Add panel",
+                    Lang::Ru => "Добавить панель",
+                }
+            );
+            assert_eq!(
+                Message::MenuAddAccessory.text(lang),
+                match lang {
+                    Lang::En => "Add accessory",
+                    Lang::Ru => "Добавить аксессуар",
+                }
+            );
+        }
+        let (project, product, shelf, ..) = all_kinds();
+        let flags = ViewFlags::default();
+        let group = project.parent_of(shelf).expect("group");
+        let menus = [
+            entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None)),
+            entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group))),
+        ];
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            for lang in [Lang::En, Lang::Ru] {
+                let ctx = egui::Context::default();
+                crate::theme::install_with(&ctx, preference, crate::theme::ThemePreset::GraphiteCopper, None);
+                crate::set_language(&ctx, lang);
+                for entries in &menus {
+                    let rows = row_list(entries);
+                    let mut width = 0.0_f32;
+                    let mut texts = Vec::new();
+                    let output = ctx.run_ui(Default::default(), |ui| {
+                        width = menu::natural_width(ui, &rows).max(MENU_WIDTH);
+                        let _ = show(ui, entries);
+                    });
+                    for clipped in &output.shapes {
+                        collect_texts(&clipped.shape, &mut texts);
+                    }
+                    output.drop_without_applying_deltas();
+                    let words: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).collect();
+                    assert!(words.contains(&Message::MenuAddPanel.text(lang)), "{preference:?} {lang:?}: {words:?}");
+                    assert!(
+                        words.contains(&Message::MenuAddAccessory.text(lang)),
+                        "{preference:?} {lang:?}: {words:?}"
+                    );
+                    assert!(
+                        !words.contains(&Message::CmdCreateFitting.text(lang)),
+                        "Create fitting is gone in {preference:?} {lang:?}"
+                    );
+                    for (rect, text) in texts {
+                        assert!(
+                            rect.right() <= width - menu::LABEL_GUTTER + 1.0,
+                            "{preference:?} {lang:?}: `{text}` is clipped by the {width} pt popup"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1079,9 +1325,9 @@ mod tests {
             .find(|entry| entry.id == Some("node.reparent"))
             .expect("the container offers Move to group");
         assert_eq!(reparent.action, NodeAction::Reparent { nodes: vec![id(2)], parent: drawer, index: None });
-        // A component is not offered Ungroup; it keeps its fitting row.
+        // A component is not offered Ungroup, and no container menu offers Create fitting (U262).
         let component = menu(&project, &flags, &[drawer], Subject::Node(drawer));
-        assert!(labels(&component).contains(&Message::CmdCreateFitting));
+        assert!(!labels(&component).contains(&Message::CmdCreateFitting));
         assert!(!labels(&component).contains(&Message::CmdUngroup));
         let _ = root;
     }

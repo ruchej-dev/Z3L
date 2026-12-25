@@ -4181,6 +4181,159 @@ fn a_group_and_empty_space_each_open_the_list_they_own() {
     assert_eq!(harness.revision(), revision, "no menu writes a document");
 }
 
+/// An empty open frame and the screen point at its centre, for the open-frame menu tests (U262).
+fn open_empty_frame(name: &str) -> (Harness, Id, egui::Pos2) {
+    let mut harness = Harness::with_session(name, crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    harness.app.product_card.start();
+    harness.settle();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    let (product, pointer) = {
+        let document = harness.app.tabs.active_mut();
+        let product = document.session.active_product().expect("the card opens the frame");
+        document.frame_all();
+        let project = document.session.project();
+        let envelope = project.container(product).and_then(|product| product.envelope()).expect("an envelope");
+        let size = geom::DVec3::new(
+            envelope.x().millimetres_f64(),
+            envelope.y().millimetres_f64(),
+            envelope.z().millimetres_f64(),
+        );
+        let centre = project.world_placement(product).expect("a frame").transform_point(size * 0.5);
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let pointer = gizmo_math::screen_point(document.camera(), rect, centre).expect("the frame is on screen");
+        assert!(rect.contains(pointer), "the press lands on the scene: {pointer:?} in {rect:?}");
+        (product, pointer)
+    };
+    harness.settle();
+    (harness, product, pointer)
+}
+
+#[test]
+fn the_open_frame_menu_adds_a_panel_through_the_existing_panel_tool_in_one_undo() {
+    // U262: right-clicking empty space inside the open frame offers Add panel and Add accessory,
+    // and not Create fitting. Add panel arms the existing Panel fill with the frame as the target;
+    // the next click is one `panel.create` in the frame and one undo entry.
+    let (mut harness, product, pointer) = open_empty_frame("frame-menu-add-panel");
+    let revision = harness.revision();
+    let undo_before = harness.app.tabs.active().session.can_undo();
+    harness.click(pointer, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("empty space inside the open frame opens a menu");
+    for label in [Message::MenuAddPanel, Message::MenuAddAccessory] {
+        assert!(
+            harness.drawn_rects.iter().any(|(rect, text)| menu.contains_rect(*rect) && *text == label.text(Lang::En)),
+            "the open-frame menu draws `{}`: {:?}",
+            label.text(Lang::En),
+            harness.drawn
+        );
+    }
+    assert!(
+        !harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && *text == Message::CmdCreateFitting.text(Lang::En)),
+        "Create fitting is gone from the container menu (U262): {:?}",
+        harness.drawn
+    );
+    let add_panel = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::MenuAddPanel.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("Add panel row");
+    harness.click(add_panel, egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.editor.fill_arm().is_some(), "Add panel arms the existing Panel fill");
+        assert_eq!(document.editor.creation_parent(), Some(product), "targeted at the open frame");
+        assert!(document.editor.insert_arm().is_none(), "and leaves no insertion arm");
+    }
+    assert_eq!(harness.revision(), revision, "the menu row writes nothing");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), undo_before, "and leaves no undo entry of its own");
+
+    harness.hover(pointer);
+    harness.settle();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let created = {
+        let document = harness.app.tabs.active();
+        let created = document.editor.selected_node().expect("the click selected the panel");
+        assert!(document.session.project().panel(created).is_some(), "the click created a panel");
+        assert_eq!(document.session.project().parent_of(created), Some(product), "inside the open frame");
+        created
+    };
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one panel.create, one revision");
+    let document = harness.app.tabs.active_mut();
+    document.session.undo().expect("one undo");
+    assert!(document.session.project().panel(created).is_none(), "one undo removes the panel");
+    assert!(document.session.can_redo(), "the click was one undo entry");
+}
+
+#[test]
+fn the_open_frame_menu_adds_an_accessory_through_the_existing_insertion_card() {
+    // U262: Add accessory opens the existing generic insertion card (catalogue records and interior
+    // assets) with the open frame as its target, and the next click commits one `catalogue.insert`
+    // inside it in one undo entry.
+    let (mut harness, product, pointer) = open_empty_frame("frame-menu-add-accessory");
+    harness.click(pointer, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("empty space inside the open frame opens a menu");
+    let add_accessory = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::MenuAddAccessory.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("Add accessory row");
+    harness.click(add_accessory, egui::PointerButton::Primary);
+    let item = {
+        let document = harness.app.tabs.active_mut();
+        assert!(
+            document.editor.insert_arm().is_some_and(|arm| !arm.fitting && arm.item.is_none()),
+            "Add accessory arms the generic insertion card"
+        );
+        assert_eq!(document.editor.creation_parent(), Some(product), "targeted at the open frame");
+        let view = document.card_view(Lang::En).expect("the insertion card opens");
+        assert_eq!(view.title, Some(Message::CmdInsertRecord), "the existing insertion card is the door");
+        assert!(
+            view.records.as_ref().is_some_and(|row| !row.options.is_empty()),
+            "the card offers catalogue records and interior assets"
+        );
+        let item = document.session.catalogue().items().next().expect("a catalogue record").id();
+        document.editor.set_insert_item(item);
+        item
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let placed = {
+        let document = harness.app.tabs.active();
+        let placed: Vec<Id> = document
+            .session
+            .project()
+            .container(product)
+            .expect("the product")
+            .children()
+            .iter()
+            .map(model::Node::id)
+            .filter(|id| document.session.project().is_instance(*id))
+            .collect();
+        assert_eq!(placed.len(), 1, "one click places one accessory");
+        let instance = document.session.project().instance(placed[0]).expect("an instance");
+        assert_eq!(instance.item(), item, "the node names the catalogue record");
+        assert_eq!(document.session.project().parent_of(placed[0]), Some(product), "inside the open frame");
+        placed[0]
+    };
+    assert_eq!(harness.revision().get(), before.get() + 1, "one catalogue.insert, one revision");
+    let document = harness.app.tabs.active_mut();
+    document.session.undo().expect("one undo");
+    assert!(!document.session.project().is_instance(placed), "one undo removes the accessory");
+    assert!(document.session.can_redo(), "the click was one undo entry");
+}
+
 #[test]
 fn the_tree_and_the_viewport_share_one_context_menu_host_and_a_right_click_does_not_select() {
     // U253: the tree used egui's own context-menu host, which escaped `Chrome::covers`. Both now
