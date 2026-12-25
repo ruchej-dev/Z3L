@@ -33,7 +33,7 @@
 //! lands, changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -270,6 +270,18 @@ struct PreviewStart<'a> {
     revision: u64,
 }
 
+/// The deterministic device facts of the window device for the render record (Y87).
+fn device_metadata(render_state: &egui_wgpu::RenderState) -> r#final::DeviceMetadata {
+    let supported = r#final::ray_query_supported(render_state.adapter.features());
+    let enabled = r#final::ray_query_supported(render_state.device.features());
+    r#final::DeviceMetadata {
+        backend: if enabled { r#final::RenderBackend::GpuRt } else { r#final::RenderBackend::GpuSoftware },
+        adapter: r#final::AdapterMetadata::from_info(&render_state.adapter.get_info()),
+        ray_query_supported: supported,
+        ray_query_enabled: enabled,
+    }
+}
+
 /// State shared between the render place and its one persistent worker thread (Y66).
 struct WorkerShared {
     queue: Mutex<LatestWins<WorkRequest>>,
@@ -277,6 +289,8 @@ struct WorkerShared {
     freshness: Freshness,
     tracer_ready: AtomicBool,
     tracer_builds: AtomicU64,
+    /// The compiled tracer's tracing backend: 0 software BVH, 1 hardware ray query (Y87).
+    backend: AtomicU8,
 }
 
 impl WorkerShared {
@@ -287,7 +301,23 @@ impl WorkerShared {
             freshness: Freshness::new(),
             tracer_ready: AtomicBool::new(false),
             tracer_builds: AtomicU64::new(0),
+            backend: AtomicU8::new(0),
         })
+    }
+
+    fn set_backend(&self, backend: r#final::TraceBackend) {
+        let code = match backend {
+            r#final::TraceBackend::Software => 0,
+            r#final::TraceBackend::RayQuery => 1,
+        };
+        self.backend.store(code, Ordering::SeqCst);
+    }
+
+    fn backend(&self) -> r#final::RenderBackend {
+        match self.backend.load(Ordering::SeqCst) {
+            1 => r#final::RenderBackend::GpuRt,
+            _ => r#final::RenderBackend::GpuSoftware,
+        }
     }
 
     fn begin(&self, kind: WorkKind, revision: u64) -> Option<(u64, Freshness)> {
@@ -366,6 +396,9 @@ fn spawn_worker(
     std::thread::Builder::new().name("z3l-final-worker".to_owned()).spawn(move || {
         let mut tracer = warm;
         let mut warming = warming;
+        if let Some(created) = &tracer {
+            shared.set_backend(created.trace_backend());
+        }
         loop {
             let request = {
                 let mut inner = lock_mutex(&shared.queue);
@@ -410,6 +443,7 @@ fn spawn_worker(
             if let Some(created) = &tracer {
                 shared.tracer_ready.store(true, Ordering::SeqCst);
                 shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+                shared.set_backend(created.trace_backend());
             }
             let result = match tracer.as_mut() {
                 Some(created) => r#final::run(
@@ -2108,6 +2142,9 @@ impl RenderPlace {
                                 job_metadata.samples = pictures.samples_taken();
                                 job_metadata.width = pictures.raw().width();
                                 job_metadata.height = pictures.raw().height();
+                                if let Some(backend) = self.worker.as_ref().map(|worker| worker.shared.backend()) {
+                                    job_metadata.backend = backend;
+                                }
                                 self.kept = Some(Kept {
                                     pictures,
                                     display_raw,
@@ -2386,19 +2423,21 @@ impl RenderPlace {
             .as_ref()
             .map(|(_, environment)| environment.clone())
             .unwrap_or(model::Environment::None);
-        let metadata = crate::cli::render::metadata_of(
-            &settings,
-            request.samples(),
-            r#final::Format::Png8,
-            &self.grade(),
+        let device = device_metadata(render_state);
+        let metadata = crate::cli::render::metadata_of(crate::cli::render::MetadataRequest {
+            settings: &settings,
+            samples_taken: request.samples(),
+            format: r#final::Format::Png8,
+            look: &self.grade(),
             camera,
             camera_kind,
-            &environment,
-            &plan,
+            environment: &environment,
+            plan: &plan,
             area,
             region,
             revision,
-        );
+            device,
+        });
         let trace = self
             .pending_trace
             .take()
@@ -4252,19 +4291,20 @@ mod tests {
         let plan = place.plan(zoomed, None).expect("the render plan");
         let request = r#final::Request::new(32, 24, 1).expect("a request");
         let settings = RenderSettings::new(request, 1.0).expect("settings");
-        let metadata = crate::cli::render::metadata_of(
-            &settings,
-            1,
-            r#final::Format::Png8,
-            &Grade::new(),
-            zoomed,
-            "free",
-            &model::Environment::None,
-            &plan,
-            "full",
-            None,
-            1,
-        );
+        let metadata = crate::cli::render::metadata_of(crate::cli::render::MetadataRequest {
+            settings: &settings,
+            samples_taken: 1,
+            format: r#final::Format::Png8,
+            look: &Grade::new(),
+            camera: zoomed,
+            camera_kind: "free",
+            environment: &model::Environment::None,
+            plan: &plan,
+            area: "full",
+            region: None,
+            revision: 1,
+            device: r#final::DeviceMetadata::default(),
+        });
         let recorded = metadata.camera.fov_y_deg.expect("a perspective fov was recorded");
         assert!((recorded - expected_fov).abs() < 1.0e-9, "{recorded} vs {expected_fov}");
         assert!(recorded < base_fov.to_degrees(), "the render record carries the wheel zoom");

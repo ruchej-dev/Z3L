@@ -36,11 +36,11 @@ use crate::{FinalError, Progress, RENDER_FINAL_ID, Request, Snapshots, Tracer, W
 /// cached device is created lazily; the mutex guard returned with it keeps every GPU test in this
 /// binary sequential while non-GPU tests still run in parallel.
 static GPU_SERIAL: Mutex<()> = Mutex::new(());
-static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue, crate::DeviceProbe)>> = OnceLock::new();
 
-/// A shared device and queue with no surface behind them plus the serial test guard, or `None` when
-/// the machine has neither.
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+/// A shared device, queue and capability probe with no surface behind them plus the serial test
+/// guard, or `None` when the machine has none.
+fn gpu_device_full() -> Option<(wgpu::Device, wgpu::Queue, crate::DeviceProbe, MutexGuard<'static, ()>)> {
     if let Err(error) = testkit::gpu_lock() {
         println!("this machine cannot take the shared GPU lock: {error}");
         return None;
@@ -50,10 +50,17 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> 
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         let opened = crate::open_device(&adapter).ok()?;
-        Some((opened.device, opened.queue))
+        Some((opened.device, opened.queue, opened.probe))
     });
-    let (device, queue) = cached.as_ref()?;
-    Some((device.clone(), queue.clone(), guard))
+    let (device, queue, probe) = cached.as_ref()?;
+    Some((device.clone(), queue.clone(), probe.clone(), guard))
+}
+
+/// A shared device and queue with no surface behind them plus the serial test guard, or `None` when
+/// the machine has neither.
+fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+    let (device, queue, _probe, guard) = gpu_device_full()?;
+    Some((device, queue, guard))
 }
 
 /// One quad on the XY plane, `side` millimetres square, facing +Z.
@@ -243,6 +250,119 @@ fn the_device_probe_enables_hardware_ray_query_and_falls_back_to_software_withou
         assert_eq!(opened.probe.backend, crate::TraceBackend::Software);
         assert!(opened.probe.fallback.as_deref().is_some_and(|reason| reason.contains("EXPERIMENTAL_RAY_QUERY")));
     }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn available_adapters_report_vendor_backend_feature_and_smoke_selection() {
+    // Y87: cross-vendor capability report. Enumerates every adapter, records vendor/device/API/
+    // driver and the ray-query feature bit, probes the default device path and the software-only
+    // fallback path. On a machine with only one vendor it records that fact instead of pretending
+    // an AMD check ran; on RADV/AMDVLK or any other adapter the same feature-bit rule selects.
+    if let Err(error) = testkit::gpu_lock() {
+        println!("this machine cannot take the shared GPU lock: {error}");
+        return;
+    }
+    let _serial = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let instance = wgpu::Instance::default();
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if adapters.is_empty() {
+        println!("this machine has no GPU adapter to report");
+        return;
+    }
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let supported = crate::ray_query_supported(adapter.features());
+        println!(
+            "adapter candidate: {} [api {:?}, vendor 0x{:04x}, device 0x{:04x}, driver {} {}], \
+             EXPERIMENTAL_RAY_QUERY supported={}",
+            info.name, info.backend, info.vendor, info.device, info.driver, info.driver_info, supported
+        );
+        match crate::open_device(adapter) {
+            Ok(opened) => {
+                println!("  {}", opened.probe.sentence());
+                match opened.probe.backend {
+                    crate::TraceBackend::RayQuery => {
+                        let hit = crate::smoke_ray_query(&opened.device, &opened.queue)
+                            .expect("the accepted ray-query device passes its smoke");
+                        println!(
+                            "  ray query smoke: hit={} t={} primitive={} custom={}",
+                            hit.hit, hit.t, hit.primitive_index, hit.instance_custom_data
+                        );
+                        assert!(hit.hit && hit.primitive_index == 0 && hit.instance_custom_data == 7);
+                    }
+                    crate::TraceBackend::Software => {
+                        println!("  software BVH selected: {:?}", opened.probe.fallback);
+                    }
+                }
+            }
+            Err(error) => println!("  adapter could not open a device: {error}"),
+        }
+        match crate::open_device_with(adapter, false) {
+            Ok(software) => {
+                assert_eq!(software.probe.backend, crate::TraceBackend::Software);
+                println!("  software-only fallback: {}", software.probe.sentence());
+            }
+            Err(error) => println!("  adapter could not open a software-only device: {error}"),
+        }
+    }
+    let default_adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("the default adapter the renderer uses exists");
+    let supported = crate::ray_query_supported(default_adapter.features());
+    let opened = crate::open_device(&default_adapter).expect("the default adapter opens");
+    println!("default render device: {}", opened.probe.sentence());
+    if supported && opened.probe.backend == crate::TraceBackend::Software {
+        println!("capable default adapter fell back to software BVH: {:?}", opened.probe.fallback);
+    }
+    if !supported {
+        assert_eq!(opened.probe.backend, crate::TraceBackend::Software);
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_device_without_the_ray_query_feature_traces_on_software_and_records_gpu_software() {
+    // Y87 fallback path without the feature: open the same adapter with the feature disabled (the
+    // exact path an adapter that lacks EXPERIMENTAL_RAY_QUERY takes), render a small frame, and
+    // check that the tracer, its backend word and the metadata record all say gpu-software.
+    if let Err(error) = testkit::gpu_lock() {
+        println!("this machine cannot take the shared GPU lock: {error}");
+        return;
+    }
+    let _serial = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let instance = wgpu::Instance::default();
+    let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()
+    else {
+        println!("this machine has no GPU adapter to test the software fallback on");
+        return;
+    };
+    let opened = crate::open_device_with(&adapter, false).expect("a software-BVH device");
+    assert_eq!(opened.probe.backend, crate::TraceBackend::Software);
+    let mut tracer = Tracer::new(&opened.device).expect("the software integrator compiles");
+    assert_eq!(tracer.trace_backend(), crate::TraceBackend::Software);
+    assert!(!tracer.rt_integrator_available(), "the software-only device has no RT pipeline");
+    let (frame, camera) = fixture();
+    let request = Request::new(16, 16, 1).expect("a tiny frame");
+    let settings = Settings::default_for(request).expect("a render setting");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let pictures = run(
+        &mut tracer,
+        &opened.device,
+        &opened.queue,
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(87), light_ids: &crate::LightIds::default() },
+        &settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the software fallback renders");
+    let image = pictures.finished(&settings).expect("the fallback picture finishes");
+    assert!(image.width() == 16 && image.height() == 16);
+    let metadata = crate::RenderMetadata::from_settings(&settings, 1, crate::Format::Png8, &crate::Look::new())
+        .with_device(opened.probe.device_metadata());
+    assert_eq!(metadata.backend, crate::RenderBackend::GpuSoftware);
+    assert!(!metadata.ray_query_enabled);
+    assert!(metadata.encode().contains("backend=gpu-software\n"), "{}", metadata.encode());
 }
 
 #[test]
@@ -6277,10 +6397,11 @@ fn the_render_benchmark_measures_phases_samples_per_second_and_quality() {
     // render the quality gate measures, so a speed number always arrives with its own quality
     // number and per-phase attribution. The wall time and process CPU are measured by the shell's
     // CLI benchmark; here the tracer's own build/trace/denoise phases are checked and printed.
-    let Some((device, queue, _guard)) = gpu_device() else {
+    let Some((device, queue, probe, _guard)) = gpu_device_full() else {
         println!("this machine has no GPU adapter to run the render benchmark on");
         return;
     };
+    println!("render benchmark device: {}", probe.sentence());
     let (name, frame, camera) = bench_fixtures().remove(0);
     let request = bench_request(BENCH_SAMPLES);
     let mut tracer = Tracer::new(&device).expect("the integrator compiles");
@@ -6330,6 +6451,21 @@ fn the_render_benchmark_measures_phases_samples_per_second_and_quality() {
         "{name} at {BENCH_SAMPLES} spp has rmse {:.6}, above its limit {:.4}",
         metrics.rmse,
         bench_limit(name)
+    );
+    // Y87 perf gate: the same probe protects the speed baseline as well as the picture. The
+    // thresholds are deliberately generous floors for an opt-in hardware run (dev profile, one
+    // fixed 32x24 fixture), so a real traversal/integrator regression fails while a slower GPU
+    // still passes; the measured rate and wall time are printed above for the record.
+    assert!(
+        trace_rate >= crate::PERF_GATE_MIN_TRACE_SAMPLES_PER_SECOND,
+        "perf gate: trace rate {trace_rate:.0} samples/s is below the floor {:.0} samples/s",
+        crate::PERF_GATE_MIN_TRACE_SAMPLES_PER_SECOND
+    );
+    assert!(
+        wall.as_secs_f64() <= crate::PERF_GATE_MAX_WALL_SECONDS,
+        "perf gate: wall {:.3} s is above the ceiling {:.1} s",
+        wall.as_secs_f64(),
+        crate::PERF_GATE_MAX_WALL_SECONDS
     );
 }
 

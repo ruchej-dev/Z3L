@@ -1628,3 +1628,43 @@ visibility work to show the RT gain (1.33×). All three frames match the softwar
 Y85 tolerance (max 1e-2, mean 1e-4); the glass probe also asserts the panes dim the floor with the
 expected tint and the opaque blocker still stops the shadow. Existing pane-shadow (Y37-style),
 hidden-shell, portal and Y85 parity/AB tests remain green on the RT adapter.
+
+### 1.31 Cross-vendor RT capability, backend metadata and perf gate (Y87)
+
+The render backend is selected from runtime adapter feature bits and the one-triangle smoke probe,
+never from a vendor or driver string: an adapter that advertises `EXPERIMENTAL_RAY_QUERY`, opens a
+device with it and passes the smoke traces `gpu-rt`; an adapter without the feature, a refused
+device request, a failed shader/driver path or a failed smoke falls back to the WGSL software BVH and
+traces `gpu-software` on the same GPU. No AMD hardware or driver stack is present on this machine:
+`lspci` lists only the NVIDIA GB206 (`0x10de`/`0x2d04`) and `/usr/share/vulkan/icd.d` holds only
+`nvidia_icd.json` (no RADV/AMDVLK or lavapipe ICD), so the AMD Radeon runtime check itself could not
+be executed here. The vendor-independent path is exercised instead by the opt-in test
+`available_adapters_report_vendor_backend_feature_and_smoke_selection`, which enumerates every
+adapter, logs vendor/device/API/driver, feature bit, smoke result and software-only fallback, and by
+`a_device_without_the_ray_query_feature_traces_on_software_and_records_gpu_software`, which opens
+the same adapter with the feature disabled and renders on the software BVH.
+
+Measured 2026-12-25 on the RTX 5060 Ti, Vulkan, NVIDIA 620.85.02, dev profile, single process:
+
+| Check | Result |
+|---|---|
+| Adapter candidates | `NVIDIA GeForce RTX 5060 Ti` (Vulkan, vendor `0x10de`, device `0x2d04`, feature supported=true) and `NVIDIA GeForce RTX 5060 Ti/PCIe/SSE2` (GL, feature supported=false; could not open a device headless) |
+| Default probe | `EXPERIMENTAL_RAY_QUERY supported=true, ray query smoke passed, tracing path: hardware ray query`; smoke `hit=true t=1 primitive=0 custom=7` |
+| Software-only fallback (`allow_ray_query=false`) | probe records `hardware ray query disabled by the caller`, `tracing path: software BVH`; tracer `trace_backend = Software`, `rt_integrator_available = false`, 16×16 1 spp renders and metadata records `backend=gpu-software` |
+| Render benchmark (`the_render_benchmark_measures_phases_samples_per_second_and_quality`), interior 32×24 @64 spp | wall 1.069 s, build 1046.1 ms, trace 22.5 ms, denoise 0.4 ms, 2 183 485 samples/s trace (45 977 samples/s wall), RMSE 0.295154 (limit 0.45), device `hardware ray query` |
+
+The per-sample trace rate is the perf-gate number: `PERF_GATE_MIN_TRACE_SAMPLES_PER_SECOND =
+100_000` and `PERF_GATE_MAX_WALL_SECONDS = 5.0` are generous opt-in floors on the fixed 32×24
+fixture, chosen to catch a traversal/integrator collapse (the measured rate is ~22× above the floor)
+without pretending one GPU's rate is a cross-device promise. The measured rate and wall time print
+with the device sentence above the assertions, and `render-batch` records each variant's
+`timing` and device facts in `metadata.json`.
+
+A saved picture's canonical metadata block moves to `METADATA_VERSION = 4` and records the
+deterministic device facts: `backend` (`cpu`, `gpu-software` or `gpu-rt`), `adapter_name`,
+`adapter_vendor`, `adapter_device`, `adapter_api`, `adapter_driver`, `adapter_driver_info`,
+`ray_query_supported` and `ray_query_enabled`, in fixed canonical order. Runtime timings stay out of
+the embedded block so the same render still writes byte-identical files (ADR 0389, Y82): `z3l
+render` prints the timing line and device sentence, and `render-batch` stores timing plus the
+device/backend object in `metadata.json`. A version-3 picture is refused by name, as the
+pre-1.0 format rule requires.
