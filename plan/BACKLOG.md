@@ -47,20 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
-  Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
-   exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
-   profile that later leaves the panel unbuilt; K3 supports end treatments on cutout contours.
-  Shape: Resolve owner question Q5: either implement cutout profile geometry in param
-   build_profile_body and mesh using the existing ProfileTarget::Cutout and CutoutShape paths
-   with tests for rectangular and contour cutouts, or if implementation is deferred, reject the
-   record in validate_panel_profile with a readable message and record the debt/refusal in the
-   card; never keep a silently saved unsupported record. Depends on X176 for profile stability.
-  Done: Either a cutout profile builds a panel and removes material along the cutout contour
-   with passing param/mesh tests, or the record is refused or diagnosed before save with a
-   readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
-   xtask ci --changed green; committed in stream/core.
-  `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
 - `[ ]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
   Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный
    обход в шейдере; нельзя полагаться на совпадение индексов BLAS и `Face`.
@@ -394,6 +380,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
+  Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
+   exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
+   profile that later leaves the panel unbuilt; K3 supports end treatments on cutout contours.
+  Shape: Resolve owner question Q5: either implement cutout profile geometry in param
+   build_profile_body and mesh using the existing ProfileTarget::Cutout and CutoutShape paths
+   with tests for rectangular and contour cutouts, or if implementation is deferred, reject the
+   record in validate_panel_profile with a readable message and record the debt/refusal in the
+   card; never keep a silently saved unsupported record. Depends on X176 for profile stability.
+  Done: Either a cutout profile builds a panel and removes material along the cutout contour
+   with passing param/mesh tests, or the record is refused or diagnosed before save with a
+   readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs` — `71997cb`
 
 - `[x]` **Y83** Capability probe ray query и fallback в устройстве Z3L
   Why: RT уже проверен standalone на RTX 5060 Ti (`hit=1 t=1 primitive=0 custom=7`), но

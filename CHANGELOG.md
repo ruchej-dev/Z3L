@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- End profiles on cutout contours are now refused before saving with a readable EN/RU message (owner Q5, variant B) instead of storing an unbuildable panel; legacy scenes still load and report the gap in Diagnostics, and the card lists an existing legacy cutout profile with a Clear action while the missing cutout-profile geometry remains recorded as debt (X177).
+
 - Final render device creation now probes each GPU for hardware ray-query capability and enables the experimental wgpu feature only where the adapter offers it, behind one audited unsafe block and a one-triangle BLAS/TLAS smoke check; a refusal or failure logs the reason and falls back to a plain software-BVH device, while the software integrator and existing pictures remain unchanged until the RT integrator lands (Y83, ADR 0418).
 
 - The panel card now shows geometry limits and inline mistakes before Apply: profile radii are capped by the panel thickness and a radius sum over it is named in place, corner radius and chamfer limits are derived from the adjacent sides, and cutout, groove, milling and fastener fields state their core, thickness, end and cutter bounds, mark invalid inputs and dispatch nothing until the value is valid (U255).
