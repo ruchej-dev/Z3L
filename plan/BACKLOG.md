@@ -269,7 +269,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
-- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
+
+## Bugs
+
+## Next
+
+## Done
+
+- `[x]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: a workshop's skill card names materials, methods and gaps
    and builds through a recorded prototype. The workshop profile and standards now exist in
    Settings > Workshop (J60) and recorded prototypes in the Q3 library and window, but there is
@@ -291,13 +298,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    instantiates the referenced prototype without code changes, a card naming a missing material
    is refused readably with the material named, and the document carries the card/prototype
    reference rather than the card itself; `cargo xtask ci --changed` green.
-  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
-
-## Bugs
-
-## Next
-
-## Done
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog` — `46089c4`
 
 - `[x]` **Y86** Тени и стекло на RT (visibility через повторные closest-hit)
   Why: `visibility()` сейчас — цикл any-hit/пересечений стекла; в wgpu 30.0.2 non-opaque BLAS

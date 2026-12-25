@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Workshop skill cards are now data: a validated card names its materials, profile-bound standards, methods and gaps and references a workshop prototype; the new Build from card control in the Prototypes window dispatches `skill_card.build`, which resolves the card and its materials from the catalogue, takes numbers from the workshop profile (such as the board thickness) and instantiates the referenced prototype in one undo entry, refuses a missing material with its name and id, and stores only the card and prototype reference on the document (J12).
+
 - Ray-traced shadows now use a terminate-on-first-hit query for opaque scenes and repeated closest-hit queries with `tmin` advancement for glass panes (up to 32 steps), accumulating the same Fresnel and Beer-Lambert transmittance and opaque blocking as the software BVH while camera-hidden shells still cast shadows; parity probes on sun/area shadows, tinted glass and portal/emitter rooms show zero difference with RT faster (10.63 vs 11.06 ms, 7.44 vs 9.04 ms, 37.37 vs 49.62 ms) (Y86).
 
 - The panel material picker now filters boards by thickness range, sheet length and width minimums, colour/decor, supplier or stock group and catalogue versus plain built-in kind, shows a decor colour or initial swatch in rows and preview, and moves the highlighted preview with ArrowUp/ArrowDown while Enter picks and Escape clears filters before closing; filters combine with search and plain boards obey the same rules (U257).
