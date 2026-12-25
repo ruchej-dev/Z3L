@@ -69,7 +69,7 @@ pub fn run(root: Option<PathBuf>) -> eframe::Result {
     let store = SettingsStore::for_workspace();
     let lang = language_of(&store);
     let folder = root.unwrap_or_else(|| default_root_of(&store));
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title(lang))
             .with_app_id(crate::APP_ID)
@@ -78,6 +78,7 @@ pub fn run(root: Option<PathBuf>) -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    options.wgpu_options = crate::preview::with_ray_query(options.wgpu_options);
     eframe::run_native(
         theme::PRODUCT_NAME,
         options,

@@ -49,7 +49,8 @@ fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> 
     let cached = GPU_DEVICE.get_or_init(|| {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        let opened = crate::open_device(&adapter).ok()?;
+        Some((opened.device, opened.queue))
     });
     let (device, queue) = cached.as_ref()?;
     Some((device.clone(), queue.clone(), guard))
@@ -183,6 +184,65 @@ fn read_png(path: &std::path::Path) -> (u32, u32, Vec<[u8; 4]>) {
 /// file halfway through.
 fn scratch_png(name: &str) -> std::path::PathBuf {
     testkit::scratch_dir(&format!("final-{name}")).join("image.png")
+}
+
+#[test]
+fn ray_query_is_selected_by_the_adapter_feature_bits_not_a_vendor_string() {
+    assert!(!crate::ray_query_supported(wgpu::Features::empty()));
+    assert!(crate::ray_query_supported(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+    assert_eq!(crate::TraceBackend::for_features(wgpu::Features::empty()), crate::TraceBackend::Software);
+    assert_eq!(
+        crate::TraceBackend::for_features(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+        crate::TraceBackend::RayQuery
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_device_probe_enables_hardware_ray_query_and_falls_back_to_software_without_it() {
+    // The capability probe (Y83): on an adapter that advertises EXPERIMENTAL_RAY_QUERY the device
+    // requests it and the one-triangle smoke returns the committed hit; the same adapter opened
+    // without the feature opens a software-BVH device with the fallback recorded. An adapter that
+    // does not advertise the feature lands on software BVH without failing.
+    if let Err(error) = testkit::gpu_lock() {
+        println!("this machine cannot take the shared GPU lock: {error}");
+        return;
+    }
+    let _serial = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let instance = wgpu::Instance::default();
+    let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()
+    else {
+        println!("this machine has no GPU adapter to probe");
+        return;
+    };
+    let supported = crate::ray_query_supported(adapter.features());
+    let software = crate::open_device_with(&adapter, false).expect("a software-BVH device");
+    assert_eq!(software.probe.backend, crate::TraceBackend::Software);
+    assert!(software.probe.fallback.as_deref().is_some_and(|reason| reason.contains("ray query")));
+    drop(software);
+
+    let opened = crate::open_device(&adapter).expect("the probed device");
+    println!("{}", opened.probe.sentence());
+    if supported {
+        assert_eq!(
+            opened.probe.backend,
+            crate::TraceBackend::RayQuery,
+            "the capable adapter fell back: {:?}",
+            opened.probe.fallback
+        );
+        let hit = crate::smoke_ray_query(&opened.device, &opened.queue).expect("the one-triangle smoke");
+        println!(
+            "ray query smoke: hit={} t={} primitive={} custom={}",
+            hit.hit, hit.t, hit.primitive_index, hit.instance_custom_data
+        );
+        assert!(hit.hit, "the smoke ray hit the triangle");
+        assert_eq!(hit.primitive_index, 0);
+        assert_eq!(hit.instance_custom_data, 7);
+        assert!((hit.t - 1.0).abs() < 1.0e-4, "the smoke ray hit at z = 0 from z = 1: {}", hit.t);
+    } else {
+        assert_eq!(opened.probe.backend, crate::TraceBackend::Software);
+        assert!(opened.probe.fallback.as_deref().is_some_and(|reason| reason.contains("EXPERIMENTAL_RAY_QUERY")));
+    }
 }
 
 #[test]
