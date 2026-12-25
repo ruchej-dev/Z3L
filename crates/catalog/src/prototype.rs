@@ -282,6 +282,7 @@ pub fn drawer_box() -> Prototype {
             length_param("width", "Width", 600, 150, 2000),
             length_param("height", "Height", 150, 50, 1000),
             length_param("thickness", "Board thickness", 18, 6, 40),
+            length_param("runner_extension", "Extension fallback", 450, 100, 1200),
         ],
         derived: vec![
             PrototypeDerived {
@@ -423,7 +424,7 @@ pub fn hinged_door() -> Prototype {
             ),
             PrototypeStep {
                 name: "hinge_low".to_owned(),
-                command: "catalogue.fitting.create".to_owned(),
+                command: "catalogue.insert".to_owned(),
                 params: json!({
                     "parent": {"$root": true},
                     "item": {"$param": "hinge"},
@@ -440,7 +441,7 @@ pub fn hinged_door() -> Prototype {
             },
             PrototypeStep {
                 name: "hinge_high".to_owned(),
-                command: "catalogue.fitting.create".to_owned(),
+                command: "catalogue.insert".to_owned(),
                 params: json!({
                     "parent": {"$root": true},
                     "item": {"$param": "hinge"},

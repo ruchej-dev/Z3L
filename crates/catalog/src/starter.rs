@@ -316,7 +316,7 @@ impl Starter {
             name: name.to_owned(),
             props,
             axes: BTreeMap::new(),
-            class: Some(class(class_text)),
+            class: if class_text.trim().is_empty() { None } else { Some(class(class_text)) },
             group: None,
             price: None,
             part: None,

@@ -47,6 +47,8 @@ pub mod ids {
     pub const PANEL_INSPECTOR: &str = "ui.panel.inspector";
     /// The Materials window surface.
     pub const SURFACE_MATERIALS: &str = "ui.surface.materials";
+    /// The Prototypes window surface (Q4).
+    pub const SURFACE_PROTOTYPES: &str = "ui.surface.prototypes";
     /// The Render place surface.
     pub const SURFACE_RENDER: &str = "ui.surface.render";
     /// The Settings window surface.

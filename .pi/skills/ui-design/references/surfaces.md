@@ -99,7 +99,7 @@ accessible labels for Done, resets and consent actions; U234 adds the About page
 
 ## Prototype window
 
-**Owner:** `crates/ui/src/prototype_window.rs` (`PrototypeWindow`, `Act`, `Draft`), `app/src/main.rs` (`prototype_window_frame`), `crates/engine/src/prototype_cmds.rs` (`prototype.instantiate`); **Decisions:** ADR 0315 and Q3 (`plan/notes/Q3.md`): header *Prototypes* opens the library list, parameter card + Create in scene (one undo), and record form (parameters, derived/steps JSON) saved to `prototypes/<id>.json`; built-ins read-only, Duplicate copies.
+**Owner:** `crates/ui/src/prototype_window.rs` (`PrototypeWindow`, `Act`, `Draft`, `mechanism_candidates`), `app/src/main.rs` (`prototype_window_frame`, `apply_prototype_act`, prototype target handlers), `crates/engine/src/prototype_cmds.rs` (`prototype.instantiate`); **Decisions:** ADR 0315, Q3/Q4 (`plan/notes/Q3.md`, `Q4.md`): header *Prototypes* opens the library list, parameter card with catalogue board/mechanism pickers + Create in scene (one undo), a top refusal banner mirrored to the status bar, UI targets `ui.surface.prototypes`/`ui.prototypes.*`, and record form saved to `prototypes/<id>.json`; built-ins read-only, unclassed mechanism records accepted with width/extension/card fallback.
 ## Home surface
 
 **Owner:** `crates/ui/src/home.rs`

@@ -342,6 +342,8 @@ struct Resolved {
     parameters: BTreeMap<String, PrototypeValue>,
     derived: BTreeMap<String, Numeric>,
     mechanism: BTreeMap<String, Numeric>,
+    mechanism_role: Option<String>,
+    mechanism_record: Option<String>,
 }
 
 impl Resolved {
@@ -365,6 +367,8 @@ impl Resolved {
             parameters.insert(key.clone(), value.clone());
         }
         let mut mechanism = BTreeMap::new();
+        let mut mechanism_role = None;
+        let mut mechanism_record = None;
         if let Some(binding) = &prototype.mechanism {
             let Some(item) = params.mechanism else {
                 return Err(refusal(PrototypeInstantiateError::Mechanism(format!(
@@ -378,17 +382,12 @@ impl Resolved {
                     prototype.id, prototype.name, binding.role
                 ))));
             };
-            let Some(class) = record.class() else {
-                return Err(refusal(PrototypeInstantiateError::Mechanism(format!(
-                    "prototype `{}` ({}) needs {} record {item} `{}` of class {}; the record carries no class",
-                    prototype.id,
-                    prototype.name,
-                    binding.role,
-                    record.name(),
-                    binding.class
-                ))));
-            };
-            if class != binding.class {
+            // A classed record must carry the class the prototype binds. An unclassed workshop
+            // record (the K3 catalogue carries none) is accepted and its numbers are read by slug
+            // with the width/extension fallback below.
+            if let Some(class) = record.class()
+                && class != binding.class
+            {
                 return Err(refusal(PrototypeInstantiateError::Mechanism(format!(
                     "prototype `{}` ({}) needs {} record {item} `{}` of class {}; the record carries class {class}",
                     prototype.id,
@@ -398,33 +397,36 @@ impl Resolved {
                     binding.class
                 ))));
             }
+            mechanism_role = Some(binding.role.clone());
+            mechanism_record = Some(format!("{} record {item} `{}`", binding.role, record.name()));
             for slug in &binding.properties {
-                let Some(value) = deps.catalogue.property_value(record, slug) else {
-                    return Err(refusal(PrototypeInstantiateError::Mechanism(format!(
-                        "prototype `{}` ({}) needs {}.{slug} from {} record {item} `{}`, which the record does not carry",
-                        prototype.id,
-                        prototype.name,
-                        binding.role,
-                        binding.role,
-                        record.name()
-                    ))));
+                let direct = deps.catalogue.property_value(record, slug).and_then(mechanism_numeric);
+                let fallback = if slug == "extension" {
+                    ["width", "length", "depth"]
+                        .iter()
+                        .find_map(|alternative| deps.catalogue.property_value(record, alternative))
+                        .and_then(mechanism_numeric)
+                } else {
+                    None
                 };
-                let Some(number) = mechanism_numeric(value) else {
-                    return Err(refusal(PrototypeInstantiateError::Mechanism(format!(
-                        "prototype `{}` ({}) reads {}.{slug} from {item} `{}`, which is not a number",
-                        prototype.id,
-                        prototype.name,
-                        binding.role,
-                        record.name()
-                    ))));
-                };
-                mechanism.insert(format!("mechanism.{slug}"), number);
+                if let Some(number) = direct.or(fallback) {
+                    mechanism.insert(format!("mechanism.{slug}"), number);
+                }
             }
         }
         let mut derived = BTreeMap::new();
         for row in &prototype.derived {
             let lookup = |name: &str| -> Result<Numeric, String> {
-                lookup_name(name, &parameters, &derived, &mechanism, deps, project)
+                lookup_name(
+                    name,
+                    &parameters,
+                    &derived,
+                    &mechanism,
+                    deps,
+                    project,
+                    mechanism_role.as_deref(),
+                    mechanism_record.as_deref(),
+                )
             };
             let value = row.formula.evaluate(&lookup).map_err(|error| {
                 refusal(PrototypeInstantiateError::Expand(format!(
@@ -434,14 +436,24 @@ impl Resolved {
             })?;
             derived.insert(row.key.clone(), value);
         }
-        Ok(Self { parameters, derived, mechanism })
+        Ok(Self { parameters, derived, mechanism, mechanism_role, mechanism_record })
     }
 
     fn lookup(&self, name: &str, deps: &Deps<'_>, project: &model::Project) -> Result<Numeric, String> {
-        lookup_name(name, &self.parameters, &self.derived, &self.mechanism, deps, project)
+        lookup_name(
+            name,
+            &self.parameters,
+            &self.derived,
+            &self.mechanism,
+            deps,
+            project,
+            self.mechanism_role.as_deref(),
+            self.mechanism_record.as_deref(),
+        )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lookup_name(
     name: &str,
     parameters: &BTreeMap<String, PrototypeValue>,
@@ -449,6 +461,8 @@ fn lookup_name(
     mechanism: &BTreeMap<String, Numeric>,
     deps: &Deps<'_>,
     project: &model::Project,
+    mechanism_role: Option<&str>,
+    mechanism_record: Option<&str>,
 ) -> Result<Numeric, String> {
     if let Some(value) = derived.get(name) {
         return Ok(*value);
@@ -465,8 +479,18 @@ fn lookup_name(
         }
         return Err(format!("unknown workshop standard `{suffix}`"));
     }
-    if name.starts_with("mechanism.") {
-        return Err(format!("the mechanism record carries no numeric `{name}`"));
+    if let Some(suffix) = name.strip_prefix("mechanism.") {
+        if let Some(role) = mechanism_role {
+            let fallback = format!("{role}_{suffix}");
+            if let Some(value) = parameters.get(&fallback).and_then(PrototypeValue::numeric) {
+                return Ok(value);
+            }
+        }
+        return Err(format!(
+            "{} carries no numeric `{name}` and the card has no fallback parameter `{}_{suffix}`",
+            mechanism_record.unwrap_or("the mechanism record"),
+            mechanism_role.unwrap_or("mechanism")
+        ));
     }
     let _ = project;
     Err(format!("`{name}` is not a parameter, a derived value, a mechanism property or a standard"))
@@ -754,6 +778,136 @@ mod tests {
             methods: vec!["Secret card method".to_owned()],
             gaps: vec!["Secret card gap".to_owned()],
         }
+    }
+
+    /// A small K3-like workshop catalogue: every record has no class and a runner carries `width`
+    /// instead of the starter's `extension`; the board is not the starter's `1-2`.
+    fn k3_like_catalogue() -> catalog::Catalogue {
+        Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", millimetres(18))
+            .component(4816, "Направляющая левая", (millimetres(46), millimetres(397), millimetres(44)), "")
+            .component(487, "Петля", (millimetres(37), millimetres(70), millimetres(62)), "")
+            .catalogue()
+            .expect("the K3-like catalogue builds")
+    }
+
+    fn k3_board() -> ItemId {
+        ItemId::new(1, 7897).expect("the K3 board id")
+    }
+
+    #[test]
+    fn an_unclassified_k3_runner_builds_a_drawer_from_its_width_and_a_real_board() {
+        let mut session =
+            Session::with_directory(empty_project(), k3_like_catalogue()).with_prototypes(PrototypeLibrary::built_in());
+        let parent = session.project().root().id();
+        let root = session
+            .dispatch(
+                "prototype.instantiate",
+                &json!({
+                    "parent": parent,
+                    "prototype": DRAWER_PROTOTYPE_ID,
+                    "mechanism": runner(4816),
+                    "parameters": {
+                        "board": {"type": "item", "value": k3_board()},
+                        "width": {"type": "length", "value": 600_000},
+                        "height": {"type": "length", "value": 150_000}
+                    }
+                }),
+            )
+            .expect("the unclassified runner builds")
+            .created_id()
+            .expect("a created root");
+        let sizes = panel_sizes(&session, root);
+        let side = sizes
+            .iter()
+            .find(|(name, _)| name == "Drawer side L")
+            .map(|(_, size)| size.length())
+            .expect("the left side panel");
+        assert_eq!(side, millimetres(397), "the K3 runner's width is the extension fallback");
+    }
+
+    #[test]
+    fn a_drawer_falls_back_to_the_card_extension_when_the_record_has_no_width_or_extension() {
+        let mut session =
+            Session::with_directory(empty_project(), k3_like_catalogue()).with_prototypes(PrototypeLibrary::built_in());
+        let parent = session.project().root().id();
+        // The board record has no width or extension property, so the card fallback decides.
+        let root = session
+            .dispatch(
+                "prototype.instantiate",
+                &json!({
+                    "parent": parent,
+                    "prototype": DRAWER_PROTOTYPE_ID,
+                    "mechanism": k3_board(),
+                    "parameters": {
+                        "board": {"type": "item", "value": k3_board()},
+                        "runner_extension": {"type": "length", "value": 333_000}
+                    }
+                }),
+            )
+            .expect("the explicit card extension builds")
+            .created_id()
+            .expect("a created root");
+        let side = panel_sizes(&session, root)
+            .into_iter()
+            .find(|(name, _)| name == "Drawer side L")
+            .map(|(_, size)| size.length())
+            .expect("the left side panel");
+        assert_eq!(side, millimetres(333));
+    }
+
+    #[test]
+    fn a_missing_mechanism_number_is_a_readable_refusal_naming_the_record_and_property() {
+        let mut custom = catalog::drawer_box();
+        custom.id = "no-fallback-drawer".to_owned();
+        custom.parameters.retain(|parameter| parameter.key != "runner_extension");
+        let prototypes =
+            PrototypeLibrary::from_parts(catalog::built_in_prototypes(), vec![custom]).expect("prototype library");
+        let mut session = Session::with_directory(empty_project(), k3_like_catalogue()).with_prototypes(prototypes);
+        let parent = session.project().root().id();
+        let error = session
+            .dispatch(
+                "prototype.instantiate",
+                &json!({
+                    "parent": parent,
+                    "prototype": "no-fallback-drawer",
+                    "mechanism": k3_board(),
+                    "parameters": {"board": {"type": "item", "value": k3_board()}}
+                }),
+            )
+            .expect_err("no usable number is refused");
+        let sentence = error.to_string();
+        assert!(sentence.contains("no-fallback-drawer"), "names the prototype: {sentence}");
+        assert!(sentence.contains("1-7897"), "names the mechanism record: {sentence}");
+        assert!(sentence.contains("mechanism.extension"), "names the missing number: {sentence}");
+    }
+
+    #[test]
+    fn an_unclassified_k3_hinge_builds_a_door_with_two_hinge_instances() {
+        let mut session =
+            Session::with_directory(empty_project(), k3_like_catalogue()).with_prototypes(PrototypeLibrary::built_in());
+        let parent = session.project().root().id();
+        let root = session
+            .dispatch(
+                "prototype.instantiate",
+                &json!({
+                    "parent": parent,
+                    "prototype": "hinged-door",
+                    "mechanism": runner(487),
+                    "parameters": {
+                        "board": {"type": "item", "value": k3_board()},
+                        "hinge": {"type": "item", "value": runner(487)}
+                    }
+                }),
+            )
+            .expect("the unclassified hinge builds")
+            .created_id()
+            .expect("a created root");
+        let container = session.project().container(root).expect("door assembly");
+        let panels = container.children().iter().filter(|node| matches!(node, Node::Panel(_))).count();
+        let fittings = container.children().iter().filter(|node| matches!(node, Node::Instance(_))).count();
+        assert_eq!(panels, 1, "one door leaf");
+        assert_eq!(fittings, 2, "two hinge instances from the unclassified record");
     }
 
     #[test]
