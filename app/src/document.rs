@@ -2742,6 +2742,22 @@ impl Document {
         self.editor.banding_picker_is_open()
     }
 
+    /// Draws the fastener picker over the scene and puts its choice into the open card's draft (U259).
+    pub(crate) fn show_fasten_picker(&mut self, ctx: &egui::Context) {
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_fasten_picker(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open fastener picker, which the shell hands to `Chrome`.
+    pub(crate) fn fasten_picker_rect(&self) -> Option<egui::Rect> {
+        self.editor.fasten_picker_rect()
+    }
+
+    /// Whether the fastener picker is up, so the window keeps the keys for it.
+    pub(crate) fn fasten_picker_is_open(&self) -> bool {
+        self.editor.fasten_picker_is_open()
+    }
+
     /// Whether the tool card drew last frame, for the shot that looks at it.
     #[cfg(test)]
     pub(crate) fn tool_card_is_up(&self) -> bool {
@@ -11422,6 +11438,7 @@ mod tests {
             operation: None,
             picker: None,
             banding_picker: None,
+            fasten_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],

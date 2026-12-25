@@ -14,7 +14,7 @@
 //! number never disappears from the document.
 
 use catalog::{Catalogue, Kind, NomenclatureItem};
-use egui::{ComboBox, RichText, Ui};
+use egui::{Button, ComboBox, RichText, ScrollArea, TextEdit, Ui};
 use model::{
     EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelGeometry, PanelType, Project,
     RectEdge,
@@ -141,6 +141,7 @@ pub(crate) struct FastenFields<'a> {
     pub(crate) project: &'a Project,
     pub(crate) catalogue: &'a Catalogue,
     pub(crate) draft: &'a mut FastenDraft,
+    pub(crate) join_query: &'a mut String,
 }
 
 /// The straight length a fastener line has along its anchored end, when the end is measurable.
@@ -169,8 +170,9 @@ pub(crate) fn edge_length(panel: &Panel, geometry: Option<&PanelGeometry>, ancho
 /// Draws the four fields of one fastener line inside the parameter card.
 ///
 /// The draft is the document's values until the card is confirmed; this writes only the draft.
-pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
-    let FastenFields { panel_id, salt, anchor, panel, geometry, project, catalogue, draft } = fields;
+pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) -> bool {
+    let FastenFields { panel_id, salt, anchor, panel, geometry, project, catalogue, draft, join_query } = fields;
+    let mut open_fastener = false;
     let kind = PanelType::of_panel(panel, project.class(panel_id));
     let lang = crate::language(ui.ctx());
     if let Some(edge) = anchor.as_edge() {
@@ -204,35 +206,33 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
         ui.label(Message::FastenerNone.text(lang));
     } else {
         let selected = record_name(catalogue, draft.fastener, lang);
-        let current = draft.fastener;
-        ComboBox::from_id_salt(("fasten_record", panel_id.get(), salt))
-            .width(ui.available_width())
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                for item in choices {
-                    let label = format!("{} · {}", item.name(), item.id());
-                    if ui.selectable_label(item.id() == current, label).clicked() && item.id() != current {
-                        draft.fastener = item.id();
-                    }
-                }
-            });
+        let response = ui.add(
+            Button::new(RichText::new(selected.clone()))
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), crate::scrub::FIELD_HEIGHT)),
+        );
+        if response.on_hover_text(Message::FastenerPickerTitle.text(lang)).clicked() {
+            open_fastener = true;
+        }
     }
 
     if let Some(edge) = anchor.as_edge().filter(|edge| matches!(edge, EdgeRef::Rect { .. })) {
         let boards = project.standing_against(panel_id, edge);
         if !boards.is_empty() {
             caption(ui, Message::JointSecondField, lang);
-            let selected = draft
-                .join
-                .and_then(|id| project.node(id))
-                .map_or_else(|| Message::JointSecondNone.text(lang).to_owned(), |node| node.name().to_owned());
-            let current = draft.join;
-            ComboBox::from_id_salt(("fasten_join", panel_id.get(), salt))
-                .width(ui.available_width())
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_none(), Message::JointSecondNone.text(lang)).clicked()
-                        && current.is_some()
+            ui.add(
+                TextEdit::singleline(join_query)
+                    .id(egui::Id::unique(("fasten_join_search", panel_id.get(), salt)))
+                    .hint_text(Message::JointSecondSearch.text(lang))
+                    .desired_width(f32::INFINITY),
+            );
+            let needle = join_query.trim().to_lowercase();
+            let mut matched = 0usize;
+            ScrollArea::vertical().id_salt(("fasten_join_boards", panel_id.get(), salt)).max_height(120.0).show(
+                ui,
+                |ui| {
+                    if ui.selectable_label(draft.join.is_none(), Message::JointSecondNone.text(lang)).clicked()
+                        && draft.join.is_some()
                     {
                         draft.join = None;
                     }
@@ -240,11 +240,22 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
                         let Some(node) = project.node(*board) else {
                             continue;
                         };
-                        if ui.selectable_label(current == Some(*board), node.name()).clicked() {
+                        if !needle.is_empty()
+                            && !node.name().to_lowercase().contains(&needle)
+                            && !board.to_string().contains(&needle)
+                        {
+                            continue;
+                        }
+                        matched += 1;
+                        if ui.selectable_label(draft.join == Some(*board), node.name()).clicked() {
                             draft.join = Some(*board);
                         }
                     }
-                });
+                },
+            );
+            if matched == 0 {
+                ui.label(RichText::new(Message::JointSecondNoMatch.text(lang)).color(theme::text_dim(ui)));
+            }
         } else {
             draft.join = None;
         }
@@ -316,6 +327,7 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
             .wrap(),
         );
     }
+    open_fastener
 }
 
 /// One caption above a control, so a narrow card reads as one column of labelled fields.

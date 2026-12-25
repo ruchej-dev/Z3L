@@ -86,6 +86,21 @@ impl Editor {
         self.card.banding_picker_is_open()
     }
 
+    /// Draws the fastener picker over the scene and puts its choice into the open card's draft (U259).
+    pub fn show_fasten_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        self.card.show_fasten_picker(ctx, session, scene);
+    }
+
+    /// The rectangle the fastener picker covered last frame, which the shell hands to `Chrome`.
+    pub fn fasten_picker_rect(&self) -> Option<egui::Rect> {
+        self.card.fasten_picker_rect()
+    }
+
+    /// Whether the fastener picker is up, so the window keeps the keys for it.
+    pub fn fasten_picker_is_open(&self) -> bool {
+        self.card.fasten_picker_is_open()
+    }
+
     /// Draws the scene tree and dispatches the tree actions.
     pub fn show_scene_tree(
         &mut self,

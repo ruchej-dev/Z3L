@@ -93,6 +93,8 @@ pub mod ids {
     pub const MATERIAL_PICKER: &str = "ui.material_picker";
     /// The banding picker.
     pub const BANDING_PICKER: &str = "ui.banding_picker";
+    /// The fastener picker.
+    pub const FASTENER_PICKER: &str = "ui.fastener_picker";
     /// The product frame card.
     pub const PRODUCT_CARD: &str = "ui.product_card";
     /// The status bar.
