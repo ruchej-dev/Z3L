@@ -270,14 +270,6 @@ impl Editor {
         {
             self.card.set_error(error);
         }
-        // The contact planes are the body's, not a card family's (U216): the shared panel is drawn
-        // once through the common card shell, so every eligible body and plain container sees the
-        // same rows on every class and every panel category (a product frame is an envelope, U221).
-        match self.contact_card.show(ui, session, primary) {
-            ContactAction::None => {}
-            ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
-            ContactAction::ArmTarget(node) => self.arm_contact_host(node),
-        }
         // A product frame's envelope is the piece's primary fact, so its dimension block stands
         // above the transform rather than under the generic container card (U221).
         let product_frame = session.project().container(primary).is_some_and(model::Container::is_product);
@@ -397,6 +389,14 @@ impl Editor {
                 ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             }
             self.properties_card.show(ui, session, primary);
+        }
+        // The contact planes are the body's, not a card family's (U216), and they close the card:
+        // every eligible body and plain container sees the same rows last, below its own kind and
+        // properties, on every class and every panel category (a product frame is an envelope, U221).
+        match self.contact_card.show(ui, session, primary) {
+            ContactAction::None => {}
+            ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
+            ContactAction::ArmTarget(node) => self.arm_contact_host(node),
         }
         outcome
     }
@@ -1116,6 +1116,88 @@ mod tests {
             let closed = folded_inspector_texts(&mut editor, &mut session, id);
             assert!(drew(&closed, "Location"), "{id:?}: the transform starts open: {closed:?}");
             assert!(drew(&closed, "Rotation"), "{id:?}: and carries both rows: {closed:?}");
+        }
+    }
+
+    /// The disclosure headers a card draws, in drawing order.
+    fn disclosure_headers(
+        editor: &mut Editor,
+        session: &mut Session,
+        id: Id,
+        category: Option<crate::panel_card::PanelCategory>,
+    ) -> Vec<(String, f32)> {
+        editor.selection.replace(id);
+        if let Some(category) = category {
+            editor.set_panel_category(category);
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+            let _ = editor.show_card(ui, session, None, None, card_screen());
+        });
+        let mut headers: Vec<(String, f32)> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        if node.role() != egui::accesskit::Role::DisclosureTriangle {
+                            return None;
+                        }
+                        let bounds = node.bounds()?;
+                        Some((node.label().unwrap_or_default().to_owned(), bounds.y0 as f32))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        headers.sort_by(|a, b| a.1.total_cmp(&b.1));
+        headers
+    }
+
+    #[test]
+    fn contact_planes_are_the_last_section_of_every_card_and_absent_where_they_do_not_apply() {
+        // U264: the shared panel closes every eligible body and container card on every panel
+        // family; a product frame, camera, light and the root carry no contact plane.
+        let (mut project, product) = sample_product_project();
+        let root = project.root().id();
+        let panel = project.root().children()[0].id();
+        let cube = project
+            .add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(100))))
+            .expect("a mesh object");
+        let (group, _) =
+            project.add_group_with_objects(root, "Group", Placement::IDENTITY, &[]).expect("an empty group");
+        let instance = project
+            .add_instance(root, "Hinge", ItemId::new(2, 7).expect("an item id"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let camera = project
+            .add_camera(root, "Camera", Placement::IDENTITY, model::CameraProjection::DEFAULT)
+            .expect("a camera");
+        let light = project
+            .add_light(root, "Lamp", Placement::IDENTITY, model::LightSpec::sun([1.0; 3], 1.0))
+            .expect("a light");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut editor = Editor::new();
+        for category in crate::panel_card::PanelCategory::ALL {
+            let headers = disclosure_headers(&mut editor, &mut session, panel, Some(category));
+            let (last, _) = headers.last().expect("the panel card draws sections");
+            assert_eq!(last, Message::ContactPlanesTitle.text(crate::Lang::En), "{category:?}: {headers:?}");
+        }
+        for (id, name) in [(cube, "cube"), (group, "group"), (instance, "instance")] {
+            let headers = disclosure_headers(&mut editor, &mut session, id, None);
+            let (last, _) = headers.last().unwrap_or_else(|| panic!("{name} draws sections"));
+            assert_eq!(last, Message::ContactPlanesTitle.text(crate::Lang::En), "{name}: {headers:?}");
+        }
+        for (id, name) in [(product, "product"), (camera, "camera"), (light, "light")] {
+            let headers = disclosure_headers(&mut editor, &mut session, id, None);
+            assert!(
+                headers.iter().all(|(label, _)| label != Message::ContactPlanesTitle.text(crate::Lang::En)),
+                "{name} carries no contact planes: {headers:?}"
+            );
         }
     }
 }

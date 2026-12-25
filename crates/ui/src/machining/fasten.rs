@@ -17,7 +17,6 @@ use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{Button, ComboBox, RichText, ScrollArea, TextEdit, Ui};
 use model::{
     EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelGeometry, PanelType, Project,
-    RectEdge,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -184,13 +183,7 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) -> bool {
             .selected_text(super::end_label(&ends, edge, kind, lang))
             .show_ui(ui, |ui| {
                 for (option, label) in &ends {
-                    let mut response = ui.selectable_label(*option == edge, label);
-                    if let EdgeRef::Rect { edge: id } = option
-                        && let Some(edge) = RectEdge::ALL.iter().find(|candidate| candidate.id() == *id)
-                    {
-                        response = response.on_hover_text(kind.rect_edge_name(*edge).text(lang));
-                    }
-                    if response.clicked() && *option != edge {
+                    if ui.selectable_label(*option == edge, label).clicked() && *option != edge {
                         chosen = *option;
                     }
                 }

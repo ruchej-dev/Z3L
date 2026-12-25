@@ -1035,8 +1035,8 @@ messages! {
         "Материал панели {} отсутствует в каталоге."
     ],
     DiagEdgeMaterialMissing = [
-        "Edge {} uses missing edge material {}.",
-        "Кромка {} использует отсутствующий материал {}."
+        "The {} end uses missing edge material {}.",
+        "Торец «{}» использует отсутствующий материал кромки {}."
     ],
     DiagCornerMaterialMissing = [
         "Corner {} uses missing edge material {}.",

@@ -11,13 +11,14 @@
 //! derivation stays the one writer of the holes (ADR 0150).
 
 use catalog::RuleFamily;
-use egui::{ComboBox, Ui};
+use egui::{ComboBox, RichText, Ui};
 use engine::Session;
 use model::{Connection, Id, Joint, RuleName};
 use text::{Lang, Message};
 use units::Length;
 
 use crate::command::{dispatch, json};
+use crate::theme;
 
 /// One line of the list: what the card prints for one joint, and what it can change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,21 +155,28 @@ pub(crate) fn show(
     let mut named = None;
     for row in rows {
         let mut patch = row.patch;
-        ui.horizontal(|ui| {
-            let title = Message::JointWith.with(lang, [row.record.clone(), row.panels.clone()]);
-            if ui.selectable_label(selected == Some(row.connection), title).clicked() {
-                named = Some(row.connection);
-            }
-            if let Some(count) = row.count {
-                let counted =
-                    Message::counted(count, Message::JointPieceOne, Message::JointPieceFew, Message::JointPieceMany);
-                ui.label(counted.text(lang));
-            } else if row.empty_patch {
-                ui.label(Message::JointNoRun.text(lang));
-            }
-        });
-        ui.horizontal(|ui| {
-            rule_picker(ui, lang, row, actions);
+        // The title carries the whole record on hover and truncates inside the column; the count
+        // sits under it instead of pushing the row past the narrowest inspector (U264).
+        let title = Message::JointWith.with(lang, [row.record.clone(), row.panels.clone()]);
+        let response = ui.add(
+            egui::Button::new(RichText::new(title.clone()))
+                .selected(selected == Some(row.connection))
+                .truncate()
+                .min_size(egui::vec2(ui.available_width().max(120.0), 24.0)),
+        );
+        let response = response.on_hover_text(title);
+        if response.clicked() {
+            named = Some(row.connection);
+        }
+        if let Some(count) = row.count {
+            let counted =
+                Message::counted(count, Message::JointPieceOne, Message::JointPieceFew, Message::JointPieceMany);
+            ui.label(RichText::new(counted.text(lang)).small().color(theme::text_dim(ui)));
+        } else if row.empty_patch {
+            ui.label(RichText::new(Message::JointNoRun.text(lang)).small().color(theme::text_dim(ui)));
+        }
+        rule_picker(ui, lang, row, actions);
+        ui.horizontal_wrapped(|ui| {
             let response =
                 ui.add_enabled(row.may_patch, egui::Checkbox::new(&mut patch, Message::JointPatchField.text(lang)));
             let response = if row.may_patch {
@@ -200,19 +208,24 @@ pub(crate) fn show(
 /// picks is a rule that really lays this run; the record's own rule is the first entry and the one a
 /// joint starts on (§4, ADR 0260).
 fn rule_picker(ui: &mut Ui, lang: Lang, row: &Row, actions: &mut Vec<JointAction>) {
-    ui.label(Message::JointRuleField.text(lang));
     let current = row.rule.clone().unwrap_or_else(|| Message::JointRuleRecord.text(lang).to_owned());
-    ComboBox::from_id_salt(("joint_rule", row.connection.get())).selected_text(current).show_ui(ui, |ui| {
-        if ui.selectable_label(row.rule.is_none(), Message::JointRuleRecord.text(lang)).clicked() && row.rule.is_some()
-        {
-            actions.push(JointAction::Rule { connection: row.connection, rule: None });
-        }
-        for name in &row.rules {
-            let lay = row.rule.as_deref() == Some(name.as_str());
-            if ui.selectable_label(lay, name).clicked() && !lay {
-                actions.push(JointAction::Rule { connection: row.connection, rule: Some(name.clone()) });
-            }
-        }
+    crate::form::labeled(ui, Message::JointRuleField.text(lang), |ui| {
+        ComboBox::from_id_salt(("joint_rule", row.connection.get()))
+            .width(ui.available_width().max(80.0))
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(row.rule.is_none(), Message::JointRuleRecord.text(lang)).clicked()
+                    && row.rule.is_some()
+                {
+                    actions.push(JointAction::Rule { connection: row.connection, rule: None });
+                }
+                for name in &row.rules {
+                    let lay = row.rule.as_deref() == Some(name.as_str());
+                    if ui.selectable_label(lay, name).clicked() && !lay {
+                        actions.push(JointAction::Rule { connection: row.connection, rule: Some(name.clone()) });
+                    }
+                }
+            });
     });
 }
 
