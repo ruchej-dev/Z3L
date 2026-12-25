@@ -16,6 +16,7 @@
 )]
 
 mod area;
+mod banding_picker;
 mod box_tool;
 mod camera_card;
 mod catalogue;

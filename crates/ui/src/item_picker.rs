@@ -21,6 +21,7 @@ use egui::{
 };
 use model::ItemId;
 use text::{Lang, Message};
+use units::Length;
 
 use crate::catalogue::kind_label;
 use crate::theme;
@@ -224,6 +225,12 @@ impl ItemPicker {
     /// The rectangle the picker covered on the last frame it drew, for `Chrome::covers`.
     pub(crate) const fn rect(&self) -> Option<Rect> {
         self.rect
+    }
+
+    /// The rows the last rebuild produced, for a test that reads what a filter left.
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> &[PickerRow] {
+        &self.rows
     }
 
     /// Draws the picker over `scene` for `source` and answers the record a person picked this frame.
@@ -563,7 +570,6 @@ fn draw_swatch(ui: &mut Ui, swatch: &PickerSwatch) -> Response {
 }
 
 /// The words of the edge-banding configuration.
-#[allow(dead_code)]
 static BANDING_WORDS: PickerWords = PickerWords {
     id: "banding_picker",
     title: Message::BandingPickerTitle,
@@ -576,25 +582,160 @@ static BANDING_WORDS: PickerWords = PickerWords {
     count_one: Message::BandingPickerCountOne,
 };
 
+/// The banding filter bar's view state: thickness and width ranges in millimetres and the decor
+/// colour text. It narrows the rows a source already leaves and never reaches the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BandingFilter {
+    /// The smallest thickness in millimetres, empty for no lower bound.
+    pub thickness_min: String,
+    /// The largest thickness in millimetres, empty for no upper bound.
+    pub thickness_max: String,
+    /// The smallest width in millimetres, empty for no lower bound.
+    pub width_min: String,
+    /// The largest width in millimetres, empty for no upper bound.
+    pub width_max: String,
+    /// The decor name text filter, a case-insensitive substring.
+    pub colour: String,
+}
+
+impl BandingFilter {
+    /// Whether any bound or the colour text is set.
+    fn active(&self) -> bool {
+        !self.thickness_min.trim().is_empty()
+            || !self.thickness_max.trim().is_empty()
+            || !self.width_min.trim().is_empty()
+            || !self.width_max.trim().is_empty()
+            || !self.colour.trim().is_empty()
+    }
+
+    /// Resets every band filter to its open value.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether `band` satisfies every set filter.
+    fn matches(&self, band: &catalog::BandingView) -> bool {
+        if parse_mm_bound(&self.thickness_min).is_some_and(|min| band.thickness < min) {
+            return false;
+        }
+        if parse_mm_bound(&self.thickness_max).is_some_and(|max| band.thickness > max) {
+            return false;
+        }
+        if parse_mm_bound(&self.width_min).is_some_and(|min| band.width < min) {
+            return false;
+        }
+        if parse_mm_bound(&self.width_max).is_some_and(|max| band.width > max) {
+            return false;
+        }
+        let colour = self.colour.trim().to_lowercase();
+        if !colour.is_empty() {
+            let Some(actual) = band.color.as_deref() else {
+                return false;
+            };
+            if !actual.to_lowercase().contains(&colour) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// One millimetre filter text as a length, or `None` while it is empty or not yet a number.
+fn parse_mm_bound(text: &str) -> Option<Length> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    crate::scrub::parse_millimetres(trimmed).ok().and_then(crate::scrub::millimetres)
+}
+
+/// The banding filter bar under the picker title: thickness and width ranges and the colour
+/// text, plus a clear button while any filter is set. It returns whether any field changed.
+fn banding_filter_bar(ui: &mut Ui, filter: &mut BandingFilter, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(Message::PropertyThickness.text(lang)).small());
+        let thickness_min = ui.add(
+            TextEdit::singleline(&mut filter.thickness_min)
+                .id(egui::Id::unique("banding_filter_thickness_min"))
+                .hint_text(Message::MaterialFilterAny.text(lang))
+                .desired_width(42.0),
+        );
+        if thickness_min.changed() {
+            changed = true;
+        }
+        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
+        let thickness_max = ui.add(
+            TextEdit::singleline(&mut filter.thickness_max)
+                .id(egui::Id::unique("banding_filter_thickness_max"))
+                .hint_text(Message::MaterialFilterAny.text(lang))
+                .desired_width(42.0),
+        );
+        if thickness_max.changed() {
+            changed = true;
+        }
+        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
+        ui.label(RichText::new(Message::PropertyWidth.text(lang)).small());
+        let width_min = ui.add(
+            TextEdit::singleline(&mut filter.width_min)
+                .id(egui::Id::unique("banding_filter_width_min"))
+                .hint_text(Message::MaterialFilterAny.text(lang))
+                .desired_width(42.0),
+        );
+        if width_min.changed() {
+            changed = true;
+        }
+        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
+        let width_max = ui.add(
+            TextEdit::singleline(&mut filter.width_max)
+                .id(egui::Id::unique("banding_filter_width_max"))
+                .hint_text(Message::MaterialFilterAny.text(lang))
+                .desired_width(42.0),
+        );
+        if width_max.changed() {
+            changed = true;
+        }
+        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
+        ui.label(RichText::new(Message::Colour.text(lang)).small());
+        let colour = ui.add(
+            TextEdit::singleline(&mut filter.colour)
+                .id(egui::Id::unique("banding_filter_colour"))
+                .hint_text(Message::MaterialFilterColourHint.text(lang))
+                .desired_width(84.0),
+        );
+        if colour.changed() {
+            changed = true;
+        }
+        if filter.active() && ui.small_button(Message::MaterialFilterClear.text(lang)).clicked() {
+            filter.clear();
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// The edge-banding configuration: the catalogue's banded, non-sheet records.
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 pub(crate) struct BandingSource {
     /// An optional property predicate applied after the kind, family and text filters.
     pub predicate: Predicate,
+    /// The banding-specific filter bar state.
+    pub filters: BandingFilter,
 }
 
 impl Default for BandingSource {
     fn default() -> Self {
-        Self { predicate: accept_all }
+        Self { predicate: accept_all, filters: BandingFilter::default() }
     }
 }
 
-#[allow(dead_code)]
 impl BandingSource {
     /// A banding source that also keeps only records satisfying `predicate`.
+    #[allow(dead_code)]
     pub(crate) fn with_predicate(predicate: Predicate) -> Self {
-        Self { predicate }
+        Self { predicate, filters: BandingFilter::default() }
     }
 
     /// The visible banding rows, in id order.
@@ -609,6 +750,7 @@ impl BandingSource {
                 family.is_none_or(|key| kind_family(item.kind()) == key)
                     && (needle.is_empty() || item.search_text().contains(&needle))
                     && (self.predicate)(catalogue, item)
+                    && self.filters.matches(band)
             })
             .map(|band| PickerRow {
                 family: catalogue.item(band.id).map(|item| kind_family(item.kind())),
@@ -638,14 +780,13 @@ impl BandingSource {
         });
         lines.push(PickerLine { caption: Message::PropertyWidth.text(lang).to_owned(), value: band.width.to_string() });
         if let Some(color) = &band.color {
-            lines.push(PickerLine { caption: Message::PropertyDecor.text(lang).to_owned(), value: color.clone() });
+            lines.push(PickerLine { caption: Message::Colour.text(lang).to_owned(), value: color.clone() });
         }
         let note = band.temporary.then(|| Message::BandingPickerTemporary.text(lang).to_owned());
         Some(PickerPreview { name: band.name, swatch: None, lines, note })
     }
 }
 
-#[allow(dead_code)]
 impl PickerSource for BandingSource {
     fn words(&self) -> &'static PickerWords {
         &BANDING_WORDS
@@ -669,6 +810,18 @@ impl PickerSource for BandingSource {
 
     fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
         self.preview_one(catalogue, id, lang)
+    }
+
+    fn filter_bar(&mut self, ui: &mut Ui, lang: Lang) -> Option<bool> {
+        Some(banding_filter_bar(ui, &mut self.filters, lang))
+    }
+
+    fn has_filters(&self) -> bool {
+        self.filters.active()
+    }
+
+    fn clear_filters(&mut self) {
+        self.filters.clear();
     }
 }
 
@@ -1037,6 +1190,8 @@ mod tests {
         let preview = banding.preview(&catalogue, bands[0].id, Lang::En).expect("a banding preview");
         assert!(preview.lines.iter().any(|line| line.caption == "Thickness"), "{preview:?}");
         assert!(preview.lines.iter().any(|line| line.caption == "Width"), "{preview:?}");
+        assert!(preview.lines.iter().any(|line| line.caption == "Colour"), "{preview:?}");
+        assert!(!preview.name.is_empty());
 
         let tool = ToolSource::all();
         assert_eq!(tool.families(&catalogue, Lang::En).len(), 3);
@@ -1105,6 +1260,99 @@ mod tests {
         let fasteners = fastener.visible(&catalogue, None, "");
         assert!(!fasteners.is_empty());
         assert!(fasteners.iter().all(|row| catalogue.item(row.id).is_some_and(|item| item.name().contains("Dowel"))));
+    }
+
+    #[test]
+    fn banding_filters_narrow_by_thickness_width_and_colour() {
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let catalogue = catalog::Starter::new()
+            .banding(101, "Oak ABS edge", "abs", mm(2), mm(22))
+            .decor("oak")
+            .banding(102, "White PVC edge", "pvc", mm(1), mm(32))
+            .decor("white")
+            .catalogue()
+            .expect("a valid banding package");
+        let oak = ItemId::new(1, 101).expect("oak id");
+        let white = ItemId::new(1, 102).expect("white id");
+        let ids = |source: &BandingSource| -> Vec<ItemId> {
+            source.visible(&catalogue, None, "").into_iter().map(|row| row.id).collect()
+        };
+        let mut source = BandingSource::default();
+        assert_eq!(ids(&source), vec![oak, white]);
+
+        source.filters.thickness_min = "2".to_owned();
+        assert_eq!(ids(&source), vec![oak], "thickness lower bound keeps the thick band");
+        source.filters.clear();
+        source.filters.thickness_max = "1".to_owned();
+        assert_eq!(ids(&source), vec![white], "thickness upper bound keeps the thin band");
+        source.filters.clear();
+        source.filters.width_min = "30".to_owned();
+        assert_eq!(ids(&source), vec![white], "width lower bound keeps the wide band");
+        source.filters.clear();
+        source.filters.width_max = "25".to_owned();
+        assert_eq!(ids(&source), vec![oak], "width upper bound keeps the narrow band");
+        source.filters.clear();
+        source.filters.colour = "OAK".to_owned();
+        assert_eq!(ids(&source), vec![oak], "the colour text is a case-insensitive decor match");
+        source.filters.clear();
+        source.filters.colour = "black".to_owned();
+        assert!(ids(&source).is_empty(), "a band without the decor is excluded, never kept");
+        source.filters.clear();
+        source.filters.thickness_min = "not a number".to_owned();
+        assert_eq!(ids(&source).len(), 2, "an invalid bound leaves the filter open while typing");
+        source.filters.clear();
+        assert_eq!(source.visible(&catalogue, None, "white").len(), 1, "the host search still narrows rows");
+    }
+
+    #[test]
+    fn the_banding_picker_draws_its_filters_and_escape_clears_them_first() {
+        let catalogue = directory();
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut picker = ItemPicker::default();
+        let mut source = BandingSource::default();
+        source.filters.colour = "white".to_owned();
+        picker.open(None);
+        let mut chosen = None;
+        let mut warm = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+        });
+        warm.textures_delta.clear();
+        let mut opened = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+        });
+        opened.textures_delta.clear();
+        assert!(chosen.is_none());
+        let rows = picker.rows().to_vec();
+        assert_eq!(rows.len(), 1, "the colour filter narrows the banding rows: {rows:?}");
+        assert_eq!(rows[0].id, ItemId::new(1, 102).expect("white band id"));
+        let texts = painted(&opened.shapes);
+        assert!(texts.iter().any(|text| text == "White ABS edge"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Oak ABS edge"), "the filtered row is hidden: {texts:?}");
+        assert!(texts.iter().any(|text| text == Message::MaterialFilterClear.text(Lang::En)), "{texts:?}");
+
+        // Escape clears the active band filter first and keeps the browser open.
+        let mut reset = context.run_ui(
+            egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
+            |ui| {
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+            },
+        );
+        reset.textures_delta.clear();
+        assert!(picker.is_open(), "the first Escape only clears the filter");
+        assert!(!source.has_filters(), "the band filter was cleared");
+        assert!(picker.rows().len() >= 2, "the unfiltered rows are back: {:?}", picker.rows());
+        assert!(chosen.is_none());
+        let mut closed = context.run_ui(
+            egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
+            |ui| {
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+            },
+        );
+        closed.textures_delta.clear();
+        assert!(!picker.is_open(), "the second Escape closes without a write");
+        assert!(chosen.is_none());
     }
 
     #[test]

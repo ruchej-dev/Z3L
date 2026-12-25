@@ -307,6 +307,8 @@ pub(crate) struct Chrome {
     /// The picker floats over the middle of the scene, so a press on its families, search field, row
     /// or preview is chrome and never a pick or a camera gesture (ADR 0080).
     pub(crate) picker: Option<egui::Rect>,
+    /// The rectangle of the banding picker the panel card opened (U258).
+    pub(crate) banding_picker: Option<egui::Rect>,
     /// The rectangle of the product-frame card when it is open.
     pub(crate) product: Option<egui::Rect>,
     /// The rectangle of the fast render overlay strip inside an authored camera view (Y69).
@@ -329,6 +331,7 @@ impl Chrome {
             tool: None,
             operation: None,
             picker: None,
+            banding_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],
@@ -343,6 +346,7 @@ impl Chrome {
             || self.tool.is_some_and(|tool| tool.contains(point))
             || self.operation.is_some_and(|card| card.contains(point))
             || self.picker.is_some_and(|picker| picker.contains(point))
+            || self.banding_picker.is_some_and(|picker| picker.contains(point))
             || self.product.is_some_and(|card| card.contains(point))
             || self.overlay.is_some_and(|strip| strip.contains(point))
             || self.quick_render.iter().flatten().any(|badge| badge.contains(point))
@@ -682,6 +686,7 @@ mod tests {
             tool: None,
             operation: None,
             picker: None,
+            banding_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],

@@ -91,6 +91,8 @@ pub mod ids {
     pub const OPERATION_CARD: &str = "ui.operation_card";
     /// The catalogue material picker.
     pub const MATERIAL_PICKER: &str = "ui.material_picker";
+    /// The banding picker.
+    pub const BANDING_PICKER: &str = "ui.banding_picker";
     /// The product frame card.
     pub const PRODUCT_CARD: &str = "ui.product_card";
     /// The status bar.
