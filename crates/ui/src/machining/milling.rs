@@ -5,9 +5,9 @@
 //! edits the pass's depth and the offset its axis runs at, and picks the cutter from the park — the
 //! directory's tool query is what tells the card which records are router bits at all.
 
-use catalog::{Catalogue, ToolClass, ToolView};
-use egui::{ComboBox, RichText, Ui};
-use model::{Id, ItemId, MachiningId, Milling};
+use catalog::{Catalogue, ToolView};
+use egui::{Button, RichText, Ui};
+use model::Milling;
 use text::Message;
 
 use crate::panel_card::{millimetre_field_hinted, positive_length};
@@ -16,30 +16,39 @@ use crate::theme;
 /// What the milling section wants after one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MillingEdit {
-    /// Replacement parameters when a field or the picker committed a change.
+    /// Replacement parameters when a field committed a change.
     pub(crate) params: Option<Milling>,
+    /// Whether the cutter button asked to open the park's router-bit browser.
+    pub(crate) open_cutter: bool,
 }
 
-/// Draws the milling body and reports edited parameters.
-pub(crate) fn show(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    milling: &Milling,
-    catalogue: &Catalogue,
-) -> MillingEdit {
+/// Draws the milling body and reports edited parameters or an open-cutter request.
+///
+/// The cutter is a button that names the record the milling follows with and opens the shared
+/// park browser narrowed to router bits (U260); a record whose cutter left the park keeps its id
+/// as the button's text and says so, so the picker can replace it without the number disappearing
+/// from the card (`docs/domain/technology.md` §4).
+pub(crate) fn show(ui: &mut Ui, milling: &Milling, catalogue: &Catalogue) -> MillingEdit {
     let lang = crate::language(ui.ctx());
-    let mut cutter = milling.cutter();
+    let cutter = milling.cutter();
     let mut offset = milling.offset();
     let mut committed = false;
-    let mut radius = catalogue.tool(cutter).and_then(|tool| tool.radius());
+    let mut open_cutter = false;
+    let radius = catalogue.tool(cutter).and_then(|tool| tool.radius());
+    let selected = match catalogue.tool(cutter) {
+        Some(tool) => cutter_label(&tool, lang),
+        None => Message::CutterMissing.with(lang, [cutter.to_string()]),
+    };
+    ui.label(Message::FieldCutter.text(lang));
+    let button = ui.add(
+        Button::new(RichText::new(selected.clone()))
+            .truncate()
+            .min_size(egui::vec2(ui.available_width().max(120.0), crate::scrub::FIELD_HEIGHT)),
+    );
+    if button.on_hover_text(Message::ToolPickerTitle.text(lang)).clicked() {
+        open_cutter = true;
+    }
     ui.horizontal(|ui| {
-        ui.label(Message::FieldCutter.text(lang));
-        if let Some(chosen) = cutter_picker(ui, panel_id, machining, milling.cutter(), catalogue) {
-            cutter = chosen;
-            radius = catalogue.tool(cutter).and_then(|tool| tool.radius());
-            committed = true;
-        }
         ui.label(Message::ToolOffset.text(lang));
         // The pass reaches the outline only while its axis stays within the cutter's own radius, so
         // that radius is where the field ends: a larger offset would cut the outer band free.
@@ -72,45 +81,8 @@ pub(crate) fn show(
             .wrap(),
         );
     }
-    if !committed {
-        return MillingEdit::default();
-    }
-    let params = Milling::new(cutter, offset);
-    MillingEdit { params: (params != *milling).then_some(params) }
-}
-
-/// The park's router bits, and the record's own cutter when the park no longer carries it.
-///
-/// A blade is not offered: a milling's corner radius is the tool's radius, and only a bit that
-/// follows an outline has one. A record whose cutter left the park keeps its id as the current
-/// choice and says so, so the picker can replace it without the number disappearing from the card
-/// (`docs/domain/technology.md` §4).
-fn cutter_picker(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    current: ItemId,
-    catalogue: &Catalogue,
-) -> Option<ItemId> {
-    let lang = crate::language(ui.ctx());
-    let bits: Vec<ToolView> = catalogue.tools().filter(|tool| tool.class == ToolClass::Router).collect();
-    let selected = match catalogue.tool(current) {
-        Some(tool) => cutter_label(&tool, lang),
-        None => Message::CutterMissing.with(lang, [current.to_string()]),
-    };
-    let mut chosen = None;
-    ComboBox::from_id_salt(("milling_cutter", panel_id.get(), machining.get())).selected_text(selected).show_ui(
-        ui,
-        |ui| {
-            for tool in &bits {
-                let label = cutter_label(tool, lang);
-                if ui.selectable_label(tool.id == current, label).clicked() && tool.id != current {
-                    chosen = Some(tool.id);
-                }
-            }
-        },
-    );
-    chosen
+    let params = committed.then(|| Milling::new(cutter, offset)).filter(|params| params != milling);
+    MillingEdit { params, open_cutter }
 }
 
 /// A cutter's name with the diameter it cuts, or its name alone when the record states no size.
@@ -126,6 +98,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use catalog::ToolClass;
+    use model::ItemId;
     use units::Length;
 
     #[test]

@@ -2758,6 +2758,22 @@ impl Document {
         self.editor.fasten_picker_is_open()
     }
 
+    /// Draws the cutter browser over the scene and dispatches its choice (U260).
+    pub(crate) fn show_cutter_picker(&mut self, ctx: &egui::Context) {
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_cutter_picker(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open cutter browser, which the shell hands to `Chrome`.
+    pub(crate) fn cutter_picker_rect(&self) -> Option<egui::Rect> {
+        self.editor.cutter_picker_rect()
+    }
+
+    /// Whether the cutter browser is up, so the window keeps the keys for it.
+    pub(crate) fn cutter_picker_is_open(&self) -> bool {
+        self.editor.cutter_picker_is_open()
+    }
+
     /// Whether the tool card drew last frame, for the shot that looks at it.
     #[cfg(test)]
     pub(crate) fn tool_card_is_up(&self) -> bool {
@@ -11439,6 +11455,7 @@ mod tests {
             picker: None,
             banding_picker: None,
             fasten_picker: None,
+            cutter_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],

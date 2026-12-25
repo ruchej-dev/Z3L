@@ -14,7 +14,9 @@
 //! on the next press; Enter in the focused search field takes the highlighted row when it is still
 //! among the visible rows, otherwise the first visible row, and the close button closes unwritten.
 
-use catalog::{BoardView, Catalogue, Kind, KindCode, NomenclatureItem, PropertyValue, Query, Sort, ToolClass, Trait};
+use catalog::{
+    BoardView, Catalogue, Kind, KindCode, NomenclatureItem, PropertyValue, Query, Sort, ToolClass, ToolView, Trait,
+};
 use egui::{
     Align, Align2, Button, Context, Key, Layout, Margin, Modifiers, Order, Rect, Response, RichText, ScrollArea, Sense,
     Stroke, TextEdit, Ui, Vec2,
@@ -231,6 +233,12 @@ impl ItemPicker {
     #[cfg(test)]
     pub(crate) fn rows(&self) -> &[PickerRow] {
         &self.rows
+    }
+
+    /// Marks the rows stale, so a test that edits a source filter outside its bar rebuilds them.
+    #[cfg(test)]
+    pub(crate) fn refresh(&mut self) {
+        self.dirty = true;
     }
 
     /// Draws the picker over `scene` for `source` and answers the record a person picked this frame.
@@ -649,6 +657,96 @@ fn parse_mm_bound(text: &str) -> Option<Length> {
     crate::scrub::parse_millimetres(trimmed).ok().and_then(crate::scrub::millimetres)
 }
 
+/// The tool filter bar's view state: diameter and cutting-length ranges in millimetres. It narrows
+/// the rows a source already leaves and never reaches the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToolFilter {
+    /// The smallest cut diameter in millimetres, empty for no lower bound.
+    pub diameter_min: String,
+    /// The largest cut diameter in millimetres, empty for no upper bound.
+    pub diameter_max: String,
+    /// The smallest cutting length in millimetres, empty for no lower bound.
+    pub cutting_length_min: String,
+    /// The largest cutting length in millimetres, empty for no upper bound.
+    pub cutting_length_max: String,
+}
+
+impl ToolFilter {
+    /// Whether any bound is set.
+    fn active(&self) -> bool {
+        !self.diameter_min.trim().is_empty()
+            || !self.diameter_max.trim().is_empty()
+            || !self.cutting_length_min.trim().is_empty()
+            || !self.cutting_length_max.trim().is_empty()
+    }
+
+    /// Resets every tool filter to its open value.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether `tool` satisfies every set filter.
+    fn matches(&self, tool: &ToolView) -> bool {
+        let diameter_min = parse_mm_bound(&self.diameter_min);
+        let diameter_max = parse_mm_bound(&self.diameter_max);
+        if diameter_min.is_some() || diameter_max.is_some() {
+            let Some(diameter) = tool.diameter else {
+                return false;
+            };
+            if diameter_min.is_some_and(|min| diameter < min) || diameter_max.is_some_and(|max| diameter > max) {
+                return false;
+            }
+        }
+        let length_min = parse_mm_bound(&self.cutting_length_min);
+        let length_max = parse_mm_bound(&self.cutting_length_max);
+        if length_min.is_some() || length_max.is_some() {
+            let Some(length) = tool.cutting_length else {
+                return false;
+            };
+            if length_min.is_some_and(|min| length < min) || length_max.is_some_and(|max| length > max) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// One compact millimetre bound field of the tool filter bar, answering whether it changed.
+fn tool_mm_field(ui: &mut Ui, id: &'static str, value: &mut String, lang: Lang) -> bool {
+    ui.add(
+        TextEdit::singleline(value)
+            .id(egui::Id::unique(id))
+            .hint_text(Message::MaterialFilterAny.text(lang))
+            .desired_width(42.0),
+    )
+    .changed()
+}
+
+/// The tool filter bar under the picker title: diameter and cutting length ranges in millimetres,
+/// plus a clear button while any filter is set. It returns whether any field changed.
+fn tool_filter_bar(ui: &mut Ui, filter: &mut ToolFilter, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(Message::PropertyDiameter.text(lang)).small());
+        changed |= tool_mm_field(ui, "tool_filter_diameter_min", &mut filter.diameter_min, lang);
+        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
+        changed |= tool_mm_field(ui, "tool_filter_diameter_max", &mut filter.diameter_max, lang);
+        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
+        ui.label(RichText::new(Message::PropertyCuttingLength.text(lang)).small());
+        changed |= tool_mm_field(ui, "tool_filter_cutting_min", &mut filter.cutting_length_min, lang);
+        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
+        changed |= tool_mm_field(ui, "tool_filter_cutting_max", &mut filter.cutting_length_max, lang);
+        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
+        if filter.active() && ui.small_button(Message::MaterialFilterClear.text(lang)).clicked() {
+            filter.clear();
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// The banding filter bar under the picker title: thickness and width ranges and the colour
 /// text, plus a clear button while any filter is set. It returns whether any field changed.
 fn banding_filter_bar(ui: &mut Ui, filter: &mut BandingFilter, lang: Lang) -> bool {
@@ -826,7 +924,6 @@ impl PickerSource for BandingSource {
 }
 
 /// The family key of one tool class.
-#[allow(dead_code)]
 pub(crate) fn tool_class_key(class: ToolClass) -> FamilyKey {
     match class {
         ToolClass::Saw => 1,
@@ -836,7 +933,6 @@ pub(crate) fn tool_class_key(class: ToolClass) -> FamilyKey {
 }
 
 /// The localized name of one tool class.
-#[allow(dead_code)]
 pub(crate) fn tool_class_label(class: ToolClass, lang: Lang) -> String {
     match class {
         ToolClass::Saw => Message::CatalogueTraitSaw.text(lang),
@@ -847,7 +943,6 @@ pub(crate) fn tool_class_label(class: ToolClass, lang: Lang) -> String {
 }
 
 /// The words of the tool configuration.
-#[allow(dead_code)]
 static TOOL_WORDS: PickerWords = PickerWords {
     id: "tool_picker",
     title: Message::ToolPickerTitle,
@@ -861,28 +956,36 @@ static TOOL_WORDS: PickerWords = PickerWords {
 };
 
 /// The cutter configuration: the park's saw blades, router bits and drills, optionally one class.
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 pub(crate) struct ToolSource {
     /// When set, only tools of this class are offered.
     pub class: Option<ToolClass>,
     /// An optional property predicate applied after the class, family and text filters.
     pub predicate: Predicate,
+    /// The diameter and cutting-length bounds a person set in the filter bar.
+    pub filters: ToolFilter,
 }
 
-#[allow(dead_code)]
+impl Default for ToolSource {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
 impl ToolSource {
     /// Every tool the park carries, regardless of class.
+    #[allow(dead_code)]
     pub(crate) fn all() -> Self {
-        Self { class: None, predicate: accept_all }
+        Self { class: None, predicate: accept_all, filters: ToolFilter::default() }
     }
 
     /// Only tools of `class`.
     pub(crate) fn of_class(class: ToolClass) -> Self {
-        Self { class: Some(class), predicate: accept_all }
+        Self { class: Some(class), predicate: accept_all, filters: ToolFilter::default() }
     }
 
     /// The same source narrowed by a property predicate.
+    #[allow(dead_code)]
     pub(crate) fn with_predicate(mut self, predicate: Predicate) -> Self {
         self.predicate = predicate;
         self
@@ -895,6 +998,7 @@ impl ToolSource {
             .tools()
             .filter(|tool| self.class.is_none_or(|class| class == tool.class))
             .filter(|tool| family.is_none_or(|key| key == tool_class_key(tool.class)))
+            .filter(|tool| self.filters.matches(tool))
             .filter(|tool| {
                 catalogue.item(tool.id).is_some_and(|item| needle.is_empty() || item.search_text().contains(&needle))
             })
@@ -940,7 +1044,6 @@ impl ToolSource {
     }
 }
 
-#[allow(dead_code)]
 impl PickerSource for ToolSource {
     fn words(&self) -> &'static PickerWords {
         &TOOL_WORDS
@@ -960,6 +1063,18 @@ impl PickerSource for ToolSource {
 
     fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
         self.preview_one(catalogue, id, lang)
+    }
+
+    fn filter_bar(&mut self, ui: &mut Ui, lang: Lang) -> Option<bool> {
+        Some(tool_filter_bar(ui, &mut self.filters, lang))
+    }
+
+    fn has_filters(&self) -> bool {
+        self.filters.active()
+    }
+
+    fn clear_filters(&mut self) {
+        self.filters.clear();
     }
 }
 
@@ -1486,5 +1601,102 @@ mod tests {
         assert!(!picker.is_open(), "the second Escape closes the browser");
         assert!(chosen.is_none(), "Escape chooses nothing");
         assert!(picker.rect().is_none());
+    }
+    #[test]
+    fn tool_filters_narrow_by_diameter_and_cutting_length() {
+        let catalogue = directory();
+        let six = ItemId::new(1, 202).expect("the 6 mm bit");
+        let three = ItemId::new(1, 203).expect("the 3 mm bit");
+        let ids = |source: &ToolSource| -> Vec<ItemId> {
+            source.visible(&catalogue, None, "").into_iter().map(|row| row.id).collect()
+        };
+        let mut source = ToolSource::of_class(ToolClass::Router);
+        assert_eq!(ids(&source), vec![six, three], "the router configuration offers the two straight bits");
+        source.filters.diameter_min = "4".to_owned();
+        assert_eq!(ids(&source), vec![six], "diameter lower bound keeps the wider bit");
+        source.filters.clear();
+        source.filters.diameter_max = "4".to_owned();
+        assert_eq!(ids(&source), vec![three], "diameter upper bound keeps the narrower bit");
+        source.filters.clear();
+        source.filters.cutting_length_min = "15".to_owned();
+        assert_eq!(ids(&source), vec![six], "cutting-length lower bound keeps the longer bit");
+        source.filters.clear();
+        source.filters.cutting_length_max = "15".to_owned();
+        assert_eq!(ids(&source), vec![three], "cutting-length upper bound keeps the shorter bit");
+        source.filters.clear();
+        source.filters.diameter_min = "2".to_owned();
+        source.filters.diameter_max = "5".to_owned();
+        source.filters.cutting_length_min = "10".to_owned();
+        source.filters.cutting_length_max = "15".to_owned();
+        assert_eq!(ids(&source), vec![three], "all four bounds combine");
+        source.filters.clear();
+        source.filters.diameter_min = "not a number".to_owned();
+        assert_eq!(ids(&source).len(), 2, "an invalid bound leaves the filter open while typing");
+        source.filters.clear();
+        assert_eq!(source.visible(&catalogue, None, "6 mm").len(), 1, "the host search still narrows rows");
+
+        let preview = source.preview(&catalogue, six, Lang::En).expect("a router preview");
+        assert!(preview.lines.iter().any(|line| line.caption == "Kind" && line.value == "Router bit"), "{preview:?}");
+        assert!(preview.lines.iter().any(|line| line.caption == "Diameter" && line.value == "6 mm"), "{preview:?}");
+        assert!(
+            preview.lines.iter().any(|line| line.caption == "Cutting length" && line.value == "18 mm"),
+            "{preview:?}"
+        );
+    }
+
+    #[test]
+    fn the_tool_picker_draws_its_filters_and_escape_clears_them_first() {
+        let catalogue = directory();
+        let six = ItemId::new(1, 202).expect("the 6 mm bit");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut picker = ItemPicker::default();
+        let mut source = ToolSource::of_class(ToolClass::Router);
+        source.filters.diameter_min = "4".to_owned();
+        picker.open(None);
+        let mut chosen = None;
+        let mut warm = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+        });
+        warm.textures_delta.clear();
+        let mut opened = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+        });
+        opened.textures_delta.clear();
+        assert!(chosen.is_none());
+        let rows = picker.rows().to_vec();
+        assert_eq!(rows.len(), 1, "the diameter filter narrows the router rows: {rows:?}");
+        assert_eq!(rows[0].id, six);
+        let texts = painted(&opened.shapes);
+        assert!(texts.iter().any(|text| text == "6 mm straight bit"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "3 mm straight bit"), "the filtered row is hidden: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Diameter"), "the tool filter bar is labelled: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text == Message::MaterialFilterClear.text(Lang::En)),
+            "Clear is shown while a tool filter is set: {texts:?}"
+        );
+
+        // Escape clears the active tool filter first and keeps the browser open.
+        let mut reset = context.run_ui(
+            egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
+            |ui| {
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+            },
+        );
+        reset.textures_delta.clear();
+        assert!(picker.is_open(), "the first Escape only clears the tool filter");
+        assert!(!source.has_filters(), "the tool filter was cleared");
+        assert_eq!(picker.rows().len(), 2, "the unfiltered router rows are back: {:?}", picker.rows());
+        assert!(chosen.is_none());
+        let mut closed = context.run_ui(
+            egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
+            |ui| {
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
+            },
+        );
+        closed.textures_delta.clear();
+        assert!(!picker.is_open(), "the second Escape closes without a write");
+        assert!(chosen.is_none());
     }
 }

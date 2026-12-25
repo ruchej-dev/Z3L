@@ -950,6 +950,8 @@ mod tests {
         ));
         let text = serde_json::to_string(&params).expect("serialize a groove");
         assert!(text.contains("\"kind\":\"groove\""), "{text}");
+        assert!(!text.contains("\"cutter\""), "a groove stores no tool (Q2 A): {text}");
+        assert!(!text.contains("\"tool\""), "a groove stores no tool (Q2 A): {text}");
         let decoded: MachiningParams = serde_json::from_str(&text).expect("deserialize a groove");
         assert_eq!(decoded, params);
         let MachiningParams::Groove(groove) = decoded else { panic!("a groove decodes as a groove") };
