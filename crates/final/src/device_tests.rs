@@ -6729,7 +6729,8 @@ fn bench_request(samples: u32) -> Request {
     Request::new(BENCH_WIDTH, BENCH_HEIGHT, samples).expect("a small bench picture")
 }
 
-/// One bench render: returns the raw samples and the filtered picture.
+/// One bench render: returns the raw samples, the filtered picture, the tracer's phase timing
+/// and the wall time the whole call took.
 fn bench_picture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -6737,7 +6738,8 @@ fn bench_picture(
     camera: Camera,
     request: Request,
     photon_map: bool,
-) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, crate::RenderTiming, std::time::Duration) {
+    let started = std::time::Instant::now();
     let mut tracer = Tracer::new(device).expect("the integrator compiles");
     tracer.prepare(device, frame, 311).expect("the frame uploads");
     let progress = Progress::new(request.samples());
@@ -6750,7 +6752,9 @@ fn bench_picture(
     }
     let accumulation =
         tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders");
-    (linear_of(&accumulation), accumulation.denoised().to_vec())
+    let timing = tracer.last_timing();
+    let wall = started.elapsed();
+    (linear_of(&accumulation), accumulation.denoised().to_vec(), timing, wall)
 }
 
 /// The largest RMSE each fixture is allowed at `BENCH_SAMPLES`, calibrated from the stored reference.
@@ -6772,16 +6776,25 @@ fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
         return;
     };
     let request = bench_request(BENCH_SAMPLES);
+    let pixels = u64::from(BENCH_WIDTH) * u64::from(BENCH_HEIGHT);
     for (name, frame, camera) in bench_fixtures() {
-        let (_, picture) = bench_picture(&device, &queue, &frame, camera, request, false);
+        let (_, picture, timing, wall) = bench_picture(&device, &queue, &frame, camera, request, false);
         let reference = bench_reference(name);
         assert_eq!(reference.len(), (BENCH_WIDTH * BENCH_HEIGHT) as usize, "reference {name} has one pixel per texel");
         let metrics = crate::error_metrics(&picture, &reference).expect("the bench pictures match");
+        let trace_seconds = timing.trace().as_secs_f64();
+        let trace_rate =
+            if trace_seconds > 0.0 { f64::from(BENCH_SAMPLES) * pixels as f64 / trace_seconds } else { 0.0 };
         println!(
-            "bench {name}: rmse {:.6} psnr {:.2} dB at {BENCH_SAMPLES} spp (limit {:.4})",
+            "bench {name}: rmse {:.6} psnr {:.2} dB at {BENCH_SAMPLES} spp (limit {:.4}); wall {:.3} s, \
+             build {:.1} ms, trace {:.1} ms, denoise {:.1} ms, {trace_rate:.0} samples/s trace",
             metrics.rmse,
             metrics.psnr,
-            bench_limit(name)
+            bench_limit(name),
+            wall.as_secs_f64(),
+            timing.build().as_secs_f64() * 1000.0,
+            timing.trace().as_secs_f64() * 1000.0,
+            timing.denoise().as_secs_f64() * 1000.0,
         );
         assert!(
             metrics.rmse <= bench_limit(name),
@@ -6804,7 +6817,7 @@ fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map(
     let fixtures = bench_fixtures();
     let (interior_name, interior, interior_camera) = &fixtures[0];
     let interior_reference = bench_reference(interior_name);
-    let (_, baseline_picture) = bench_picture(&device, &queue, interior, *interior_camera, request, false);
+    let (_, baseline_picture, _, _) = bench_picture(&device, &queue, interior, *interior_camera, request, false);
     let baseline = crate::error_metrics(&baseline_picture, &interior_reference).expect("interior baseline");
 
     let mut dark_room = interior.clone();
@@ -6812,7 +6825,7 @@ fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map(
         area.color = [0.0; 3];
     }
     dark_room.lighting.environment = [0.0; 3];
-    let (_, darkened) = bench_picture(&device, &queue, &dark_room, *interior_camera, request, false);
+    let (_, darkened, _, _) = bench_picture(&device, &queue, &dark_room, *interior_camera, request, false);
     let darkened_rmse = crate::error_metrics(&darkened, &interior_reference).expect("darkened interior").rmse;
     assert!(
         darkened_rmse > baseline.rmse * 2.0,
@@ -6823,8 +6836,9 @@ fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map(
 
     let (caustic_name, caustic, caustic_camera) = &fixtures[2];
     let caustic_reference = bench_reference(caustic_name);
-    let (caustic_raw, caustic_filtered) = bench_picture(&device, &queue, caustic, *caustic_camera, request, false);
-    let (_, caustic_on) = bench_picture(&device, &queue, caustic, *caustic_camera, request, true);
+    let (caustic_raw, caustic_filtered, _, _) =
+        bench_picture(&device, &queue, caustic, *caustic_camera, request, false);
+    let (_, caustic_on, _, _) = bench_picture(&device, &queue, caustic, *caustic_camera, request, true);
     let raw_metrics = crate::error_metrics(&caustic_raw, &caustic_reference).expect("caustic raw");
     let filtered_metrics = crate::error_metrics(&caustic_filtered, &caustic_reference).expect("caustic filtered");
     let photon_reference = bench_photon_reference();

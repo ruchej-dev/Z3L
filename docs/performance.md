@@ -1804,3 +1804,61 @@ pixel seed, snapshot publication, cancel, time budget, named refusals, raw/filte
 `Settings::with_backend`; CLI/app tests cover `--backend` parsing, refusal of an unknown backend
 and a headless CPU render embedding `backend=cpu` metadata; the opt-in GPU test compares the CPU
 and GPU-software physical pictures on the small fixture and prints the CPU rate.
+
+### 1.37 Final-render light-parity baseline freeze (Y95)
+
+The T0 baseline for the Blender-light-parity track is a self-contained fixture, frozen profile and
+reference picture, measured against the renderer code at commit `70153d5` (Y95 changes only the
+fixture, reference picture, test harness and documentation; `crates/final` rendering code is
+unchanged). Measured 2026-12-26 on the RTX 5060 Ti (NVIDIA 620.85.02, Vulkan, dev profile,
+`gpu-rt` hardware-ray-query backend), single process. The fixture is
+`app/tests/recipes/render/light-parity.z3l` (built from `light-parity.jsonl`: a room with a window
+opening, a table, a pillar and a brass cylinder under one sun, one point lamp and one rectangular
+area window); the profile is `parity.json` (1920×1080, 512 samples, 12/6/8/12 bounces, indirect
+clamp 10, exposure 1.0, scene camera, no global light or studio, denoise and retirement on).
+
+| Check | Wall s | CPU s | GPU batch s | Samples/s wall | Build ms | Trace ms | Denoise ms | Trace samples/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Light-parity fixture, 1920×1080 @ 512 spp (frozen run) | 36.475 | 2.977 | 34.238 | 29 107 364 | 1371.7 | 34 369.4 | 703.5 | 30 890 330 |
+| Same fixture and profile, repeat run | 44.937 | 3.013 | 34.620 | 23 625 875 | 1437.7 | 34 749.5 | 633.2 | 30 552 477 |
+| Existing Y82 parity scene (`etalon-parity.z3l`), 64 spp | 10.832 | 2.009 | 8.941 | 12 251 633 | 1252.8 | 8 970.0 | 582.2 | 14 794 857 |
+| Existing Y82 parity scene (`etalon-parity.z3l`), 512 spp | 61.836 | 1.834 | 61.149 | 17 169 203 | 0.0 | 61 231.9 | 578.1 | 17 338 716 |
+
+The two light-parity renders produced byte-identical PNGs (RMSE 0.000000, pixels and metadata
+both equal). The wall rate is sensitive to process scheduling and the one-time build phase (the
+repeat's trace was 1.1 % slower while its wall was 23 % longer, so the frozen throughput number is
+the trace-phase samples/s, matched against the Y87 perf-gate convention). The stored reference is
+`app/tests/recipes/render/light-parity-reference.png`; `light-parity-gate.json` freezes the RMSE
+limit 0.002 normalised sRGB channel RMSE (0.51 of one 8-bit code value) and the 30 890 330
+trace samples/s rate, whose 90 % floor is 27 801 297 samples/s. The gate command is
+`cargo test -p app --bin z3l the_light_parity_baseline_holds_its_quality_and_throughput -- --ignored --nocapture`
+(about 50 s wall; it also re-checks the device name and `gpu-rt` backend). The CPU-only companion
+`the_light_parity_fixture_has_sun_point_area_and_the_frozen_gate` checks the scene's three lights,
+the profile, the reference picture and every gate field without opening a device.
+
+The existing four-fixture reference bench (`crates/final/src/device_tests.rs`, 32×24, 64 spp
+against the stored 2048-sample linear references) stays inside every limit; one run printed:
+
+| Fixture | RMSE / limit | Wall s | Build ms | Trace ms | Denoise ms | Trace samples/s |
+|---|---:|---:|---:|---:|---:|---:|
+| interior-daylight-glass | 0.295974 / 0.45 | 3.327 | 1045.5 | 17.1 | 0.5 | 2 879 033 |
+| glossy-metal-lacquer | 0.011741 / 0.12 | 1.777 | 11.0 | 25.0 | 0.5 | 1 967 838 |
+| caustic-through-pane | 0.009573 / 0.03 | 1.757 | 11.1 | 35.2 | 0.6 | 1 395 485 |
+| wood-and-parquet | 0.001829 / 0.01 | 1.736 | 0.3 | 10.6 | 0.6 | 4 628 706 |
+
+The 32×24 benchmark probe (`the_render_benchmark_measures_phases_samples_per_second_and_quality`)
+printed wall 1.066 s, build 1048.0 ms, trace 17.4 ms, denoise 0.5 ms, 46 114 samples/s wall and
+2 827 358 samples/s trace, RMSE 0.295974. The existing legacy byte-identity probes all passed:
+`a_scene_without_a_portal_renders_the_same_bytes`,
+`a_render_through_a_pinhole_is_the_render_it_always_was`,
+`a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical`,
+`a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak`,
+`a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name`,
+`a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte` and
+`volume_off_and_zero_density_leave_the_picture_byte_identical`; the checked-in project scene
+golden, exporter package golden and catalogue record golden tests also pass.
+
+The gate rule for T1–T4 is: quality within the stored reference limits (the new light-parity RMSE
+limit and the four-fixture bench limits), throughput not below 90 % of the frozen 30 890 330
+trace samples/s on the same fixture and profile, and byte-identical output for fixtures that only
+use legacy settings.

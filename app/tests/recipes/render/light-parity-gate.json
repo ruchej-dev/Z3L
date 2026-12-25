@@ -1,0 +1,20 @@
+{
+  "scene": "light-parity.z3l",
+  "manifest": "parity.json",
+  "samples": 512,
+  "reference": "light-parity-reference.png",
+  "rmse_limit": 0.002,
+  "frozen": {
+    "date": "2026-12-26",
+    "gpu": "NVIDIA GeForce RTX 5060 Ti",
+    "backend": "gpu-rt",
+    "profile": "dev",
+    "wall_s": 36.475,
+    "wall_samples_per_second": 29107364.0,
+    "trace_samples_per_second": 30890330.0,
+    "build_ms": 1371.7,
+    "trace_ms": 34369.4,
+    "denoise_ms": 703.5,
+    "min_rate_ratio": 0.9
+  }
+}
