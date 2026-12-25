@@ -47,6 +47,28 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **X183** Material picker width jumps on selection: fixed-size resizable picker window, adaptive layout, left-aligned text and picker-window UX audit
+  Why: Owner report 2026-12-25: the panel material picker window jumps in width when selecting
+   a material in the list because the material name length changes; the window must have a
+   fixed size, a resize grip in the bottom corner must let the person resize it, the layout
+   must adapt to the size, text must be left-aligned, and the UI/UX of windows opened through a
+   picker must be audited.
+  Shape: The shared ItemPicker egui::Area in crates/ui/src/item_picker.rs derives its outer
+   size from content; give the picker an explicit window size owned by the picker view state,
+   clamped to the scene, so a selection, preview or long name never changes the width by
+   itself. Add a visible resize grip at the bottom-right corner with a drag that resizes within
+   min/max bounds and keeps the layout adapting (columns, filter bar, rows, preview
+   wrap/truncate; no overflow or jump). Left-align all text in rows, preview facts and filter
+   labels; keep both themes readable. Audit every picker-backed window (material board picker,
+   banding, cutter, fastener and class picker where shared) with
+   .pi/skills/ui-design/references/audit.md and fix the UX defects found (sizing, overflow,
+   truncation, alignment, empty states, keyboard/Escape/Enter, focus).
+  Done: A test drives the material picker: selecting rows with short and very long names keeps
+   the same outer width; dragging the bottom-right grip resizes the window and the
+   columns/filter bar/preview reflow without overflow; text is left-aligned in both themes; the
+   audit findings are recorded and fixed; tests and cargo xtask ci --changed are green.
+  `files: crates/ui/src/item_picker.rs,crates/ui/src/material_picker.rs,crates/ui/src/banding_picker.rs,crates/ui/src/cutter_picker.rs,crates/ui/src/fasten_picker.rs,crates/ui/src/class_picker.rs`
+
 - `[ ]` **Y92** Самостоятельный CPU path tracer backend
   Why: требование владельца — сохранить CPU-рендеринг как отдельный вариант (это не software
    BVH в WGSL) и заложить работу без RT/GPU; сейчас `crates/final` — GPU-трассировщик.
