@@ -204,8 +204,7 @@ impl Editor {
         if session.project().panel(primary).is_none() {
             return false;
         }
-        let has_diagnostics = !session.panel_diagnostics(primary).is_empty();
-        self.card.show_category_strip(ui, has_diagnostics);
+        self.card.show_category_strip(ui, session, primary);
         true
     }
 
