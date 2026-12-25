@@ -324,7 +324,13 @@ and the solid occupies `0 ≤ z ≤ Thick`: measured on four scenes, that readin
   in 62** — a board the file states with no sheet; `TexDir` (1 or 2) and `TexAngle` (radians —
   `1.570796` is π/2 in the samples) orient the decor.
 - `Bent`/`BentContour`/`BentDirection`/`InterlayerThickness` mark a bent board (18 in one hardware
-  document). Our panel is flat; a bent one needs a decision, not a silent flattening.
+  document). `BentContour` is the side profile in the board's own plane: one circular arc maps onto
+  our chord-arc `BentForm::Arc` (chord, sagitta, width from the flat outline; the arc's direction
+  and `BentDirection` fix the bulge side) and a line-arc-line chain maps onto `BentForm::Wall`.
+  A `BentDirection` of `1` means the bulge is convex (`+Z`). The flat `Contour` is the developed
+  outline and stays the panel's own. A profile with several bends or a sweep of a semicircle or
+  more is a shape the bend record cannot express, so it is counted and refused by the object's
+  name rather than flattened (`plan/notes/I9.md`; D9, ADR 0390).
 - `FrontFace` and `Kind` appear on a few panels; their meaning is unproven.
 
 `Butts > Butt*` is the edge banding, one record per banded **segment** of the outline:

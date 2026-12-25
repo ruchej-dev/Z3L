@@ -589,9 +589,10 @@ project says it holds, never what one node is. A node's type is reached in two o
   `ff 18 ff 00` in others, and its meaning is unproven (§Versions); the header behind it is the same
   in both.
 
-  The kinds measured in three projects are `61` a board, `65` a rail, `66` a profile, `68` a hinge,
-  `69`/`70`/`71` the parts of a fixing, and `72` a hanger. The position code on a board is the one
-  K3's macro interface calls a panel's type, and it is exactly the value `setpan6par` takes:
+  The kinds measured in three projects are `61` a board, `65` a profile member, `66` a product
+  carcass, `68` a hinge, `69`/`70`/`71` the parts of a fixing, `72` a hanger, and `75` a linear
+  member (`72.k3`, `3.k3`, `81_1.k3`). The position code on a board is the one K3's macro
+  interface calls a panel's type, and it is exactly the value `setpan6par` takes:
 
   | code | K3 calls it | classifier | our class |
   |---:|---|---|---|
@@ -613,6 +614,20 @@ project says it holds, never what one node is. A node's type is reached in two o
   (the tag in front of it is read as raw, never tested — §Versions); read `+25` for the kind; on kind
   `61` read the `u32` at +31 and take the class from the table above. A group whose block states
   `0xffff` is a plain container or a panel, not a unit.
+
+  **A linear member (`75`) wraps its member unit.** Its block states a `LongType` at `+27` (`0`
+  worktop, `1` cornice, `2` wall panel, `3` splashback, `4` cornice profile, `5` plinth, `6` bottom
+  profile, `7` baluster), a material record at `+31`, and the member family at `+39` (`1` panel,
+  `2` profile). Its child is the member unit itself: a board (`61`, planned as a panel with the
+  long member's class) or a profile member (`65`). The wrapper is not a document node of its own.
+  A profile member's block states its length as an `f64` at `+14` relative to the block and its two
+  end cuts at `+70`/`+74` (start) and `+106`/`+110` (end): a cut kind (`0` none, `1` width around
+  local `X`, `2` height around local `Y`) and an angle in radians. Its prototype solid's box is
+  the section: `x` is the guide length and `(y, z)` the section rectangle (`27 × 40 mm` on
+  `81_1.k3`'s two profile members; `16 × 100 mm` on `72.k3`'s two profile plinths). The profile is
+  created as `Geometry::Profile(ProfileMember)` with an inline rectangular section, a straight
+  guide and the file's end cuts; a plinth (`LongType` `5`) takes class `20.02` (`plan/notes/I9.md`).
+  K3's bent long-member guide (`GetBentProf`) is not stored by any profile measured in the corpus.
 
   A unit of another kind keeps its kind and its material and gets no class from this file: its
   `FurnType` lives in the shop's catalogue, which the project references by number and does not

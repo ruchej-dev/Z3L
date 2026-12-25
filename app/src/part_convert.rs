@@ -70,7 +70,7 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             .add_object(parent, name, node.placement, Geometry::mesh(mesh.clone()))
             .map_err(|error| error.to_string())?,
         PlannedKind::Primitive { solid } => create_primitive(project, parent, name, node.placement, *solid)?,
-        PlannedKind::Panel { outline, size, thickness, holes, machining, decor_direction, .. } => {
+        PlannedKind::Panel { outline, size, thickness, holes, machining, decor_direction, bend, .. } => {
             let panel = match outline {
                 Some(outline) => project
                     .add_panel_with_outline(parent, name, *size, outline.clone(), &[], None, *thickness, node.placement)
@@ -79,6 +79,9 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
                     .add_panel(parent, name, *size, None, *thickness, node.placement)
                     .map_err(|error| error.to_string())?,
             };
+            if let Some(bend) = bend {
+                project.set_panel_bend(panel, *bend).map_err(|error| error.to_string())?;
+            }
             for hole in holes {
                 project
                     .add_machining(
@@ -119,6 +122,9 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
                 .add_object(parent, name, node.placement, Geometry::Constructive(body))
                 .map_err(|error| error.to_string())?
         }
+        PlannedKind::Profile { member } => project
+            .add_object(parent, name, node.placement, Geometry::Profile(member.clone()))
+            .map_err(|error| error.to_string())?,
     };
     Ok(Some(id))
 }

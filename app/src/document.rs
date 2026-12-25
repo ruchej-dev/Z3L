@@ -499,6 +499,7 @@ struct PanelPlan<'a> {
     /// The texture direction the file states for the board, when it states one.
     decor_direction: Option<model::DecorDirection>,
     banding: Option<u32>,
+    bend: Option<model::BentForm>,
 }
 
 /// The page arguments of one render place, owned so the page can borrow them for a frame (U219).
@@ -1996,6 +1997,27 @@ impl Document {
                 }
                 Ok(outcome)
             }
+            // A furniture profile is one command: its section contour, guide and end treatments
+            // travel as the command's own parameters, in the import's one edit scope.
+            PlannedKind::Profile { member } => {
+                let params = engine::ObjectProfileCreate {
+                    parent,
+                    name: name.clone(),
+                    placement: node.placement,
+                    section: Some(member.section().clone()),
+                    record: None,
+                    guide: member.guide(),
+                    section_placement: member.placement(),
+                    orientation: member.orientation(),
+                    ends: member.ends(),
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                return self
+                    .session
+                    .dispatch_in(scope, engine::profile_cmds::OBJECT_PROFILE_CREATE_ID, &params)
+                    .map(|outcome| outcome.created_id())
+                    .map_err(|error| error.to_string());
+            }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
             PlannedKind::Panel {
@@ -2008,6 +2030,7 @@ impl Document {
                 machining,
                 material,
                 decor_direction,
+                bend,
             } => {
                 let plan = PanelPlan {
                     size: *size,
@@ -2020,6 +2043,7 @@ impl Document {
                     material: material.as_ref(),
                     decor_direction: *decor_direction,
                     banding,
+                    bend: *bend,
                 };
                 return self.create_panel(scope, parent, name, node, plan);
             }
@@ -2055,6 +2079,7 @@ impl Document {
             material,
             decor_direction,
             banding,
+            bend,
         } = plan;
         // A Basis document names its board, so a catalogue row of that name is the record the panel
         // is built from when it states the same thickness; K3 states none, and there the door is the
@@ -2081,7 +2106,7 @@ impl Document {
             outline: outline.cloned(),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
-            bend: None,
+            bend,
             edge_band: None,
             finish: None,
         };
@@ -12915,6 +12940,43 @@ mod import_tests {
     }
 
     #[test]
+    fn a_k3_profile_plinth_lands_as_a_furniture_profile_with_its_section_and_guide() {
+        // I9: 72.k3's two plinths are linear members of profile material (LongMatType 2): a 616 mm
+        // and a 2 700 mm plastic profile, each a 16 x 100 mm section straight along its length. They
+        // import as the document's own furniture profile, classed 20.02, with no body baked.
+        let path = "../local/k3/72.k3";
+        if !std::path::Path::new(path).is_file() {
+            return;
+        }
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document.import_project(std::path::Path::new(path)).expect("the 7.4 kitchen imports");
+        let project = document.session.project();
+        let mut objects = Vec::new();
+        objects_of(project.root().children(), &mut objects);
+        let mut profiles: Vec<(i64, i64, i64, ClassCode)> = Vec::new();
+        for object in objects {
+            let Some(member) = object.geometry().as_profile() else { continue };
+            let (lo, hi) = member.section().bounds_micrometres();
+            let class = project.class(object.id()).unwrap_or(ClassCode::UNCLASSIFIED);
+            let length = match member.guide() {
+                model::ProfileGuide::Straight { length } => length.micrometres(),
+                other => panic!("a straight plinth guide: {other:?}"),
+            };
+            profiles.push((length, hi[0] - lo[0], hi[1] - lo[1], class));
+        }
+        profiles.sort_unstable();
+        let plinth = ClassCode::from_code(200_200).expect("20.02 plinth");
+        assert_eq!(
+            profiles,
+            vec![(616_000, 16_000, 100_000, plinth), (2_700_000, 16_000, 100_000, plinth)],
+            "the two profile plinths keep the file's length and section and take the plinth class"
+        );
+        document.session.undo().expect("one undo takes the kitchen back out");
+        assert_eq!(document.session.project().root().children().len(), before);
+    }
+
+    #[test]
     fn a_k3_part_that_is_a_box_lands_as_a_box_a_maker_can_type() {
         // K15, ADR 0270: a part whose class the table cannot name, and whose own surface is a box,
         // arrives as the constructive body a drawn box is — three sides the contour edit writes and a
@@ -13579,6 +13641,7 @@ mod import_tests {
                 machining: Vec::new(),
                 material: None,
                 decor_direction: None,
+                bend: None,
             },
         }
     }
@@ -13625,14 +13688,14 @@ mod import_tests {
         let before = document.session.project().root().children().len();
         let cutouts_before = cutouts(document.session.project());
         let made = document.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
-        assert_eq!(made, 6_452, "every node the plan holds is created");
+        assert_eq!(made, 6_435, "every node the plan holds is created");
         // The 74 edge bands whose board admits no edge banding: they were logged and silently
         // uncounted before X154, and the three through holes it found now land, because T21 gave every
         // board a cutout.
-        assert_eq!(document.import_dropped, 77, "every refused operation is counted, none is fatal");
+        assert_eq!(document.import_dropped, 76, "every refused operation is counted, none is fatal");
         assert!(document.session.project().root().children().len() > before, "the kitchen is in the scene");
         let not_carried = document.import_not_carried().map(|counted| counted.text(Lang::En)).unwrap_or_default();
-        assert!(not_carried.contains("186"), "the bar counts the reader's 109 and the 77 refused: {not_carried}");
+        assert!(not_carried.contains("185"), "the bar counts the reader's 109 and the 76 refused: {not_carried}");
         // T21's ruling, end to end: the three through holes the classes used to refuse are cutouts.
         assert_eq!(
             cutouts(document.session.project()) - cutouts_before,
