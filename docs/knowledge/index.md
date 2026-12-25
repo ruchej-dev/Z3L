@@ -299,6 +299,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:face-triangulation` | map | Face triangulation | `plan/map.md` |
 | `map:fast-render-overlay-authored-camera-view` | map | Fast render overlay (authored camera view) | `plan/map.md` |
 | `map:fastener-joint` | map | Fastener joint | `plan/map.md` |
+| `map:fastener-picker` | map | Fastener picker | `plan/map.md` |
 | `map:figure-object-card` | map | Figure object card | `plan/map.md` |
 | `map:fill-plan` | map | Fill plan | `plan/map.md` |
 | `map:final-render-parity-baseline` | map | Final-render parity baseline | `plan/map.md` |

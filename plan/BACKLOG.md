@@ -123,20 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U259** Fastener window: record picker with search and preview, and searchable join-board selection
-  Why: FastenWindow uses flat ComboBoxes for fastener records, join boards and span/end
-   choices; a long fastener catalogue has no search, type grouping or preview of sizes and
-   material, and join candidates are flat names.
-  Shape: In FastenFields replace the fastener ComboBox with the ItemPicker fastener
-   configuration (kind fastener, search, optional subtype/purpose filter from catalogue
-   properties, preview of name/id/properties) and give join-board selection search or a picker
-   over standing_against candidates; keep the short span/end ComboBoxes and one command/undo
-   entry through SetFastening/MachiningUpdate. Depends on U256.
-  Done: UI tests prove the fastener picker opens, search narrows choices, a selection updates
-   the draft and Confirm writes one command; missing fitting kind gives FastenerNone; join
-   candidates come from standing_against; existing fasten.rs tests and ui-rules green; cargo
-   xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/machining/fasten.rs,crates/ui/src/panel_card.rs,crates/ui/src,crates/text/src/messages.rs`
 - `[ ]` **U260** Milling cutter picker and groove park-answer details without storing a tool in the document
   Why: The milling cutter_picker is a ComboBox over ToolClass::Router with only name and
    diameter, and groove show_park only prints a count and tool name; the card does not show
@@ -249,6 +235,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U259** Fastener window: record picker with search and preview, and searchable join-board selection
+  Why: FastenWindow uses flat ComboBoxes for fastener records, join boards and span/end
+   choices; a long fastener catalogue has no search, type grouping or preview of sizes and
+   material, and join candidates are flat names.
+  Shape: In FastenFields replace the fastener ComboBox with the ItemPicker fastener
+   configuration (kind fastener, search, optional subtype/purpose filter from catalogue
+   properties, preview of name/id/properties) and give join-board selection search or a picker
+   over standing_against candidates; keep the short span/end ComboBoxes and one command/undo
+   entry through SetFastening/MachiningUpdate. Depends on U256.
+  Done: UI tests prove the fastener picker opens, search narrows choices, a selection updates
+   the draft and Confirm writes one command; missing fitting kind gives FastenerNone; join
+   candidates come from standing_against; existing fasten.rs tests and ui-rules green; cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/machining/fasten.rs,crates/ui/src/panel_card.rs,crates/ui/src,crates/text/src/messages.rs` — `4796c5d`
 
 - `[x]` **U258** Panel edge banding picker instead of ComboBoxes and explicit material choice when adding banding
   Why: Edge, corner and ring banding rows use ComboBoxes over every catalogue banding, and Add
