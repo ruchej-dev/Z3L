@@ -47,21 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U255** Panel card live validation: show profile, corner and machining input bounds before Apply
-  Why: ProfileWindow fields use a global MAX_THICKNESS_MM range and check top+bottom against
-   thickness only in commit; CornerWindow checks only positive_length; machining fields show
-   geometry limits only after a refused dispatch, so the maker learns the limit after Apply.
-  Shape: Add live bounds and inline mistakes before Apply in the panel card: ProfileWindow
-   ranges/checks from panel last_known_thickness and top+bottom or incompatible Shift;
-   CornerWindow shows the maximum radius/chamfer derived from the adjacent sides;
-   Fasten/Cutout/Groove/Milling fields explain their geometry bounds before dispatch, without
-   removing model/command validation. Keep the existing shared Scrub/message widgets and
-   document schema unchanged. Depends on X176 for coherent profile messages.
-  Done: UI tests prove an oversized corner radius/chamfer and a profile radius sum over
-   thickness show a readable message before Apply without dispatching a command; the field/hint
-   states the limit; model refusals remain; ui-rules and UI tests green; cargo xtask ci
-   --changed green; committed in stream/core.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/machining/groove.rs,crates/ui/src/machining/milling.rs,crates/text/src/messages.rs`
 - `[ ]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
   Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
    exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
@@ -423,6 +408,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U255** Panel card live validation: show profile, corner and machining input bounds before Apply
+  Why: ProfileWindow fields use a global MAX_THICKNESS_MM range and check top+bottom against
+   thickness only in commit; CornerWindow checks only positive_length; machining fields show
+   geometry limits only after a refused dispatch, so the maker learns the limit after Apply.
+  Shape: Add live bounds and inline mistakes before Apply in the panel card: ProfileWindow
+   ranges/checks from panel last_known_thickness and top+bottom or incompatible Shift;
+   CornerWindow shows the maximum radius/chamfer derived from the adjacent sides;
+   Fasten/Cutout/Groove/Milling fields explain their geometry bounds before dispatch, without
+   removing model/command validation. Keep the existing shared Scrub/message widgets and
+   document schema unchanged. Depends on X176 for coherent profile messages.
+  Done: UI tests prove an oversized corner radius/chamfer and a profile radius sum over
+   thickness show a readable message before Apply without dispatching a command; the field/hint
+   states the limit; model refusals remain; ui-rules and UI tests green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/machining/groove.rs,crates/ui/src/machining/milling.rs,crates/text/src/messages.rs` — `891e401`
 
 - `[x]` **Y82** Честная база сравнения и бенчмарк финального рендера
   Why: сравнение Z3L↔Blender было некорректным: разные разрешения (1440×810 vs 1920×1080),

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The panel card now shows geometry limits and inline mistakes before Apply: profile radii are capped by the panel thickness and a radius sum over it is named in place, corner radius and chamfer limits are derived from the adjacent sides, and cutout, groove, milling and fastener fields state their core, thickness, end and cutter bounds, mark invalid inputs and dispatch nothing until the value is valid (U255).
+
 - The final render reports wall, GPU and CPU time plus build, trace and denoise phases in `z3l render` and per variant in `render-batch` metadata, and a checked-in parity baseline fixes the same 1920x1080, 512-sample, 12-bounce, clamp-10 scene and settings for reproducible Z3L-to-Blender comparison; measured throughput runs 734k to 950k samples/s across 8 to 64 samples (Y82).
 
 - A single-radius end profile now derives its shift from the entered face (bottom-only goes to face B, top-only to face A), the panel card shows the derived face and keeps Shift editable only when both radii are set, and a profile that cannot be built is reported in Diagnostics instead of making the panel disappear (X176).
