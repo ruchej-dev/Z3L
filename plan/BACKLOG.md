@@ -100,29 +100,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **K32** Mesh export writer: deterministic GLB and STL from evaluated document geometry with unit and axis conversion
-  Why: There is import of STL and GLB in crates/import and an order-package export in
-   crates/export, but no mesh export, while K3 has exp3d stl/gltf and other exchange output;
-   the owner wants scene and selection geometry export in glTF/GLB and STL. This exports
-   derived triangle geometry only — parameters and history are not preserved.
-  Shape: Add a deterministic mesh writer module in crates/export fed by the existing evaluated
-   document geometry from mesh/kernel evaluation (all panels, contours, bends, edge treatments,
-   machining and cutouts that produce geometry, not just visible primitives): binary glTF
-   (.glb) in metres, Y-up, with node names/transforms and basic materials where available,
-   embedded binary chunk with no external .bin; STL in millimetres, Z-up, supporting ASCII and
-   binary or one explicitly documented format. Convert units and axes once at the writer
-   boundary (document micrometres Z-up -> GLB metres Y-up with correct node matrices/world
-   transforms; STL millimetres Z-up); emit normals and triangles, readable errors without
-   panics, atomic write with an explicit overwrite rule and byte-identical output for the same
-   document. Add round-trip tests through crates/import for panels/scenes in both formats
-   checking bounds, units, axes, triangles, plus unit-conversion tests and refusal tests.
-  Done: GLB and STL writers produce valid deterministic triangles from evaluated panel/body
-   geometry with normals, names and basic materials where applicable, embedded GLB buffers,
-   correct micrometre-to-metre and Z-up-to-Y-up conversions, and atomic overwrite-safe writes;
-   round-trip tests through crates/import match bounds, units, axes and triangle counts;
-   refusal tests cover missing geometry and bad input; existing export/import tests stay green;
-   cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/export/src,crates/mesh/src,app/src/scene_build.rs,crates/import/src,app/tests`
 - `[ ]` **K33** Mesh export CLI and File menu: z3l export-mesh and scene or selection export in the interface
   Why: The mesh writer needs a headless and a visible way to export geometry; the command line
    has no export-mesh command and the File menu has no export action for the scene or
@@ -146,6 +123,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **K32** Mesh export writer: deterministic GLB and STL from evaluated document geometry with unit and axis conversion
+  Why: There is import of STL and GLB in crates/import and an order-package export in
+   crates/export, but no mesh export, while K3 has exp3d stl/gltf and other exchange output;
+   the owner wants scene and selection geometry export in glTF/GLB and STL. This exports
+   derived triangle geometry only — parameters and history are not preserved.
+  Shape: Add a deterministic mesh writer module in crates/export fed by the existing evaluated
+   document geometry from mesh/kernel evaluation (all panels, contours, bends, edge treatments,
+   machining and cutouts that produce geometry, not just visible primitives): binary glTF
+   (.glb) in metres, Y-up, with node names/transforms and basic materials where available,
+   embedded binary chunk with no external .bin; STL in millimetres, Z-up, supporting ASCII and
+   binary or one explicitly documented format. Convert units and axes once at the writer
+   boundary (document micrometres Z-up -> GLB metres Y-up with correct node matrices/world
+   transforms; STL millimetres Z-up); emit normals and triangles, readable errors without
+   panics, atomic write with an explicit overwrite rule and byte-identical output for the same
+   document. Add round-trip tests through crates/import for panels/scenes in both formats
+   checking bounds, units, axes, triangles, plus unit-conversion tests and refusal tests.
+  Done: GLB and STL writers produce valid deterministic triangles from evaluated panel/body
+   geometry with normals, names and basic materials where applicable, embedded GLB buffers,
+   correct micrometre-to-metre and Z-up-to-Y-up conversions, and atomic overwrite-safe writes;
+   round-trip tests through crates/import match bounds, units, axes and triangle counts;
+   refusal tests cover missing geometry and bad input; existing export/import tests stay green;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/export/src,crates/mesh/src,app/src/scene_build.rs,crates/import/src,app/tests` — `b4c2f91`
 
 - `[x]` **Y89** Adaptive sampling: реальное раннее завершение сэмплов
   Why: замер Z3L линейный 64→128→256 spp; `retire` (MIN_SAMPLES=32, TARGET_RELATIVE_ERROR=
