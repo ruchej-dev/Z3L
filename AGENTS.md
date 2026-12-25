@@ -35,6 +35,14 @@ replaces it.
 
 Answering the next step has its own procedure (§1.1); it never re-derives the state from the code.
 
+**Owner scenes live at fixed paths; never search the filesystem for them.** The reference etalon scene is
+`/home/alx/projects/vibe-pro/z3l/local/scenes/etalon/etalon-scene.z3l` (its work copies are in
+`local/scenes/etalon/work/` and `etalon-render.png` is beside it). The owner's other working scenes are under
+`/home/alx/projects/vibe-pro/z3l/local/scenes/` (`72.z3l`, `kitchen-original-20261216.z3l`, `studio-work/`) and
+`/home/alx/Documents/Z3L/` (when the owner names a scene without a path, look there first: `still_life` is
+`/home/alx/Documents/Z3L/still_life.z3l`). Stream worktrees reach these paths by their absolute location; do not
+spend turns running `find` over `/home/alx` or `/tmp` looking for value fixtures or the etalon.
+
 **Ask the knowledge base before building.** `cargo xtask kb <words…>` is a deterministic lexical
 lookup over the generated index at `docs/knowledge/index.md`: every registered command id, class
 row, plan map row, ADR, domain chapter and skill carries a stable anchor, a source path and the
