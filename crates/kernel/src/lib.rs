@@ -24,12 +24,17 @@ use geom::{DVec2, DVec3, Frame, MeshData, triangulate_face};
 pub use geom::sweep::{SweepEnd, SweepEnds};
 use thiserror::Error;
 
+pub mod loft_surface;
 pub mod nurbs;
 pub mod polygon;
 pub mod surface;
 pub mod sweep_surface;
 
-pub use nurbs::{MAX_NURBS_DEGREE, MAX_NURBS_DIVISIONS, MAX_NURBS_GRID, NurbsSurface};
+pub use loft_surface::{
+    CoonsBoundary, DEFAULT_LOFT_SAMPLES, LoftContinuity, LoftContour, LoftOptions, LoftSurfaces, MAX_LOFT_CONTOURS,
+    MAX_LOFT_SAMPLES, MIN_LOFT_CONTOURS, MIN_LOFT_SAMPLES,
+};
+pub use nurbs::{MAX_NURBS_DEGREE, MAX_NURBS_DIVISIONS, MAX_NURBS_GRID, NurbsSurface, SurfaceJet};
 pub use polygon::{FillRule, extrusion_surfaces, normalize_profile};
 pub use surface::{ExtrusionSurfaces, PlanarSurface, RuledSurface};
 pub use sweep_surface::{BishopFrame, SweepSurfaces};
@@ -582,6 +587,32 @@ pub trait SolidKernel {
     /// and along the sweep's sampled frames. A closed trajectory repeats its first frame at the
     /// end, so the surface's two v boundaries meet seamlessly.
     fn sweep_surfaces(&self, profile: &Profile, sweep: &Sweep) -> Result<SweepSurfaces>;
+
+    /// Resamples one open or closed contour at uniform arc length.
+    ///
+    /// A closed contour returns `samples` points around the loop without repeating the first
+    /// point; an open contour returns `samples` points including both endpoints.
+    fn resample_contour(&self, contour: &LoftContour, samples: usize) -> Result<Vec<DVec3>>;
+
+    /// Aligns one sampled contour to a reference sample set.
+    ///
+    /// A closed ring is rotated to the cyclic shift with the smallest squared distance to the
+    /// reference; an open contour is reversed when running backwards pairs its points closer.
+    /// Both contours must hold the same number of points.
+    fn align_contour(&self, reference: &[DVec3], contour: &mut [DVec3], closed: bool) -> Result<()>;
+
+    /// Builds a smooth Coons/Gordon NURBS loft through ordered open or closed sections.
+    ///
+    /// Every contour is resampled by uniform arc length and seam-aligned to the previous one, then
+    /// interpolated in `v` with the requested continuity; closed contours are periodic in `u` and
+    /// receive a planar cap at each end.
+    fn loft_surfaces(&self, sections: &[LoftContour], options: &LoftOptions) -> Result<LoftSurfaces>;
+
+    /// Builds a bilinearly blended Coons surface through four boundary curves.
+    ///
+    /// The boundary curves are resampled to a common grid and the Coons grid is interpolated with
+    /// the requested smoothness, so the surface meets every boundary and stays smooth inside.
+    fn coons_surface(&self, boundary: &CoonsBoundary, continuity: LoftContinuity) -> Result<NurbsSurface>;
 
     /// Builds a body from a closed triangle mesh.
     ///
