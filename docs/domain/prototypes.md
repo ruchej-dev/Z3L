@@ -656,3 +656,15 @@ The minimal prototype mechanism needed for the drawer and door clause of ADR 026
 Not in Q3 (later tasks): rebuild by role (S9), dissolve (S10), the section selector (S12), the
 rules/tables interface (S14), the wardrobe golden (S15), the assistant assumptions report (S16),
 capture-by-example (S13) and the split rule.
+
+Q4 completes the workshop-catalogue path in the same mechanism:
+
+- a mechanism record is accepted without a class when the record carries none (the K3 catalogue
+  leaves every class empty); a classed record must still match the binding class;
+- a missing `extension` falls back to the record's `width` (then `length`, `depth`), and then to the
+  card's explicit `<role>_<property>` parameter (the built-in drawer's `runner_extension`); when no
+  value exists the refusal names the prototype, the mechanism record and the missing property;
+- the Prototypes window fills the board and mechanism from the active catalogue with searchable
+  pickers and real defaults (no starter ids `1-2`/`1-305`/`1-304`), shows a refusal at the top of the
+  window and in the status bar, and registers its surface, rows, fields and controls as UI targets
+  (`ui.surface.prototypes`, `ui.prototypes.*`).

@@ -895,27 +895,36 @@ impl App {
     /// tab — and a refusal goes back into the window, which keeps the fields the person typed. An
     /// external library is a folder the file manager chose and a connection written beside
     /// `library.json`; a standard record is read-only until it is copied into the workspace.
-    /// Draws the prototype window and performs the one act it asked for (Q3).
+    /// Draws the prototype window and performs the one act it asked for (Q3/Q4).
     fn prototype_window_frame(&mut self, ctx: &egui::Context) {
         if !self.prototype_window.is_open() {
             return;
         }
         let library = self.tabs.active().session.prototypes_shared();
         let skill_cards = self.tabs.active().session.skill_cards_shared();
+        let catalogue = self.tabs.active().session.catalogue_shared();
         let lang = self.settings.appearance.language.lang();
-        let Some(act) = self.prototype_window.show(ctx, &library, &skill_cards, lang) else {
+        let Some(act) = self.prototype_window.show(ctx, &library, &skill_cards, &catalogue, lang) else {
             return;
         };
+        let _ = self.apply_prototype_act(act, lang);
+    }
+
+    /// Performs one prototype-window act, mirroring every refusal in the window and status bar.
+    fn apply_prototype_act(&mut self, act: ui::prototype_window::Act, lang: text::Lang) -> Result<(), String> {
         match act {
             ui::prototype_window::Act::Save(prototype) => {
                 let Some(store) = self.settings_store.prototypes() else {
-                    self.prototype_window
-                        .refused(text::Message::PrototypesInvalid.with(lang, ["no workspace folder for prototypes"]));
-                    return;
+                    let sentence = text::Message::PrototypesInvalid.with(lang, ["no workspace folder for prototypes"]);
+                    self.prototype_window.refused(sentence.clone());
+                    self.failed(sentence.clone());
+                    return Err(sentence);
                 };
                 if let Err(error) = store.save(&prototype) {
-                    self.prototype_window.refused(error.to_string());
-                    return;
+                    let sentence = error.to_string();
+                    self.prototype_window.refused(sentence.clone());
+                    self.failed(sentence.clone());
+                    return Err(sentence);
                 }
                 match store.read() {
                     Ok(library) => {
@@ -924,15 +933,22 @@ impl App {
                             document.set_prototypes(Arc::clone(&library));
                         }
                         self.prototype_window.saved(&prototype.id);
+                        Ok(())
                     }
-                    Err(error) => self.prototype_window.refused(error.to_string()),
+                    Err(error) => {
+                        let sentence = error.to_string();
+                        self.prototype_window.refused(sentence.clone());
+                        self.failed(sentence.clone());
+                        Err(sentence)
+                    }
                 }
             }
             ui::prototype_window::Act::Instantiate { prototype, mechanism, parameters } => {
-                let document = self.tabs.active_mut();
-                let parent =
-                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id());
                 let mut params = serde_json::Map::new();
+                let parent = {
+                    let document = self.tabs.active();
+                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id())
+                };
                 params.insert("parent".to_owned(), serde_json::Value::from(parent.get()));
                 params.insert("prototype".to_owned(), serde_json::Value::from(prototype.clone()));
                 if let Some(item) = mechanism {
@@ -944,22 +960,43 @@ impl App {
                             params.insert("parameters".to_owned(), value);
                         }
                         Err(error) => {
-                            self.prototype_window.refused(error.to_string());
-                            return;
+                            let sentence = error.to_string();
+                            self.prototype_window.refused(sentence.clone());
+                            self.failed(sentence.clone());
+                            return Err(sentence);
                         }
                     }
                 }
-                if let Err(error) = document.instantiate_prototype(&serde_json::Value::Object(params)) {
-                    self.prototype_window.refused(error);
+                let result = self.tabs.active_mut().instantiate_prototype(&serde_json::Value::Object(params));
+                match result {
+                    Ok(()) => {
+                        self.tabs.active_mut().last_error = None;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        self.prototype_window.refused(error.clone());
+                        self.failed(error.clone());
+                        Err(error)
+                    }
                 }
             }
             ui::prototype_window::Act::BuildCard { card } => {
-                let document = self.tabs.active_mut();
-                let parent =
-                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id());
+                let parent = {
+                    let document = self.tabs.active();
+                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id())
+                };
                 let params = serde_json::json!({"parent": parent, "card": card});
-                if let Err(error) = document.build_skill_card(&params) {
-                    self.prototype_window.refused(error);
+                let result = self.tabs.active_mut().build_skill_card(&params);
+                match result {
+                    Ok(()) => {
+                        self.tabs.active_mut().last_error = None;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        self.prototype_window.refused(error.clone());
+                        self.failed(error.clone());
+                        Err(error)
+                    }
                 }
             }
         }
@@ -2948,6 +2985,18 @@ impl App {
                     serde_json::json!({"surface": "materials", "open": true}),
                 );
             }
+            ids::SURFACE_PROTOTYPES => {
+                let library = self.tabs.active().session.prototypes_shared();
+                let catalogue = self.tabs.active().session.catalogue_shared();
+                self.prototype_window.open(&library, &catalogue);
+                return self.target_answer(
+                    action,
+                    ids::SURFACE_PROTOTYPES,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "prototypes", "open": true}),
+                );
+            }
             ids::SURFACE_RENDER => {
                 self.tabs.active_mut().render_open = true;
                 return self.target_answer(
@@ -3191,6 +3240,60 @@ impl App {
                     serde_json::json!({"control": "settings_done"}),
                 );
             }
+            "ui.prototypes.control.new" => {
+                self.prototype_window.new_draft();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "prototypes_new"}),
+                );
+            }
+            "ui.prototypes.control.duplicate" => {
+                let library = self.tabs.active().session.prototypes_shared();
+                self.prototype_window.duplicate_draft(&library, lang);
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "prototypes_duplicate"}),
+                );
+            }
+            "ui.prototypes.control.instantiate" => {
+                let library = self.tabs.active().session.prototypes_shared();
+                let Some(act) = self.prototype_window.instantiate_selected(&library, lang) else {
+                    let reason = self.prototype_window.status().unwrap_or("the prototype card is invalid").to_owned();
+                    return mcp::Answer::refused(reason);
+                };
+                return match self.apply_prototype_act(act, lang) {
+                    Ok(()) => self.target_answer(
+                        action,
+                        id,
+                        assistant_ui::FeedbackKind::Click,
+                        None,
+                        serde_json::json!({"control": "prototypes_instantiate"}),
+                    ),
+                    Err(error) => mcp::Answer::refused(error),
+                };
+            }
+            "ui.prototypes.control.save" => {
+                let Some(act) = self.prototype_window.save_act() else {
+                    let reason = self.prototype_window.status().unwrap_or("the prototype draft is invalid").to_owned();
+                    return mcp::Answer::refused(reason);
+                };
+                return match self.apply_prototype_act(act, lang) {
+                    Ok(()) => self.target_answer(
+                        action,
+                        id,
+                        assistant_ui::FeedbackKind::Click,
+                        None,
+                        serde_json::json!({"control": "prototypes_save"}),
+                    ),
+                    Err(error) => mcp::Answer::refused(error),
+                };
+            }
             "ui.render.back" => {
                 self.tabs.active_mut().render_open = false;
                 return self.target_answer(
@@ -3202,6 +3305,19 @@ impl App {
                 );
             }
             _ => {}
+        }
+        if let Some(card_id) = id.strip_prefix("ui.prototypes.control.build_card.") {
+            let act = ui::prototype_window::Act::BuildCard { card: card_id.to_owned() };
+            return match self.apply_prototype_act(act, lang) {
+                Ok(()) => self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "prototypes_build_card", "card": card_id}),
+                ),
+                Err(error) => mcp::Answer::refused(error),
+            };
         }
         if let Some(id) = id.strip_prefix("ui.materials.row.") {
             let Some(value) = id.parse::<u32>().ok().and_then(materials::MaterialId::new) else {
@@ -3343,6 +3459,19 @@ impl App {
         if let Some(refusal) = self.guarded_target(&target) {
             return refusal;
         }
+        if id.starts_with("ui.prototypes.field.") {
+            if !self.prototype_window.type_target(id, &text) {
+                return mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]));
+            }
+            let action = text::Message::UiActionTypeTarget.with(lang, [id.to_owned(), text.clone()]);
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Type,
+                Some(text.clone()),
+                serde_json::json!({"text": text}),
+            );
+        }
         match id {
             ids::FIELD_ASSISTANT_INPUT => {
                 self.assistant_open = true;
@@ -3409,6 +3538,21 @@ impl App {
                 assistant_ui::FeedbackKind::Navigate,
                 None,
                 serde_json::json!({"selection": selected}),
+            );
+        }
+        if let Some(prototype_id) = id.strip_prefix("ui.prototypes.row.") {
+            let library = self.tabs.active().session.prototypes_shared();
+            let catalogue = self.tabs.active().session.catalogue_shared();
+            if library.get(prototype_id).is_none() {
+                return self.missing_target(id);
+            }
+            self.prototype_window.select_prototype(prototype_id, &library, &catalogue);
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Navigate,
+                None,
+                serde_json::json!({"prototype": prototype_id}),
             );
         }
         if let Some(raw) = id.strip_prefix("ui.tree.node.") {
@@ -5844,7 +5988,8 @@ impl App {
         }
         if prototype_open {
             let library = self.tabs.active().session.prototypes_shared();
-            self.prototype_window.open(&library);
+            let catalogue = self.tabs.active().session.catalogue_shared();
+            self.prototype_window.open(&library, &catalogue);
         }
         if let Some(action) = header_action {
             self.handle_header_action(action, ui.ctx());
@@ -6233,6 +6378,52 @@ mod tests {
             "a measured strip is the band whatever its nominal height was"
         );
     }
+    #[test]
+    fn a_prototype_card_from_an_unclassified_k3_catalogue_creates_the_drawer() {
+        let mm = |value: i64| units::Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = catalog::Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", mm(18))
+            .component(4816, "Направляющая левая", (mm(46), mm(397), mm(44)), "")
+            .catalogue()
+            .expect("the K3-like catalogue builds");
+        let library = catalog::PrototypeLibrary::built_in();
+        let mut window = ui::prototype_window::PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        let act = window.instantiate_selected(&library, text::Lang::En).expect("the card act");
+        let ui::prototype_window::Act::Instantiate { prototype, mechanism, parameters } = act else {
+            panic!("the card builds an instantiate act");
+        };
+        let root =
+            model::Container::new(model::Id::new(1).expect("a root"), "Root", model::Placement::IDENTITY, Vec::new());
+        let project = model::Project::new(root).expect("an empty project");
+        let mut session =
+            engine::Session::with_directory(project, catalogue).with_prototypes(std::sync::Arc::new(library));
+        let parent = session.project().root().id();
+        let mut params = serde_json::json!({
+            "parent": parent,
+            "prototype": prototype,
+            "parameters": parameters,
+        });
+        if let Some(item) = mechanism {
+            params["mechanism"] = serde_json::Value::from(item.to_string());
+        }
+        let created = session
+            .dispatch(engine::PROTOTYPE_INSTANTIATE_ID, &params)
+            .expect("the card creates the drawer from the real catalogue records")
+            .created_id()
+            .expect("a created root");
+        let container = session.project().container(created).expect("the drawer assembly");
+        let side = container
+            .children()
+            .iter()
+            .find_map(|node| match node {
+                model::Node::Panel(panel) if panel.name() == "Drawer side L" => Some(panel.nominal_size().length()),
+                _ => None,
+            })
+            .expect("the left side panel");
+        assert_eq!(side, mm(397), "the K3 runner's width fallback drove the box depth");
+    }
+
     #[test]
     fn a_new_prototype_written_to_the_workshop_library_is_used_without_a_code_change() {
         let dir = std::env::temp_dir().join(format!("z3l-q3-auth-{}", std::process::id()));
