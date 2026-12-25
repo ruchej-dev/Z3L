@@ -24,16 +24,20 @@ use geom::{DVec2, DVec3, Frame, MeshData, triangulate_face};
 pub use geom::sweep::{SweepEnd, SweepEnds};
 use thiserror::Error;
 
+pub mod adaptive;
 pub mod loft_surface;
+pub mod mesh_clean;
 pub mod nurbs;
 pub mod polygon;
 pub mod surface;
 pub mod sweep_surface;
 
+pub use adaptive::{AdaptiveMeshOptions, MAX_ADAPTIVE_VERTICES, tessellate_surface_adaptive};
 pub use loft_surface::{
     CoonsBoundary, DEFAULT_LOFT_SAMPLES, LoftContinuity, LoftContour, LoftOptions, LoftSurfaces, MAX_LOFT_CONTOURS,
     MAX_LOFT_SAMPLES, MIN_LOFT_CONTOURS, MIN_LOFT_SAMPLES,
 };
+pub use mesh_clean::{MeshCleanOptions, MeshCleanReport, clean_triangles};
 pub use nurbs::{MAX_NURBS_DEGREE, MAX_NURBS_DIVISIONS, MAX_NURBS_GRID, NurbsSurface, SurfaceJet};
 pub use polygon::{FillRule, extrusion_surfaces, normalize_profile};
 pub use surface::{ExtrusionSurfaces, PlanarSurface, RuledSurface};

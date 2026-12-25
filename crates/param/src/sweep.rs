@@ -275,6 +275,28 @@ mod tests {
         assert_eq!(mesh.vertex_count(), 5 * 3);
         assert_eq!(mesh.triangle_count(), 4 * 2 * 2);
 
+        // The curvature-adaptive tessellation of the same sweep surface returns a valid mesh
+        // whose vertices stay on the surface and whose indices are all in range.
+        let adaptive = side.tessellate_adaptive(0.05).expect("adaptive side surface");
+        assert!(adaptive.triangle_count() >= 2);
+        assert_eq!(adaptive.positions.len(), adaptive.normals.len());
+        assert_eq!(adaptive.indices.len(), adaptive.triangle_count() * 3);
+        let vertices = u32::try_from(adaptive.positions.len()).expect("vertex count fits");
+        assert!(adaptive.indices.iter().all(|index| *index < vertices));
+        assert!(adaptive.positions.iter().flatten().all(|value| value.is_finite()));
+        assert!(adaptive.normals.iter().flatten().all(|value| value.is_finite()));
+        for (u, v) in [(u0, v0), (u1, v0), (u1, v1), (u0, v1)] {
+            let expected = side.point(u, v);
+            assert!(
+                adaptive.positions.iter().any(|position| {
+                    (f64::from(position[0]) - expected.x).abs() < 1.0e-3
+                        && (f64::from(position[1]) - expected.y).abs() < 1.0e-3
+                        && (f64::from(position[2]) - expected.z).abs() < 1.0e-3
+                }),
+                "the domain corner ({u}, {v}) is a mesh vertex"
+            );
+        }
+
         // Bishop frames are available through the same port for a curved trajectory.
         let curved = vec![
             geom::DVec3::ZERO,
