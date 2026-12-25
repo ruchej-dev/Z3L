@@ -768,6 +768,52 @@ pub fn warn(ui: &egui::Ui) -> Color32 {
     ui.visuals().warn_fg_color
 }
 
+/// The semantic X axis ink of a transform handle at rest, in the active variant.
+///
+/// The three axes keep red, green and blue so a maker reads the handle without a label; the
+/// light variant deepens them so they hold contrast on paper (U263).
+pub fn gizmo_x_ink(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(232, 80, 80) } else { Color32::from_rgb(178, 38, 38) }
+}
+
+/// The semantic Y axis ink of a transform handle at rest, in the active variant.
+pub fn gizmo_y_ink(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(92, 204, 116) } else { Color32::from_rgb(28, 122, 54) }
+}
+
+/// The semantic Z axis ink of a transform handle at rest, in the active variant.
+pub fn gizmo_z_ink(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(92, 140, 255) } else { Color32::from_rgb(32, 86, 190) }
+}
+
+/// The neutral rest ink of a centre or plane handle: a quiet value above the palette's dim ink.
+pub fn gizmo_rest_ink(ui: &egui::Ui) -> Color32 {
+    mix(text_dim(ui), text(ui), 35)
+}
+
+/// A handle under the pointer: its rest ink lifted toward the primary text ink.
+///
+/// The hue of the handle stays readable while the lift says the pointer owns it; the active ink
+/// is the theme's action accent instead, so hover and drag are two distinct states (U263).
+pub fn gizmo_hover_ink(ui: &egui::Ui, rest: Color32) -> Color32 {
+    mix(rest, text(ui), 40)
+}
+
+/// The handle being dragged: the action accent of the active palette.
+pub fn gizmo_active_ink(ui: &egui::Ui) -> Color32 {
+    accent(ui)
+}
+
+/// The rest ink of an axis label beside its handle.
+pub fn gizmo_label_ink(ui: &egui::Ui) -> Color32 {
+    mix(text(ui), text_dim(ui), 20)
+}
+
+/// Another handle while one is dragged: the same ink faded so the active one owns the eye.
+pub fn gizmo_muted_ink(ink: Color32) -> Color32 {
+    at_opacity(ink, 38)
+}
+
 /// The ink of a guide the active theme draws: a bracket, a work plane, a crosshair.
 ///
 /// A guide is the program's own help over the model, so it is one warm amber that never takes the
@@ -1538,6 +1584,58 @@ mod tests {
         const { assert!(REFERENCE_DOT * 0.5 < REFERENCE_DOT_LIGHT) };
         const { assert!(REFERENCE_DOT * 2.0 < HELPER_STROKE) };
         const { assert!(REFERENCE_SPACING > REFERENCE_DOT * 2.0) };
+    }
+
+    #[test]
+    fn gizmo_inks_read_and_hover_differs_from_active_in_both_variants() {
+        // U263: the free-move handles keep their semantic axis inks on both workspaces, while
+        // hover (lifted rest ink) and the dragged state (the action accent) are two distinct inks.
+        for preset in ThemePreset::ALL {
+            for dark in [true, false] {
+                let name = format!("{preset:?} {}", if dark { "dark" } else { "light" });
+                let ctx = egui::Context::default();
+                let preference = if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
+                install_with(&ctx, preference, preset, None);
+                let mut inks = [Color32::TRANSPARENT; 8];
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let rest = gizmo_rest_ink(ui);
+                    inks = [
+                        gizmo_x_ink(ui),
+                        gizmo_y_ink(ui),
+                        gizmo_z_ink(ui),
+                        rest,
+                        gizmo_hover_ink(ui, rest),
+                        gizmo_active_ink(ui),
+                        gizmo_label_ink(ui),
+                        gizmo_muted_ink(rest),
+                    ];
+                });
+                output.drop_without_applying_deltas();
+                let [x, y, z, rest, hover, active, label, muted] = inks;
+                assert_ne!(x, y, "{name}: X and Y axes share an ink");
+                assert_ne!(y, z, "{name}: Y and Z axes share an ink");
+                assert_ne!(x, z, "{name}: X and Z axes share an ink");
+                assert_ne!(rest, hover, "{name}: hovering the centre changes nothing");
+                assert_ne!(hover, active, "{name}: hover and drag share an ink");
+                assert_ne!(rest, active, "{name}: dragging the centre changes nothing");
+                assert_ne!(label, rest, "{name}: the axis label has to read as its own ink");
+                assert_ne!(muted, rest, "{name}: fading another handle changes nothing");
+                let colors = if dark { SceneColors::DARK } else { SceneColors::LIGHT };
+                let board = scene_ink(colors.background);
+                for (ink, what, least) in [
+                    (x, "X axis", 3.0),
+                    (y, "Y axis", 3.0),
+                    (z, "Z axis", 3.0),
+                    (rest, "rest handle", 3.0),
+                    (hover, "hovered handle", 3.0),
+                    (active, "active handle", 3.0),
+                    (label, "axis label", 4.5),
+                ] {
+                    let ratio = contrast_ratio(ink, board);
+                    assert!(ratio >= least, "{name}: {what} is {ratio:.2}:1 on the workspace, under {least}:1");
+                }
+            }
+        }
     }
 
     #[test]

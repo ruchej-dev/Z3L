@@ -277,8 +277,8 @@ messages! {
     Object = ["Object", "Объект"],
     SelectHint = ["Select: a click picks, a drag draws a band", "Выбор: щелчок выбирает, перетаскивание рисует рамку"],
     MoveHint = [
-        "Move freely: the pointer's own distance, no snapping",
-        "Двигать свободно: расстояние по указателю, без привязок"
+        "Move freely: drag an axis arrow, a plane square between axes or the centre; no surface snapping",
+        "Двигать свободно: тяните стрелку оси, квадрат плоскости или центр; без привязки к поверхностям"
     ],
     ObjectHint = [
         "Move a body: click to take it, move the pointer, click to put it down; it stops at another body",

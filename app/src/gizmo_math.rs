@@ -15,7 +15,7 @@ use engine::{Dimension, NodeRules};
 use geom::{Contact, DMat4, DQuat, DVec2, DVec3};
 use model::{Id, MoveAxis, MoveSettings, Placement, Project, Sight};
 use scene::{Camera, MAX_PITCH, MIN_PITCH, Projection, Ray};
-use ui::{Orientation, TransformMode};
+use ui::{Orientation, TransformMode, theme};
 use units::{Degrees, Length};
 
 /// Radius inside which a pointer hits a handle, in points: the largest a handle may have.
@@ -34,6 +34,28 @@ const MIN_HIT_RADIUS: f32 = 2.5;
 /// still answers a pointer close to the pivot.
 const ORIGIN_DEAD_ZONE_FRACTION: f32 = 0.15;
 const MAX_ORIGIN_DEAD_ZONE: f32 = 10.0;
+
+/// The visible radius of the free-move centre handle, as a share of the handle length.
+const CENTRE_RADIUS_FRACTION: f32 = 0.07;
+const MIN_CENTRE_RADIUS: f32 = 2.0;
+const MAX_CENTRE_RADIUS: f32 = 4.5;
+
+/// Slack around the centre handle's visible circle that still starts a drag.
+const CENTRE_HIT_PADDING: f32 = 2.5;
+
+/// How far along both screen axes a plane square sits from the pivot, as a share of the handle
+/// length, with a floor that keeps it clear of the centre handle at the smallest handle.
+const PLANE_OFFSET_FRACTION: f32 = 0.30;
+const MIN_PLANE_OFFSET: f32 = 7.5;
+
+/// The half-size of a plane square and its hit slack.
+const PLANE_HALF_FRACTION: f32 = 0.07;
+const MIN_PLANE_HALF: f32 = 2.0;
+const MAX_PLANE_HALF: f32 = 5.0;
+const PLANE_HIT_PADDING: f32 = 2.5;
+
+/// How near the projected axes may be to collinear before a plane square is not drawn.
+const PLANE_COLLINEAR_LIMIT: f32 = 0.12;
 
 /// The arrowhead's length as a share of a handle, bounded by these two values in points.
 const ARROW_LENGTH_FRACTION: f32 = 0.14;
@@ -135,6 +157,62 @@ impl Axis {
             Self::Z => Z_COLOR,
         }
     }
+
+    /// The theme ink of this axis for the active variant (U263).
+    pub(crate) fn ink(self, ui: &Ui) -> Color32 {
+        match self {
+            Self::X => theme::gizmo_x_ink(ui),
+            Self::Y => theme::gizmo_y_ink(ui),
+            Self::Z => theme::gizmo_z_ink(ui),
+        }
+    }
+
+    /// The two axes a plane handle normal to this axis moves along, in [`Axis::index`] order.
+    pub(crate) const fn plane_pair(self) -> (Self, Self) {
+        match self {
+            Self::X => (Self::Y, Self::Z),
+            Self::Y => (Self::X, Self::Z),
+            Self::Z => (Self::X, Self::Y),
+        }
+    }
+}
+
+/// One handle the free translate gizmo draws and hit-tests (U263).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveHandle {
+    /// An arrow along one axis.
+    Axis(Axis),
+    /// The round handle at the pivot, moving in the view plane.
+    Centre,
+    /// A square between the pair of axes perpendicular to the named normal axis.
+    Plane(Axis),
+}
+
+impl MoveHandle {
+    /// The single axis this handle moves along, when it is an arrow.
+    pub(crate) const fn axis(self) -> Option<Axis> {
+        match self {
+            Self::Axis(axis) => Some(axis),
+            Self::Centre | Self::Plane(_) => None,
+        }
+    }
+}
+
+/// One projected free-move handle: its identity, its clickable point and its screen geometry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MoveHandleShape {
+    /// Which handle this is.
+    pub(crate) handle: MoveHandle,
+    /// Where a click on this handle lands: the axis arrow's 60 % point, the square centre or the pivot.
+    pub(crate) point: Pos2,
+    /// The projected pivot.
+    pub(crate) origin: Pos2,
+    /// The arrow tip, or the centre/square centre for the other two kinds.
+    pub(crate) tip: Pos2,
+    /// The axis screen direction; zero for the centre and plane handles.
+    pub(crate) direction: Vec2,
+    /// The visible radius of the centre handle or the half-size of a plane square.
+    pub(crate) half: f32,
 }
 
 /// The three axes a gizmo draws and drags in: the world's, or the piece's own.
@@ -1301,6 +1379,31 @@ fn axis_allowed(axes: [bool; 3], axis: Axis) -> bool {
     axes.get(axis.index()).copied().unwrap_or(true)
 }
 
+/// The screen directions of the axes a spec offers and projects, in [`Axis::index`] order.
+fn handle_directions(
+    camera: Camera,
+    viewport: egui::Rect,
+    origin_world: DVec3,
+    origin: Pos2,
+    spec: HandleSpec,
+) -> [Option<Vec2>; 3] {
+    let step = (camera.visible_height() * 0.01).max(1.0);
+    let mut directions = [None; 3];
+    for axis in Axis::ALL {
+        let direction = spec.frame.axis(axis);
+        if !axis_allowed(spec.axes, axis) || direction.dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
+            continue;
+        }
+        let Some(end) = screen_point(camera, viewport, origin_world + direction * step) else {
+            continue;
+        };
+        if let Some(index) = directions.get_mut(axis.index()) {
+            *index = screen_direction(end - origin);
+        }
+    }
+    directions
+}
+
 /// The projected handles of a gizmo at `origin_world`, skipping axes that point at the camera and
 /// the axes the class does not let change.
 ///
@@ -1312,17 +1415,10 @@ pub(crate) fn axis_handles(
     origin: Pos2,
     spec: HandleSpec,
 ) -> Vec<AxisHandle> {
-    let step = (camera.visible_height() * 0.01).max(1.0);
+    let directions = handle_directions(camera, viewport, origin_world, origin, spec);
     let mut handles = Vec::with_capacity(Axis::ALL.len());
     for axis in Axis::ALL {
-        let direction = spec.frame.axis(axis);
-        if !axis_allowed(spec.axes, axis) || direction.dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
-            continue;
-        }
-        let Some(end) = screen_point(camera, viewport, origin_world + direction * step) else {
-            continue;
-        };
-        let Some(direction) = screen_direction(end - origin) else {
+        let Some(direction) = directions.get(axis.index()).copied().flatten() else {
             continue;
         };
         handles.push(AxisHandle { axis, tip: origin + direction * spec.length.max(0.0), direction });
@@ -1355,6 +1451,142 @@ pub(crate) fn hit_axis(
         }
     }
     best.map(|(_, axis)| axis)
+}
+
+/// The visible radius of the centre handle for a handle of `length` points.
+fn centre_handle_radius(length: f32) -> f32 {
+    (length.max(0.0) * CENTRE_RADIUS_FRACTION).clamp(MIN_CENTRE_RADIUS, MAX_CENTRE_RADIUS)
+}
+
+/// How far along each of the pair's screen directions a plane square sits.
+fn plane_handle_offset(length: f32) -> f32 {
+    (length.max(0.0) * PLANE_OFFSET_FRACTION).max(MIN_PLANE_OFFSET)
+}
+
+/// The half-size of a plane square for a handle of `length` points.
+fn plane_handle_half(length: f32) -> f32 {
+    (length.max(0.0) * PLANE_HALF_FRACTION).clamp(MIN_PLANE_HALF, MAX_PLANE_HALF)
+}
+
+/// Every free-move handle projected around `origin_world` in screen space: the three plane squares,
+/// the axis arrows and the centre handle, in drawing order.
+///
+/// The drawing and the hit test read this one list, so the square a maker sees is the square a
+/// press grabs and the scale stays in points whatever the zoom (U263).
+pub(crate) fn move_handle_shapes(
+    camera: Camera,
+    viewport: egui::Rect,
+    origin_world: DVec3,
+    spec: HandleSpec,
+) -> Vec<MoveHandleShape> {
+    if !spec.axes.iter().any(|allowed| *allowed) {
+        return Vec::new();
+    }
+    let Some(origin) = screen_point(camera, viewport, origin_world) else {
+        return Vec::new();
+    };
+    if !viewport.expand(64.0).contains(origin) {
+        return Vec::new();
+    }
+    let directions = handle_directions(camera, viewport, origin_world, origin, spec);
+    let mut shapes = Vec::with_capacity(7);
+    let offset = plane_handle_offset(spec.length);
+    let half = plane_handle_half(spec.length);
+    for normal in Axis::ALL {
+        let (first, second) = normal.plane_pair();
+        let (Some(first_dir), Some(second_dir)) =
+            (directions.get(first.index()).copied().flatten(), directions.get(second.index()).copied().flatten())
+        else {
+            continue;
+        };
+        if (first_dir.x * second_dir.y - first_dir.y * second_dir.x).abs() < PLANE_COLLINEAR_LIMIT {
+            continue;
+        }
+        let at = origin + (first_dir + second_dir) * offset;
+        if !viewport.expand(64.0).contains(at) {
+            continue;
+        }
+        shapes.push(MoveHandleShape {
+            handle: MoveHandle::Plane(normal),
+            point: at,
+            origin,
+            tip: at,
+            direction: Vec2::ZERO,
+            half,
+        });
+    }
+    let length = spec.length.max(0.0);
+    for axis in Axis::ALL {
+        let Some(direction) = directions.get(axis.index()).copied().flatten() else {
+            continue;
+        };
+        let tip = origin + direction * length;
+        shapes.push(MoveHandleShape {
+            handle: MoveHandle::Axis(axis),
+            point: origin + direction * (length * 0.6),
+            origin,
+            tip,
+            direction,
+            half: 0.0,
+        });
+    }
+    shapes.push(MoveHandleShape {
+        handle: MoveHandle::Centre,
+        point: origin,
+        origin,
+        tip: origin,
+        direction: Vec2::ZERO,
+        half: centre_handle_radius(spec.length),
+    });
+    shapes
+}
+
+/// The free-move handle under `pointer`: the centre first, then the nearest plane square, then the
+/// nearest axis arrow. Returns `None` inside the viewport margin or over no handle.
+pub(crate) fn hit_move_handle(
+    camera: Camera,
+    viewport: egui::Rect,
+    origin_world: DVec3,
+    pointer: Pos2,
+    spec: HandleSpec,
+) -> Option<MoveHandle> {
+    let origin = screen_point(camera, viewport, origin_world)?;
+    if !viewport.expand(64.0).contains(origin) {
+        return None;
+    }
+    let shapes = move_handle_shapes(camera, viewport, origin_world, spec);
+    for shape in &shapes {
+        if shape.handle == MoveHandle::Centre && pointer.distance(shape.point) <= shape.half + CENTRE_HIT_PADDING {
+            return Some(MoveHandle::Centre);
+        }
+    }
+    let mut best_plane: Option<(f32, MoveHandle)> = None;
+    for shape in &shapes {
+        if matches!(shape.handle, MoveHandle::Plane(_)) {
+            let distance = pointer.distance(shape.point);
+            if distance <= shape.half + PLANE_HIT_PADDING && best_plane.is_none_or(|(nearest, _)| distance < nearest) {
+                best_plane = Some((distance, shape.handle));
+            }
+        }
+    }
+    if let Some((_, handle)) = best_plane {
+        return Some(handle);
+    }
+    let radius = hit_radius(spec.length);
+    let dead_zone = origin_dead_zone(spec.length);
+    let mut best_axis: Option<(f32, Axis)> = None;
+    for shape in &shapes {
+        let MoveHandle::Axis(axis) = shape.handle else {
+            continue;
+        };
+        let Some(distance) = distance_to_handle(pointer, shape.origin, shape.tip, dead_zone) else {
+            continue;
+        };
+        if distance <= radius && best_axis.is_none_or(|(nearest, _)| distance < nearest) {
+            best_axis = Some((distance, axis));
+        }
+    }
+    best_axis.map(|(_, axis)| MoveHandle::Axis(axis))
 }
 
 /// The axis a hand's travel names, for a tool that draws no handle.
@@ -1477,7 +1709,8 @@ fn distance_to_handle(point: Pos2, start: Pos2, end: Pos2, dead_zone: f32) -> Op
 /// Draws three axis handles at a world point.
 ///
 /// `hover` is the axis under the pointer and `active` the axis being dragged. While a drag is
-/// active the other axes fade, so the user can see which one owns the pointer.
+/// active the other axes fade, so the user can see which one owns the pointer. The inks come from
+/// the active theme, so both variants stay readable (U263).
 pub(crate) fn paint_axis_handles(
     ui: &Ui,
     viewport: egui::Rect,
@@ -1498,15 +1731,25 @@ pub(crate) fn paint_axis_handles(
     }
     let handles = axis_handles(camera, viewport, origin_world, origin, spec);
     let painter = ui.painter().with_clip_rect(viewport);
-    let center_tone = if active.is_some() { Color32::from_gray(140) } else { Color32::from_gray(220) };
+    let rest = theme::gizmo_rest_ink(ui);
+    let center_tone = if active.is_some() { theme::gizmo_muted_ink(rest) } else { rest };
     painter.circle_filled(origin, 3.0, center_tone);
+    let active_ink = theme::gizmo_active_ink(ui);
+    let label_ink = theme::gizmo_label_ink(ui);
 
     for handle in handles {
         let is_active = active == Some(handle.axis);
         let hovered = hover == Some(handle.axis);
-        let mut color = if is_active || hovered { ACTIVE_COLOR } else { handle.axis.color() };
+        let rest = handle.axis.ink(ui);
+        let mut color = if is_active {
+            active_ink
+        } else if hovered {
+            theme::gizmo_hover_ink(ui, rest)
+        } else {
+            rest
+        };
         if active.is_some() && !is_active {
-            color = color.gamma_multiply(0.4);
+            color = theme::gizmo_muted_ink(color);
         }
         let width = if is_active || hovered { 3.5 } else { 2.2 };
         painter.line_segment([origin, handle.tip], Stroke::new(width, color));
@@ -1522,13 +1765,137 @@ pub(crate) fn paint_axis_handles(
             Stroke::NONE,
         ));
         let label = handle.tip + handle.direction * (arrow + 3.0);
-        painter.text(
-            label,
-            Align2::CENTER_CENTER,
-            handle.axis.label(),
-            FontId::proportional(12.0),
-            if is_active || hovered { ACTIVE_COLOR } else { Color32::from_gray(230) },
-        );
+        let label_color = if is_active || hovered {
+            color
+        } else if active.is_some() {
+            theme::gizmo_muted_ink(label_ink)
+        } else {
+            label_ink
+        };
+        painter.text(label, Align2::CENTER_CENTER, handle.axis.label(), FontId::proportional(12.0), label_color);
+    }
+}
+
+/// Draws the free-move handles at a world point: three plane squares between the axis pairs, the
+/// axis arrows and the centre handle.
+///
+/// `hover` is the handle under the pointer and `active` the handle being dragged. Hover lifts the
+/// handle's ink toward the theme text; the active handle takes the action accent and the others
+/// fade, so hover and drag are visibly distinct in both themes (U263).
+pub(crate) fn paint_move_handles(
+    ui: &Ui,
+    viewport: egui::Rect,
+    camera: Camera,
+    origin_world: DVec3,
+    hover: Option<MoveHandle>,
+    active: Option<MoveHandle>,
+    spec: HandleSpec,
+) {
+    let shapes = move_handle_shapes(camera, viewport, origin_world, spec);
+    if shapes.is_empty() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(viewport);
+    let rest_neutral = theme::gizmo_rest_ink(ui);
+    let active_ink = theme::gizmo_active_ink(ui);
+    let label_ink = theme::gizmo_label_ink(ui);
+    let dimming = active.is_some();
+    let ink_for = |rest: Color32, hovered: bool, is_active: bool| {
+        if is_active {
+            active_ink
+        } else if hovered {
+            theme::gizmo_hover_ink(ui, rest)
+        } else if dimming {
+            theme::gizmo_muted_ink(rest)
+        } else {
+            rest
+        }
+    };
+
+    for shape in &shapes {
+        let MoveHandle::Plane(_) = shape.handle else {
+            continue;
+        };
+        let hovered = hover == Some(shape.handle);
+        let is_active = active == Some(shape.handle);
+        let ink = ink_for(rest_neutral, hovered, is_active);
+        let rect = egui::Rect::from_center_size(shape.point, Vec2::splat(shape.half * 2.0));
+        let fill = if is_active {
+            30
+        } else if hovered {
+            24
+        } else {
+            12
+        };
+        painter.rect_filled(rect, 1.0, theme::at_opacity(ink, fill));
+        let width = if is_active {
+            2.6
+        } else if hovered {
+            2.2
+        } else {
+            1.6
+        };
+        painter.rect_stroke(rect, 1.0, Stroke::new(width, ink), egui::StrokeKind::Inside);
+    }
+
+    let arrow = (spec.length.max(0.0) * ARROW_LENGTH_FRACTION).clamp(MIN_ARROW_LENGTH, MAX_ARROW_LENGTH);
+    for shape in &shapes {
+        let MoveHandle::Axis(axis) = shape.handle else {
+            continue;
+        };
+        let hovered = hover == Some(shape.handle);
+        let is_active = active == Some(shape.handle);
+        let rest = axis.ink(ui);
+        let color = ink_for(rest, hovered, is_active);
+        let width = if is_active {
+            3.5
+        } else if hovered {
+            3.0
+        } else {
+            2.2
+        };
+        painter.line_segment([shape.origin, shape.tip], Stroke::new(width, color));
+        let perpendicular = Vec2::new(-shape.direction.y, shape.direction.x);
+        let base = shape.tip - shape.direction * arrow;
+        painter.add(Shape::convex_polygon(
+            vec![shape.tip, base + perpendicular * (arrow * 0.45), base - perpendicular * (arrow * 0.45)],
+            color,
+            Stroke::NONE,
+        ));
+        let label = shape.tip + shape.direction * (arrow + 3.0);
+        let label_color = if is_active || hovered {
+            color
+        } else if dimming {
+            theme::gizmo_muted_ink(label_ink)
+        } else {
+            label_ink
+        };
+        painter.text(label, Align2::CENTER_CENTER, axis.label(), FontId::proportional(12.0), label_color);
+    }
+
+    if let Some(shape) = shapes.iter().find(|shape| shape.handle == MoveHandle::Centre) {
+        let hovered = hover == Some(MoveHandle::Centre);
+        let is_active = active == Some(MoveHandle::Centre);
+        let ink = ink_for(rest_neutral, hovered, is_active);
+        let fill = if is_active {
+            40
+        } else if hovered {
+            28
+        } else {
+            16
+        };
+        painter.circle_filled(shape.point, shape.half, theme::at_opacity(ink, fill));
+        let width = if is_active {
+            2.4
+        } else if hovered {
+            2.0
+        } else {
+            1.6
+        };
+        painter.circle_stroke(shape.point, shape.half, Stroke::new(width, ink));
+        if is_active || hovered {
+            painter.circle_filled(shape.point, 1.6, ink);
+        }
     }
 }
 
@@ -1818,6 +2185,86 @@ mod tests {
             hit_axis(camera, viewport(), origin_world, beyond, HandleSpec::world(ALL_AXES, 400.0)),
             Some(Axis::X),
             "the long handle reaches the same pointer, so drawing and picking share one length"
+        );
+    }
+
+    #[test]
+    fn free_move_draws_and_hits_the_centre_and_every_plane_square_at_every_handle_size() {
+        // U263: the three arrows keep their hits, a centre handle sits at the pivot and one square
+        // sits between each pair of axes; drawing and hit testing share one projected list.
+        let camera = Camera::default();
+        let origin_world = camera.target();
+        let origin = origin_screen(camera);
+        for length in [8.0, 56.0, 400.0] {
+            let spec = HandleSpec::world(ALL_AXES, length);
+            let shapes = move_handle_shapes(camera, viewport(), origin_world, spec);
+            let find = |handle: MoveHandle| shapes.iter().find(|shape| shape.handle == handle).copied();
+            let centre = find(MoveHandle::Centre).expect("a centre handle is drawn");
+            assert!((centre.point - origin).length() < 1.0e-3, "the centre handle sits on the pivot");
+            assert_eq!(hit_move_handle(camera, viewport(), origin_world, origin, spec), Some(MoveHandle::Centre));
+            for normal in Axis::ALL {
+                let shape = find(MoveHandle::Plane(normal))
+                    .unwrap_or_else(|| panic!("the plane normal to {normal:?} draws a square at {length}"));
+                assert_ne!(shape.point, origin, "the square sits away from the centre");
+                assert_eq!(
+                    hit_move_handle(camera, viewport(), origin_world, shape.point, spec),
+                    Some(MoveHandle::Plane(normal)),
+                    "the square at {length} grabs its own plane"
+                );
+                let axis = find(MoveHandle::Axis(normal))
+                    .unwrap_or_else(|| panic!("the arrow along {normal:?} draws at {length}"));
+                assert_eq!(
+                    hit_move_handle(camera, viewport(), origin_world, axis.point, spec),
+                    Some(MoveHandle::Axis(normal)),
+                    "the arrow along {normal:?} still grabs its axis at {length}"
+                );
+            }
+        }
+        assert!(
+            hit_move_handle(camera, viewport(), origin_world, origin + Vec2::new(300.0, 300.0), spec(ALL_AXES))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_view_aligned_axis_hides_its_arrow_and_the_two_planes_it_belongs_to() {
+        // Looking straight along Z, the Z arrow is unusable and the XY square is the only plane
+        // facing the eye; the two planes spanned by Z would collapse edge-on and are not drawn.
+        let mut camera = Camera::default();
+        camera.look_from(DVec3::Z);
+        let origin_world = camera.target();
+        let shapes = move_handle_shapes(camera, viewport(), origin_world, spec(ALL_AXES));
+        let present = |handle: MoveHandle| shapes.iter().any(|shape| shape.handle == handle);
+        assert!(!present(MoveHandle::Axis(Axis::Z)));
+        assert!(!present(MoveHandle::Plane(Axis::X)), "XZ/XY plane containing Z is edge-on");
+        assert!(!present(MoveHandle::Plane(Axis::Y)), "YZ plane containing Z is edge-on");
+        assert!(present(MoveHandle::Plane(Axis::Z)), "the XY plane faces the camera");
+        assert!(present(MoveHandle::Axis(Axis::X)) && present(MoveHandle::Axis(Axis::Y)));
+    }
+
+    #[test]
+    fn the_free_move_handles_keep_their_screen_size_when_the_view_zooms() {
+        // U263: the squares and centre are sized from the handle length in points, not from world
+        // millimetres, so zooming the camera does not make them grow or shrink on screen.
+        let mut near = Camera::default();
+        let mut far = Camera::default();
+        near.look_from(DVec3::new(1200.0, 1200.0, 900.0));
+        far.look_from(DVec3::new(4000.0, 4000.0, 3000.0));
+        let mut distances = Vec::new();
+        for camera in [near, far] {
+            let origin_world = camera.target();
+            let origin = origin_screen(camera);
+            let shapes = move_handle_shapes(camera, viewport(), origin_world, spec(ALL_AXES));
+            let centre = shapes.iter().find(|shape| shape.handle == MoveHandle::Centre).expect("centre");
+            let x = shapes.iter().find(|shape| shape.handle == MoveHandle::Axis(Axis::X)).expect("X arrow");
+            let plane = shapes.iter().find(|shape| shape.handle == MoveHandle::Plane(Axis::Z)).expect("XY square");
+            assert!((centre.half - 3.92).abs() < 0.05, "centre radius stays in points: {}", centre.half);
+            assert!((x.tip - origin).length() - TEST_HANDLE_LENGTH < 0.5, "arrow length stays in points");
+            distances.push((plane.point - origin).length());
+        }
+        assert!(
+            (distances[0] - distances[1]).abs() < 1.0e-3,
+            "the square keeps its screen distance at both zooms: {distances:?}"
         );
     }
 
