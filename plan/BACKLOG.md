@@ -112,22 +112,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U261** Panel card navigation: category counts, cross-links and a compact panel summary
-  Why: Nine panel card categories show no active-item counts, related settings are split across
-   Shape, Banding, Machining and Fasteners without cross-links, and empty sections look like
-   filled ones, making it hard for a maker to see what is already set on a panel.
-  Shape: Add active counts or badges and tooltips to the category strip and headers for
-   profiles, bandings, machining and fasteners (hidden or quiet at zero), add cross-links from
-   shape/edge rows to the related banding/profile category and from banding rows to a
-   conflicting profile/bevel, and show a compact read-only panel summary (size, material,
-   thickness, bandings, treatments) in Dimensions/Shape; keep Diagnostics hidden when empty and
-   add no document fields. Depends on the picker tasks as useful but not required; follow the
-   ui-design audit and update the surface notes.
-  Done: UI tests prove counts match real records and hide at zero, a cross-link opens the
-   target category, the summary reads only current values, Diagnostics stays hidden when empty,
-   existing panel_card tests and ui-rules stay green, and both-theme verification is recorded;
-   cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references`
 - `[ ]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
   Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
    Add panel and Add accessory; the owner also questions what Create fitting means in the
@@ -208,6 +192,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U261** Panel card navigation: category counts, cross-links and a compact panel summary
+  Why: Nine panel card categories show no active-item counts, related settings are split across
+   Shape, Banding, Machining and Fasteners without cross-links, and empty sections look like
+   filled ones, making it hard for a maker to see what is already set on a panel.
+  Shape: Add active counts or badges and tooltips to the category strip and headers for
+   profiles, bandings, machining and fasteners (hidden or quiet at zero), add cross-links from
+   shape/edge rows to the related banding/profile category and from banding rows to a
+   conflicting profile/bevel, and show a compact read-only panel summary (size, material,
+   thickness, bandings, treatments) in Dimensions/Shape; keep Diagnostics hidden when empty and
+   add no document fields. Depends on the picker tasks as useful but not required; follow the
+   ui-design audit and update the surface notes.
+  Done: UI tests prove counts match real records and hide at zero, a cross-link opens the
+   target category, the summary reads only current values, Diagnostics stays hidden when empty,
+   existing panel_card tests and ui-rules stay green, and both-theme verification is recorded;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references` — `ba5012e`
 
 - `[x]` **Y88** Clamp/firefly и бюджет bounce как у эталона
   Why: Z3L рендерил 24 bounce и clamp 0 (потолок 1e6), из-за чего fireflies вокруг окна не

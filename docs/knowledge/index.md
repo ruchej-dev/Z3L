@@ -373,6 +373,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:order-package` | map | Order package | `plan/map.md` |
 | `map:origin-and-pivot` | map | Origin and pivot | `plan/map.md` |
 | `map:overlay-inks-of-a-working-copy` | map | Overlay inks of a working copy | `plan/map.md` |
+| `map:panel-card-navigation` | map | Panel card navigation | `plan/map.md` |
 | `map:panel-card-ui` | map | Panel card UI | `plan/map.md` |
 | `map:panel-commands` | map | Panel commands | `plan/map.md` |
 | `map:panel-core-geometry` | map | Panel core geometry | `plan/map.md` |

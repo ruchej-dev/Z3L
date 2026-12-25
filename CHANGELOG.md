@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The selected panel's card now shows active item counts as badges on the nine category cells and as counted family and Shape section headers with tooltips, hidden when zero; conflict sentences cross-link Shape to Banding and Banding to Shape without editing the document, and Dimensions and Shape show a compact read-only summary of size, material, thickness, bandings and treatments; Diagnostics stays hidden while empty and all strings are localized in EN and RU (U261).
+
 - Final renders now default to the reference profile: 12 total bounces split into 6 diffuse, 8 glossy and 12 transmission, plus an indirect radiance clamp of 10 on the indirect sum while direct light and the separate total sample clamp stay unclamped; the parity benchmark's 32-sample trace time falls about half (14.78 s to 7.19 s, 4.3M to 8.5M samples/s) and bright specks drop from 2191 to 1906 on the 640x360 32-sample probe while matching the reference look; the Render place presets use 12 bounces, the CLI accepts `--diffuse-bounces`, `--glossy-bounces`, `--transmission-bounces` and `--indirect-clamp`, and saved metadata records the profile (Y88, ADR 0420).
 
 - File format: render images and `render-batch` metadata now embed render metadata version 5 with diffuse, glossy and transmission bounce limits and indirect clamp fields, and version-4 render metadata records are refused by name (Y88, ADR 0096).
