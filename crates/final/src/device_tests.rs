@@ -7775,3 +7775,379 @@ fn the_entry_point_resumes_after_a_post_only_settings_change_and_reports_the_new
     assert_eq!(reused.samples_taken(), 32);
     assert_eq!(reused.raw().linear(), resumed.raw().linear(), "the kept sums are reused");
 }
+
+/// A source quad and three members, two of them turned, so the instance transform and the four
+/// instances of one shared template are all exercised (Y84).
+fn rt_instanced_frame() -> SceneFrame {
+    let mesh = quad(100.0);
+    let source_transform = DMat4::from_translation(DVec3::new(5.0, -7.0, 20.0));
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(id(1), Arc::clone(&mesh), source_transform, [0.5, 0.5, 0.5, 1.0]));
+    let members = [
+        DMat4::from_translation(DVec3::new(200.0, 40.0, 30.0)),
+        DMat4::from_translation(DVec3::new(-150.0, -80.0, 10.0))
+            * DMat4::from_quat(DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+        DMat4::from_translation(DVec3::new(0.0, 250.0, -50.0)) * DMat4::from_quat(DQuat::from_rotation_x(0.4)),
+    ];
+    for (index, transform) in members.iter().enumerate() {
+        frame.push(
+            Drawable::new(id(index as u64 + 2), Arc::clone(&mesh), *transform, [0.5, 0.5, 0.5, 1.0])
+                .with_geometry_source(id(1)),
+        );
+    }
+    frame
+}
+
+/// The nearest hit over the CPU BVH's instances, carrying the instance and face ids the RT scene
+/// must answer with, plus the world point the barycentrics describe.
+#[allow(clippy::type_complexity)]
+fn expected_rt_hit(bvh: &crate::Bvh, origin: DVec3, direction: DVec3) -> Option<(usize, usize, f64, f64, f64, DVec3)> {
+    crate::Ray::new(origin, direction)?;
+    let mut best: Option<(usize, usize, f64, f64, f64, DVec3)> = None;
+    for (instance_index, instance) in bvh.instances().iter().enumerate() {
+        let template = bvh.templates().get(instance.template)?;
+        let inverse = instance.transform.inverse();
+        let local_origin = inverse.transform_point3(origin);
+        let local_direction = inverse.transform_vector3(direction);
+        let local_ray = crate::Ray::new(local_origin, local_direction)?;
+        for local in 0..template.face_count {
+            let face_index = template.face_start + local;
+            let Some(face) = bvh.faces().get(face_index) else { continue };
+            let Some(hit) = face.triangle.intersect(local_ray, 0.001, 1.0e7) else { continue };
+            let better = best.as_ref().is_none_or(|best| hit.t < best.2);
+            if better {
+                let triangle = face.triangle;
+                let local_point =
+                    triangle.v0 + (triangle.v1 - triangle.v0) * hit.u + (triangle.v2 - triangle.v0) * hit.v;
+                let world_point = instance.transform.transform_point3(local_point);
+                best = Some((instance_index, face_index, hit.t, hit.u, hit.v, world_point));
+            }
+        }
+    }
+    best
+}
+
+/// A grid quad mesh of `columns` x `rows` cells, for the RT build-cost probe.
+fn rt_grid_mesh(columns: u32, rows: u32, step: f32) -> Arc<MeshData> {
+    let width = columns + 1;
+    let height = rows + 1;
+    let mut positions = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            positions.push([column as f32 * step, row as f32 * step, 0.0]);
+        }
+    }
+    let mut indices = Vec::with_capacity((columns * rows * 6) as usize);
+    for row in 0..rows {
+        for column in 0..columns {
+            let a = row * width + column;
+            let b = a + 1;
+            let c = a + width;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    Arc::new(MeshData { positions, normals: Vec::new(), indices })
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_scene_builder_maps_primitive_face_instance_and_barycentrics() {
+    // Y84: an instanced Z3L frame becomes one BLAS template, a TLAS of every instance with its
+    // rigid 3x4 row-major transform and 24-bit key, and an explicit primitive->face table; a ray
+    // query names the same instance, face, distance and barycentric point the CPU BVH does.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to build an RT scene on");
+        return;
+    };
+    if !crate::ray_query_supported(device.features()) {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    let frame = rt_instanced_frame();
+    let soup = faces_of(&frame).expect("the instanced frame flattens");
+    let tree = crate::Bvh::from_soup(&soup);
+    assert!(tree.is_instanced(), "the fixture uses shared geometry");
+    assert_eq!(tree.template_count(), 1, "one source template");
+    assert_eq!(tree.instance_count(), 4, "the source and three members");
+
+    let mut scene = crate::gpu::rt::RtScene::new();
+    let update = scene.prepare(&device, &tree, 1).expect("the RT scene prepares");
+    assert_eq!(update.blas_builds, 1, "one BLAS for the one template");
+    assert_eq!(update.tlas_builds, 1, "one TLAS for the four instances");
+    assert_eq!(update.mapping_builds, 1, "one mapping table");
+    scene.submit(&device, &queue).expect("the acceleration structures build");
+
+    let mapping = scene.mapping().expect("the mapping table exists");
+    assert_eq!(mapping.template_count(), 1);
+    assert_eq!(mapping.len(), tree.faces().len(), "one mapping entry per template face");
+    for face_id in 0..tree.faces().len() as u32 {
+        assert_eq!(mapping.face_of(0, 0, face_id), Some(face_id), "the one template maps its face ids");
+    }
+    assert_eq!(mapping.face_of(0, 1, 0), None, "the template has one geometry");
+    assert_eq!(mapping.face_of(0, 0, tree.faces().len() as u32), None, "past the template is unmapped");
+
+    // One ray per instance along its face normal, from each side of the triangle, plus a miss.
+    let mut rays: Vec<(DVec3, DVec3)> = Vec::new();
+    for instance in tree.instances() {
+        let template = tree.templates().get(instance.template).expect("the template");
+        let face = tree.faces().get(template.face_start).expect("the template's first face");
+        let triangle = face.triangle;
+        let centroid = (triangle.v0 + triangle.v1 + triangle.v2) / 3.0;
+        let normal = triangle.normal().expect("the quad triangle has an area");
+        let world_centre = instance.transform.transform_point3(centroid);
+        let world_normal = instance.transform.transform_vector3(normal);
+        rays.push((world_centre + world_normal * 500.0, -world_normal));
+        rays.push((world_centre - world_normal * 500.0, world_normal));
+    }
+    rays.push((DVec3::new(5000.0, 5000.0, 5000.0), DVec3::new(0.0, 0.0, -1.0)));
+
+    let hits = scene.probe(&device, &queue, &rays, 0.001, 1.0e7).expect("the probe runs");
+    assert_eq!(hits.len(), rays.len());
+    for (index, (hit, (origin, direction))) in hits.iter().zip(&rays).enumerate() {
+        match expected_rt_hit(&tree, *origin, *direction) {
+            Some((instance_index, face_index, t, _u, _v, world_point)) => {
+                assert_eq!(hit.hit, 1, "ray {index} hits");
+                assert_eq!(hit.instance as usize, instance_index, "ray {index} names the instance key");
+                assert_eq!(hit.instance_index as usize, instance_index, "the TLAS index matches the key");
+                let instance = tree.instances().get(instance_index).expect("the expected instance");
+                let template = tree.templates().get(instance.template).expect("the expected template");
+                assert_eq!(hit.template as usize, instance.template, "the key names the template");
+                assert_eq!(hit.geometry, 0, "the template's one BLAS geometry");
+                assert_eq!(hit.face as usize, face_index, "the mapping resolves the BVH face id");
+                assert_eq!(hit.primitive as usize, face_index - template.face_start);
+                assert_eq!(
+                    mapping.face_of(hit.template, hit.geometry, hit.primitive),
+                    Some(hit.face),
+                    "the table agrees with the committed primitive"
+                );
+                assert!((hit.t as f64 - t).abs() < 0.05, "ray {index} distance {} vs {t}", hit.t);
+                let face = tree.faces().get(face_index).expect("the face");
+                let point_local = face.triangle.v0
+                    + (face.triangle.v1 - face.triangle.v0) * f64::from(hit.bary_u)
+                    + (face.triangle.v2 - face.triangle.v0) * f64::from(hit.bary_v);
+                let point_world = instance.transform.transform_point3(point_local);
+                assert!(
+                    (point_world - world_point).length() < 0.1,
+                    "ray {index} barycentric point {point_world:?} vs {world_point:?}"
+                );
+            }
+            None => assert_eq!(hit.hit, 0, "ray {index} misses"),
+        }
+    }
+
+    // A transform-only change rebuilds the TLAS and keeps the BLAS and mapping.
+    let mut moved_soup = soup.clone();
+    if let Some(instance) = moved_soup.instances.get_mut(1) {
+        instance.transform = DMat4::from_translation(DVec3::new(40.0, 0.0, 0.0)) * instance.transform;
+    }
+    let moved_tree = crate::Bvh::from_soup(&moved_soup);
+    let moved = scene.prepare(&device, &moved_tree, 1).expect("the transform-only update");
+    assert_eq!(moved.blas_builds, 0, "the shared template's BLAS is reused");
+    assert_eq!(moved.tlas_builds, 1, "the TLAS is rebuilt for the moved instance");
+    assert_eq!(moved.mapping_builds, 0, "the mapping table is unchanged");
+    assert_eq!(moved.bytes, 0, "a transform-only edit uploads no geometry or key buffer");
+    scene.submit(&device, &queue).expect("the moved TLAS builds");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_scene_cache_rebuilds_blas_tlas_and_mapping_by_what_changed() {
+    // Y84 cache contract: material edit touches no acceleration structure; a member transform edit
+    // rebuilds only the TLAS; a vertex edit rebuilds BLAS and TLAS; a topology edit also rebuilds
+    // the mapping table.
+    let Some((device, _queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the RT cache on");
+        return;
+    };
+    if !crate::ray_query_supported(device.features()) {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    let frame = rt_instanced_frame();
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let base = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    tracer.prepare_revisions(&device, &frame, base).expect("the base frame uploads");
+    assert_eq!(
+        (tracer.blas_build_count(), tracer.tlas_build_count(), tracer.rt_mapping_build_count()),
+        (1, 1, 1),
+        "one BLAS, one TLAS and one mapping table on first upload"
+    );
+
+    // A material edit leaves every acceleration structure and the mapping table alone.
+    let mut recoloured = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.color = [0.2, 0.4, 0.7, 1.0];
+        recoloured.push(drawable);
+    }
+    tracer
+        .prepare_revisions(&device, &recoloured, crate::Revisions { material: 2, ..base })
+        .expect("the material edit uploads");
+    assert_eq!(
+        (tracer.blas_build_count(), tracer.tlas_build_count(), tracer.rt_mapping_build_count()),
+        (1, 1, 1),
+        "a material edit rebuilds no acceleration structure"
+    );
+
+    // Moving one member changes no template vertex: the TLAS alone is rebuilt.
+    let mut member_moved = SceneFrame { lighting: recoloured.lighting.clone(), ..SceneFrame::default() };
+    for drawable in recoloured.drawables() {
+        let mut drawable = drawable.clone();
+        if drawable.geometry_source.is_some() && drawable.id == id(3) {
+            drawable.world_transform = DMat4::from_translation(DVec3::new(35.0, 0.0, 0.0)) * drawable.world_transform;
+        }
+        member_moved.push(drawable);
+    }
+    tracer
+        .prepare_revisions(&device, &member_moved, crate::Revisions { geometry: 2, material: 2, ..base })
+        .expect("the moved member uploads");
+    assert_eq!(
+        (tracer.blas_build_count(), tracer.tlas_build_count(), tracer.rt_mapping_build_count()),
+        (1, 2, 1),
+        "a transform-only edit rebuilds the TLAS without a BLAS or mapping rebuild"
+    );
+
+    // Moving the source changes the template frame's vertices: BLAS and TLAS rebuild, mapping stays.
+    let mut source_moved = SceneFrame { lighting: member_moved.lighting.clone(), ..SceneFrame::default() };
+    for drawable in member_moved.drawables() {
+        let mut drawable = drawable.clone();
+        if drawable.geometry_source.is_none() && drawable.id == id(1) {
+            drawable.world_transform = DMat4::from_translation(DVec3::new(0.0, 0.0, 12.0)) * drawable.world_transform;
+        }
+        source_moved.push(drawable);
+    }
+    tracer
+        .prepare_revisions(&device, &source_moved, crate::Revisions { geometry: 3, material: 2, ..base })
+        .expect("the moved source uploads");
+    assert_eq!(
+        (tracer.blas_build_count(), tracer.tlas_build_count(), tracer.rt_mapping_build_count()),
+        (2, 3, 1),
+        "a vertex edit rebuilds the BLAS and TLAS but keeps the mapping table"
+    );
+
+    // Changing the source geometry's face count is a topology edit: mapping, BLAS and TLAS rebuild.
+    let doubled = Arc::new(MeshData {
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0],
+            [100.0, 100.0, 0.0],
+            [0.0, 100.0, 0.0],
+            [0.0, 0.0, 50.0],
+            [100.0, 0.0, 50.0],
+            [100.0, 100.0, 50.0],
+            [0.0, 100.0, 50.0],
+        ],
+        normals: Vec::new(),
+        indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+    });
+    let mut topology_changed = SceneFrame { lighting: source_moved.lighting.clone(), ..SceneFrame::default() };
+    for drawable in source_moved.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.mesh = Arc::clone(&doubled);
+        topology_changed.push(drawable);
+    }
+    tracer
+        .prepare_revisions(&device, &topology_changed, crate::Revisions { geometry: 4, material: 2, ..base })
+        .expect("the topology edit uploads");
+    assert_eq!(
+        (tracer.blas_build_count(), tracer.tlas_build_count(), tracer.rt_mapping_build_count()),
+        (3, 4, 2),
+        "a topology edit rebuilds the mapping table, the BLAS and the TLAS"
+    );
+    let scene = tracer.rt_scene().expect("the ray-query tracer holds a scene");
+    assert_eq!(scene.mapping().expect("mapping").len(), 4, "the doubled template has four faces");
+}
+
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored --nocapture`"]
+#[test]
+fn the_rt_scene_build_probe_measures_blas_and_tlas_cost() {
+    use std::time::Instant;
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure RT builds on");
+        return;
+    };
+    if !crate::ray_query_supported(device.features()) {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    // 64 x 64 quads is an 8 192-triangle template shared by 64 placed members: 532 480 logical
+    // faces, a kitchen's order of work without paying to build the whole scene's mesh by hand.
+    let template = rt_grid_mesh(64, 64, 40.0);
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(id(1), Arc::clone(&template), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+    for member in 1..=64u64 {
+        let x = ((member - 1) % 8) as f64 * 3000.0;
+        let y = ((member - 1) / 8) as f64 * 3000.0;
+        frame.push(
+            Drawable::new(
+                id(member + 1),
+                Arc::clone(&template),
+                DMat4::from_translation(DVec3::new(x, y, 0.0)),
+                [0.5, 0.5, 0.5, 1.0],
+            )
+            .with_geometry_source(id(1)),
+        );
+    }
+    let soup = faces_of(&frame).expect("the build probe frame flattens");
+    let tree = crate::Bvh::from_soup(&soup);
+    let mut scene = crate::gpu::rt::RtScene::new();
+    let plan_started = Instant::now();
+    let update = scene.prepare(&device, &tree, 1).expect("the RT scene prepares");
+    let plan_elapsed = plan_started.elapsed();
+    let build_started = Instant::now();
+    scene.submit(&device, &queue).expect("the acceleration structures build");
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("the build completes");
+    let build_elapsed = build_started.elapsed();
+
+    // A transform-only rebuild of all instances measures the TLAS path without the BLAS.
+    let mut moved_soup = soup.clone();
+    for (index, instance) in moved_soup.instances.iter_mut().enumerate() {
+        if index > 0 {
+            instance.transform = DMat4::from_translation(DVec3::new(25.0, 0.0, 0.0)) * instance.transform;
+        }
+    }
+    let moved_tree = crate::Bvh::from_soup(&moved_soup);
+    let update_started = Instant::now();
+    let moved = scene.prepare(&device, &moved_tree, 1).expect("the moved scene prepares");
+    scene.submit(&device, &queue).expect("the moved TLAS builds");
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("the moved build completes");
+    let moved_elapsed = update_started.elapsed();
+    println!(
+        "RT scene build: {} templates, {} template faces, {} instances, {} bytes uploaded; plan+create {:?}, BLAS+TLAS GPU {:?}; transform-only TLAS {:?} (blas_builds={}, tlas_builds={}, mapping_builds={})",
+        soup.templates.len(),
+        tree.face_count(),
+        tree.instance_count(),
+        update.bytes,
+        plan_elapsed,
+        build_elapsed,
+        moved_elapsed,
+        moved.blas_builds,
+        moved.tlas_builds,
+        moved.mapping_builds
+    );
+    assert_eq!(moved.blas_builds, 0, "the transform-only rebuild kept every BLAS");
+    assert_eq!(moved.tlas_builds, 1, "and rebuilt the TLAS");
+    assert_eq!(moved.mapping_builds, 0, "while the mapping table stayed");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_rt_scene_builds_an_empty_tlas_that_misses_every_ray() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to build an empty RT scene on");
+        return;
+    };
+    if !crate::ray_query_supported(device.features()) {
+        println!("this adapter has no EXPERIMENTAL_RAY_QUERY; software BVH remains the path");
+        return;
+    }
+    let tree = crate::Bvh::build(Vec::new());
+    let mut scene = crate::gpu::rt::RtScene::new();
+    scene.prepare(&device, &tree, 1).expect("an empty RT scene prepares");
+    scene.submit(&device, &queue).expect("an empty TLAS builds");
+    let rays = [(DVec3::new(0.0, 0.0, 100.0), DVec3::new(0.0, 0.0, -1.0))];
+    let hits = scene.probe(&device, &queue, &rays, 0.001, 1000.0).expect("the empty scene probes");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].hit, 0, "an empty scene misses every ray");
+}
