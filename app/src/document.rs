@@ -3540,14 +3540,18 @@ impl Document {
     pub(crate) fn interior_shared(&self) -> Arc<catalog::InteriorLibrary> {
         self.session.interior_shared()
     }
-    /// The workshop's prototype library snapshot this tab shares (Q3).
-    pub(crate) fn prototypes_shared(&self) -> Arc<catalog::PrototypeLibrary> {
-        self.session.prototypes_shared()
-    }
-
     /// Installs a newer snapshot of the workshop's prototype library in this tab's session.
     pub(crate) fn set_prototypes(&mut self, library: Arc<catalog::PrototypeLibrary>) {
         self.session.set_prototypes(library);
+    }
+    /// Instantiates a prototype through the command registry and refreshes the scene (Q3).
+    pub(crate) fn instantiate_prototype(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        let outcome =
+            self.session.dispatch(engine::PROTOTYPE_INSTANTIATE_ID, params).map_err(|error| error.to_string())?;
+        if let Some(id) = outcome.created_id() {
+            self.editor.select_node(Some(id));
+        }
+        self.refresh()
     }
 
     /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).

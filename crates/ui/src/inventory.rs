@@ -850,6 +850,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "prototype.instantiate",
+        label: Message::CmdInstantiatePrototype,
+        places: &[Place::Card],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "node.delete",
         label: Message::CmdDelete,
         places: &[Place::ContextMenu, Place::Palette, Place::Card],

@@ -460,6 +460,8 @@ struct App {
     /// It is a floating tool of the shell, opened from the render place, so it outlives a tab switch
     /// exactly as the render place does; the library it shows is the one every tab draws with.
     material_window: ui::material_window::MaterialWindow,
+    /// The prototype window: the workshop's record library, its card and its authoring form (Q3).
+    prototype_window: ui::prototype_window::PrototypeWindow,
     /// What the open documents say about the library: the nodes that name each record, and the ids
     /// they name that the library no longer holds.
     ///
@@ -759,6 +761,7 @@ impl App {
             pending_focus: None,
             ui_targets: Vec::new(),
             material_window: ui::material_window::MaterialWindow::new(),
+            prototype_window: ui::prototype_window::PrototypeWindow::new(),
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
             material_preview: None,
@@ -847,6 +850,66 @@ impl App {
     /// tab — and a refusal goes back into the window, which keeps the fields the person typed. An
     /// external library is a folder the file manager chose and a connection written beside
     /// `library.json`; a standard record is read-only until it is copied into the workspace.
+    /// Draws the prototype window and performs the one act it asked for (Q3).
+    fn prototype_window_frame(&mut self, ctx: &egui::Context) {
+        if !self.prototype_window.is_open() {
+            return;
+        }
+        let library = self.tabs.active().session.prototypes_shared();
+        let lang = self.settings.appearance.language.lang();
+        let Some(act) = self.prototype_window.show(ctx, &library, lang) else {
+            return;
+        };
+        match act {
+            ui::prototype_window::Act::Save(prototype) => {
+                let Some(store) = self.settings_store.prototypes() else {
+                    self.prototype_window
+                        .refused(text::Message::PrototypesInvalid.with(lang, ["no workspace folder for prototypes"]));
+                    return;
+                };
+                if let Err(error) = store.save(&prototype) {
+                    self.prototype_window.refused(error.to_string());
+                    return;
+                }
+                match store.read() {
+                    Ok(library) => {
+                        let library = Arc::new(library);
+                        for (_, document) in self.tabs.iter_mut() {
+                            document.set_prototypes(Arc::clone(&library));
+                        }
+                        self.prototype_window.saved(&prototype.id);
+                    }
+                    Err(error) => self.prototype_window.refused(error.to_string()),
+                }
+            }
+            ui::prototype_window::Act::Instantiate { prototype, mechanism, parameters } => {
+                let document = self.tabs.active_mut();
+                let parent =
+                    document.session.active_product().unwrap_or_else(|| document.session.project().root().id());
+                let mut params = serde_json::Map::new();
+                params.insert("parent".to_owned(), serde_json::Value::from(parent.get()));
+                params.insert("prototype".to_owned(), serde_json::Value::from(prototype.clone()));
+                if let Some(item) = mechanism {
+                    params.insert("mechanism".to_owned(), serde_json::Value::from(item.to_string()));
+                }
+                if !parameters.is_empty() {
+                    match serde_json::to_value(&parameters) {
+                        Ok(value) => {
+                            params.insert("parameters".to_owned(), value);
+                        }
+                        Err(error) => {
+                            self.prototype_window.refused(error.to_string());
+                            return;
+                        }
+                    }
+                }
+                if let Err(error) = document.instantiate_prototype(&serde_json::Value::Object(params)) {
+                    self.prototype_window.refused(error);
+                }
+            }
+        }
+    }
+
     fn material_window_frame(&mut self, ctx: &egui::Context) {
         let outcome = self.shell.material_pick_outcome.take();
         if !self.material_window.is_open() {
@@ -5379,6 +5442,7 @@ impl App {
             // The material window is a floating editor with a field in it: while it is up, a key is
             // the editor's and never the scene's (Y14).
             || self.material_window.is_open()
+            || self.prototype_window.is_open()
             // The inspector's parameter card is the same kind of window: a treatment list and a
             // number field that must not also save, undo or leave a tool (U146).
             || self.tabs.active().operation_card_is_open()
@@ -5488,6 +5552,7 @@ impl App {
         let mut header_action = None;
         let mut file_action = None;
         let mut render_action = None;
+        let mut prototype_open = false;
         {
             let Self { tabs, .. } = self;
             let lang = ui::language(ui.ctx());
@@ -5496,6 +5561,16 @@ impl App {
                     file_action = tabs.active_mut().show_file_menu(ui);
                     if let Some(action) = crate::render_menu::show(ui, lang) {
                         render_action = Some(action);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(text::Message::PrototypesTitle.text(lang)).small())
+                                .frame(false),
+                        )
+                        .on_hover_text(text::Message::PrototypesTitle.text(lang))
+                        .clicked()
+                    {
+                        prototype_open = true;
                     }
                 });
             });
@@ -5522,6 +5597,10 @@ impl App {
                 crate::render_menu::RenderMenuAction::Image => self.render_scene_now(ui.ctx()),
                 crate::render_menu::RenderMenuAction::Materials => self.material_window.open(),
             }
+        }
+        if prototype_open {
+            let library = self.tabs.active().session.prototypes_shared();
+            self.prototype_window.open(&library);
         }
         if let Some(action) = header_action {
             self.handle_header_action(action, ui.ctx());
@@ -5596,7 +5675,13 @@ impl App {
                 self.shell.material_pick = None;
             }
         }
+        if self.prototype_window.is_open()
+            && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.prototype_window.close();
+        }
         self.material_window_frame(ui.ctx());
+        self.prototype_window_frame(ui.ctx());
         self.assistant(ui.ctx());
         if self.assistant_open {
             if let Some(rect) = self.chat().last_window_rect() {
@@ -5869,5 +5954,52 @@ mod tests {
             (shell.ribbon_band(area, false).height() - 91.0).abs() < f32::EPSILON,
             "a measured strip is the band whatever its nominal height was"
         );
+    }
+    #[test]
+    fn a_new_prototype_written_to_the_workshop_library_is_used_without_a_code_change() {
+        let dir = std::env::temp_dir().join(format!("z3l-q3-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = catalog::PrototypeStore::at(&dir);
+        let mut record = catalog::drawer_box();
+        record.id = "shop-drawer".to_owned();
+        record.name = "Shop drawer".to_owned();
+        record.version = 2;
+        // A workshop's own record differs from the built-in only in data.
+        record.steps.retain(|step| step.name != "back");
+        store.save(&record).expect("the record saves to the workshop library");
+        let library = std::sync::Arc::new(store.read().expect("the library reads back"));
+        assert!(library.get("shop-drawer").is_some(), "the new prototype is in the library");
+
+        let mm = |value: i64| units::Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = catalog::Starter::new()
+            .board("chipboard", 2, "White melamine chipboard", "chipboard", mm(18))
+            .component(305, "Runner 450", (mm(450), mm(45), mm(12)), "50.03.02")
+            .extension(mm(450))
+            .catalogue()
+            .expect("a small runner catalogue");
+        let root =
+            model::Container::new(model::Id::new(1).expect("a root"), "Root", model::Placement::IDENTITY, Vec::new());
+        let project = model::Project::new(root).expect("an empty project");
+        let mut session = engine::Session::with_directory(project, catalogue).with_prototypes(library);
+        let parent = session.project().root().id();
+        let runner = model::ItemId::new(1, 305).expect("the runner id");
+        let outcome = session
+            .dispatch(
+                engine::PROTOTYPE_INSTANTIATE_ID,
+                &serde_json::json!({
+                    "parent": parent,
+                    "prototype": "shop-drawer",
+                    "mechanism": runner,
+                    "parameters": {
+                        "width": {"type": "length", "value": 600_000},
+                        "height": {"type": "length", "value": 150_000}
+                    }
+                }),
+            )
+            .expect("the authored prototype instantiates with no code change");
+        let root = outcome.created_id().expect("a created assembly");
+        let children = session.project().container(root).expect("the assembly").children();
+        assert_eq!(children.len(), 3, "two sides and the bottom: the shop's record dropped the back");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

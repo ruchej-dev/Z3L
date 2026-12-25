@@ -78,6 +78,7 @@ const HOST_OWNERS: &[Owner] = &[
     Owner { path: "crates/ui/src/palette.rs", owns: "the command palette" },
     Owner { path: "crates/ui/src/point_fields.rs", owns: "the number of the point being placed" },
     Owner { path: "crates/ui/src/product_card.rs", owns: "the product-frame card" },
+    Owner { path: "crates/ui/src/prototype_window.rs", owns: "the prototype library, card and authoring window" },
     Owner { path: "crates/ui/src/settings.rs", owns: "the Settings dialog" },
     Owner { path: "crates/ui/src/tool_card.rs", owns: "the armed tool's card at the pointer" },
     Owner { path: "crates/ui/src/toolbars.rs", owns: "the ribbon and the anchor of its variant list" },

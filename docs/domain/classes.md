@@ -398,7 +398,9 @@ Components. A front closes an opening, so it carries the gaps and the facade rep
 sheet stock cut, banded and bored here; a bought front arrives finished — the shop does nothing to
 it, so it is counted, never nested and admits no in-house machining. The two are separate classes
 because one rule differs, which is exactly the split the facade report needs. A drawer is the same
-pair: a made one is a box of our own parts, a bought one is an article.
+pair: a made one is a box of our own parts, a bought one is an article. The *construction* of a
+drawer or a door is not a class variant: it is a recorded prototype whose numbers come from the
+runner or hinge record (ADR 0268, `docs/domain/prototypes.md` — Q3).
 
 | Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|

@@ -97,6 +97,9 @@ Shortcuts, Assistant) into collapsible frequent-open and rare-collapsed groups (
 cursor/Display/Selection/Additional folded in Viewport, consent list folded in Assistant; J47 adds the Saved chats section with retention controls, inline-confirmed prune, result sentence and store path), and uses existing `CONFIRM` /`RESTORE`/`REMOVE` icon buttons with
 accessible labels for Done, resets and consent actions; U234 adds the About page (`about_ui`), showing the full `build_info::line()` passed in by the shell
 
+## Prototype window
+
+**Owner:** `crates/ui/src/prototype_window.rs` (`PrototypeWindow`, `Act`, `Draft`), `app/src/main.rs` (`prototype_window_frame`), `crates/engine/src/prototype_cmds.rs` (`prototype.instantiate`); **Decisions:** ADR 0315 and Q3 (`plan/notes/Q3.md`): header *Prototypes* opens the library list, parameter card + Create in scene (one undo), and record form (parameters, derived/steps JSON) saved to `prototypes/<id>.json`; built-ins read-only, Duplicate copies.
 ## Home surface
 
 **Owner:** `crates/ui/src/home.rs`

@@ -153,6 +153,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:panel.trim.set` | command | Set an end trim / Задать подрезку торца — panel.trim.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:product.create` | command | Create product frame / Создать каркас изделия — product.create | `crates/engine/src/product_cmds.rs` |
 | `command:product.envelope.set` | command | Set product frame size / Задать габарит изделия — product.envelope.set | `crates/engine/src/product_cmds.rs` |
+| `command:prototype.instantiate` | command | Create from prototype / Создать по прототипу — prototype.instantiate | `crates/engine/src/prototype_cmds.rs` |
 | `command:scene.active_camera.set` | command | Set active camera / Сделать камеру активной — scene.active_camera.set | `crates/engine/src/scene_cmds.rs` |
 | `command:scene.environment.set` | command | Set scene environment / Задать окружение сцены — scene.environment.set | `crates/engine/src/scene_cmds.rs` |
 | `command:scene.room.create` | command | Create room shell / Создать оболочку комнаты — scene.room.create | `crates/engine/src/scene_cmds.rs` |
@@ -1125,7 +1126,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:prototypes#1-3-the-machinery-that-already-exists` | domain | 1.3 The machinery that already exists | `docs/domain/prototypes.md` |
 | `domain:prototypes#1-what-a-prototype-is` | domain | 1. What a prototype is | `docs/domain/prototypes.md` |
 | `domain:prototypes#10-words-that-must-become-domain-vocabulary` | domain | 10. Words that must become domain vocabulary | `docs/domain/prototypes.md` |
-| `domain:prototypes#11-open-decisions-for-the-owner` | domain | 11. Open decisions for the owner | `docs/domain/prototypes.md` |
+| `domain:prototypes#11-decisions-on-the-open-questions-chief-delegated-by-the-owner-2026-12-25` | domain | 11. Decisions on the open questions (chief, delegated by the owner, 2026-12-25) | `docs/domain/prototypes.md` |
 | `domain:prototypes#12-a-first-implementation-in-order-not-tasks` | domain | 12. A first implementation, in order (not tasks) | `docs/domain/prototypes.md` |
 | `domain:prototypes#13-process-notes` | domain | 13. Process notes | `docs/domain/prototypes.md` |
 | `domain:prototypes#14-1-the-conflict-and-the-two-words` | domain | 14.1 The conflict, and the two words | `docs/domain/prototypes.md` |
@@ -1148,6 +1149,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:prototypes#18-3-the-seeds` | domain | 18.3 The seeds | `docs/domain/prototypes.md` |
 | `domain:prototypes#18-4-the-first-hour-of-the-next-session` | domain | 18.4 The first hour of the next session | `docs/domain/prototypes.md` |
 | `domain:prototypes#18-task-seeds-and-what-blocks-filing-handoff` | domain | 18. Task seeds and what blocks filing (handoff) | `docs/domain/prototypes.md` |
+| `domain:prototypes#19-what-q3-implements` | domain | 19. What Q3 implements | `docs/domain/prototypes.md` |
 | `domain:prototypes#2-dependencies-are-voids-not-formulas` | domain | 2. Dependencies are voids, not formulas | `docs/domain/prototypes.md` |
 | `domain:prototypes#3-the-rule-vocabulary` | domain | 3. The rule vocabulary | `docs/domain/prototypes.md` |
 | `domain:prototypes#4-authoring-without-code` | domain | 4. Authoring without code | `docs/domain/prototypes.md` |
