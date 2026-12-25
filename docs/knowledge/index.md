@@ -400,6 +400,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:parametric-array` | map | Parametric array | `plan/map.md` |
 | `map:path-extrusion` | map | Path extrusion | `plan/map.md` |
 | `map:path-line-primitive` | map | Path line primitive | `plan/map.md` |
+| `map:picker-preview-visuals-and-choose-confirmation` | map | Picker preview visuals and Choose confirmation | `plan/map.md` |
 | `map:picker-window-layout-and-filter-inputs` | map | Picker window layout and filter inputs | `plan/map.md` |
 | `map:pipeline-cache` | map | Pipeline cache | `plan/map.md` |
 | `map:placement-rules` | map | Placement rules | `plan/map.md` |
