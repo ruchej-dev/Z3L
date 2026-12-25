@@ -296,6 +296,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    alignment and leader arrow in both themes/EN/RU; icons/inventory/ui-rules/kb/skills gates
    green; cargo xtask changed check green.
   `files: crates/model/src,crates/engine/src,crates/ui/src,app/src,crates/scene/src,assets/icons,crates/text/src/messages.rs`
+- `[ ]` **U266** Smooth shading for mesh objects: averaged corner normals with crease angle, no added geometry, card control
+  Why: Owner request 2026-12-25: in 3D programs smoothing turns a multi-facet mesh, like the
+   apples in the etalon scene, into a smooth surface without adding geometry. Today object_mesh
+   in crates/mesh/src/lib.rs assigns every face one flat normal, so baked/imported mesh objects
+   (the apples included) always render faceted.
+  Shape: Add smooth shading (shade smooth / auto smooth crease angle) for baked mesh objects
+   without adding or subdividing triangles: a per-object setting stored in the document with a
+   card row (toggle plus crease angle in degrees, one undo command, persisted and cached in the
+   mesh evaluation key), defaulting to the current flat look until enabled. Evaluation computes
+   area-weighted per-corner smooth normals at shared positions within the crease angle and
+   splits normals at sharper edges (a cube stays crisp at 90 degrees, a low-poly sphere/apple
+   becomes smooth); model positions and triangle count stay unchanged; the render mesh may
+   carry split corner normals exactly as primitives already do. The existing smooth_mesh helper
+   and per-corner normal pipeline from ADR 0302 are the starting point; both viewport and final
+   render read the same MeshData normals. Apply it to Geometry::Mesh objects (and any other
+   flat-shaded mesh-derived object where relevant), allow enabling it on the etalon apple
+   meshes and check the result visually.
+  Done: Tests prove smoothing a faceted sphere/apple mesh averages normals so adjacent facets
+   shade smoothly with unchanged triangle/vertex positions and count; a cube keeps sharp
+   creases at the default angle; the crease angle changes which edges split; save/load and undo
+   of the object setting work; mesh cache invalidates when the setting changes; object card
+   shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
+   (no render tests run by a non-render stream).
+  `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
 
 ## Bugs
 
