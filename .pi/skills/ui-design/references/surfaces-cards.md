@@ -40,9 +40,9 @@ treatment is a button that opens the shared operation card (U146, ADR 0292; X176
 fastener parameter card, and the selected material row opens the catalogue browser (U141, U147); the placement card is the transform form alone; Array is a
 standalone Model-tab tool (`model.arrays.array`, `crates/ui/src/editor/array.rs` , `app/src/document.rs` `array_view` ) whose tool card and inspector mirror
 carry Counts X/Y/Z, Spacing X/Y/Z, Copies/Linked and *Create array*/*Bake array* with one undo entry per edit (N48, U222, ADR 0381); the shared Contact
-planes section is drawn through the common card shell for every body and container, lists the planes with `Plane N` labels, offers *Add from face*, *Set
+planes section is drawn through the common card shell for every body and container and closes it as the last section (U264), lists the planes with `Plane N` labels, offers *Add from face*, *Set
 primary*, *Remove plane*, *Move to…*, the bound *Target plane* with *Detach* and the view-state `Highlight contact plane` switch, while the ribbon's
-`furniture.contact` group drives the same commands and selected plane (U214, U216, ADR 0378, ADR 0384); X183 keeps the class picker popup at its fixed 300 pt width with wrapped family captions and truncated, left-aligned class rows, focused search, Enter on a query and Escape close
+`furniture.contact` group drives the same commands and selected plane (U214, U216, ADR 0378, ADR 0384); U264 names every rectangle end by the panel type's maker word (Rear/Left/Front/Right or the Post/Wall words) in trims, bevels, profiles, bows, banding, machining and diagnostics with no mixed number, keeps `Segment N` only for contour ring segments, stacks the joint rows so they truncate and wrap inside the narrow inspector, and makes the bent panel's Symmetric/Concave checkboxes and axis choice commit one expression each; X183 keeps the class picker popup at its fixed 300 pt width with wrapped family captions and truncated, left-aligned class rows, focused search, Enter on a query and Escape close
 
 ## Product-frame card (three sides + type)
 
