@@ -7037,7 +7037,7 @@ fn stock_edit_form(
 }
 
 /// A known decor word as an RGB colour, or `None` when the value names an unknown colour.
-fn decor_colour(text: &str) -> Option<[u8; 3]> {
+pub(crate) fn decor_colour(text: &str) -> Option<[u8; 3]> {
     let lower = text.to_lowercase();
     let has = |word: &str| lower.contains(word);
     if has("white") || has("бел") {

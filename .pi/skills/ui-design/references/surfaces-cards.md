@@ -83,15 +83,12 @@ with no empty Decor/Thickness for hardware or tools; the card groups Main, Dimen
 
 ## Material picker (catalogue material browser over the scene)
 
-**Owner:** `crates/ui/src/item_picker.rs` (`ItemPicker`, `PickerSource`, `PickerWords` , `PickerPreview` , `BandingSource` , `ToolSource` , `FastenerSource` ), `crates/ui/src/material_picker.rs`
-(`MaterialPicker`, `BoardSource`, `families` , `visible_boards` , `show_preview` ), `crates/ui/src/panel_card.rs` (`PanelCard::show_material_picker`, `Action::OpenMaterialPicker` ),
+**Owner:** `crates/ui/src/item_picker.rs` (`ItemPicker`, `PickerSource`, `PickerWords`, `PickerPreview`, `BandingSource`, `ToolSource`, `FastenerSource`), `crates/ui/src/material_picker.rs`
+(`MaterialPicker`, `BoardSource`, `BoardFilter`, `BuiltInFilter`, `families`, `visible_boards`, `show_preview`), `crates/ui/src/panel_card.rs` (`PanelCard::show_material_picker`, `Action::OpenMaterialPicker`),
 `crates/ui/src/editor/cards.rs` (`Editor::show_material_picker`), `app/src/document.rs` (`Document::show_material_picker`), `app/src/side_panels.rs` (`Chrome::picker`), `app/src/main.rs` (`show_material_picker`), `xtask/src/ui_rules.rs` (`HOST_OWNERS`).
 
-**Decisions:** ADR 0297 (a panel material is chosen in a browser window, not a combo box) and ADR 0419 (one shared host, configurations per record kind): an `Area` on `Order::Middle`
-over the scene with the source's families on the left, a search field and the matching rows in the middle, and a preview on the right; the panel row is a button naming its
-record, a pick writes one `panel.material.set` , Escape clears an active filter then closes without a write, Enter takes the preview or first row, and the window is chrome (U141, U256).
-`BandingSource` (banded non-sheet kinds), `ToolSource` (tool classes, optionally one class) and `FastenerSource` (the fastener kind with its properties) are prepared on the
-same host for U258-U260 without a second `Middle` popup.
+**Decisions:** ADR 0297 (a panel material is chosen in a browser window, not a combo box) and ADR 0419 (one shared host, configurations per record kind): an `Area` on `Order::Middle` over the scene with the source's families on the left, a search field and the matching rows in the middle, and a preview on the right; the panel row is a button naming its record, a pick writes one `panel.material.set`, Escape clears an active filter then closes without a write, Enter takes the preview or first row, ArrowUp/ArrowDown move the highlighted preview through the visible rows, and the window is chrome (U141, U256). Since U257 the board configuration adds a compact filter bar (thickness range, minimum sheet length/width, decor colour, stock group, catalogue/plain choice, Clear), a decor-colour or initial swatch chip on board rows and preview (no new assets), and the preview's stock-group line; board filters combine with search and apply to plain boards too.
+`BandingSource` (banded non-sheet kinds), `ToolSource` (tool classes, optionally one class) and `FastenerSource` (the fastener kind with its properties) are prepared on the same host for U258-U260 without a second `Middle` popup.
 
 ## Numeric field (scrub)
 
