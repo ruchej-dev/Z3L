@@ -3918,7 +3918,17 @@ mod tests {
 
         let before = session.project().revision();
         banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "White ABS edge");
-        assert!(!card.banding_picker_is_open(), "choosing a row closes the browser");
+        assert!(card.banding_picker_is_open(), "a single click only previews the banding row");
+        assert_eq!(session.project().revision(), before, "previewing a banding row writes nothing");
+        banding_click(
+            &context,
+            &mut card,
+            &mut session,
+            panel_id,
+            egui::accesskit::Role::Button,
+            Message::PickerChoose.text(crate::Lang::En),
+        );
+        assert!(!card.banding_picker_is_open(), "Choose closes the browser");
         let panel = session.project().panel(panel_id).expect("panel");
         let band = panel
             .edge_banding()
@@ -3979,7 +3989,16 @@ mod tests {
         );
         assert!(card.banding_picker_is_open(), "the add material button opens the banding picker");
         banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "Oak ABS edge");
-        assert!(!card.banding_picker_is_open(), "choosing the material closes the picker");
+        assert!(card.banding_picker_is_open(), "a single click only previews the banding row");
+        banding_click(
+            &context,
+            &mut card,
+            &mut session,
+            panel_id,
+            egui::accesskit::Role::Button,
+            Message::PickerChoose.text(crate::Lang::En),
+        );
+        assert!(!card.banding_picker_is_open(), "Choose closes the picker");
         assert!(
             session.project().panel(panel_id).expect("panel").edge_banding().is_empty(),
             "choosing the material alone writes no band"
@@ -5874,7 +5893,10 @@ mod tests {
 
         let before = session.project().revision();
         milling_click(&context, &mut card, &mut session, panel_id, "3 mm straight bit");
-        assert!(!card.cutter_picker_is_open(), "choosing a row closes the browser");
+        assert!(card.cutter_picker_is_open(), "a single click only previews the cutter row");
+        assert_eq!(session.project().revision(), before, "previewing a cutter row writes nothing");
+        milling_click(&context, &mut card, &mut session, panel_id, Message::PickerChoose.text(crate::Lang::En));
+        assert!(!card.cutter_picker_is_open(), "Choose closes the browser");
         let record = session.project().panel(panel_id).expect("panel").machining_by_id(line).expect("record").clone();
         let MachiningParams::Milling(milling) = record.params() else { panic!("the record is a milling") };
         assert_eq!(milling.cutter(), three, "the pick dispatched panel.machining.update with the chosen bit");
@@ -6612,7 +6634,20 @@ mod tests {
 
         let before = session.project().revision();
         fasten_click(&context, &mut card, &mut session, egui::accesskit::Role::Button, "Confirmat 7 x 50");
-        assert!(!card.fasten_picker_is_open(), "choosing a row closes the browser");
+        assert!(card.fasten_picker_is_open(), "a single click only previews the fastener row");
+        assert_eq!(
+            card.fasten_window.as_ref().map(|window| window.draft.fastener),
+            Some(dowel),
+            "previewing a fastener row leaves the draft unchanged"
+        );
+        fasten_click(
+            &context,
+            &mut card,
+            &mut session,
+            egui::accesskit::Role::Button,
+            Message::PickerChoose.text(crate::Lang::En),
+        );
+        assert!(!card.fasten_picker_is_open(), "Choose closes the browser");
         assert_eq!(
             card.fasten_window.as_ref().map(|window| window.draft.fastener),
             Some(confirmat),

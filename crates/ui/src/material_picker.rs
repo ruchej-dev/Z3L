@@ -17,8 +17,9 @@ use units::Length;
 use crate::catalogue::kind_label;
 use crate::item_picker::{
     FILTER_GROUP_GAP, FamilyKey, ItemPicker, NUM_FIELD_WIDTH, PickerFamily, PickerLine, PickerPreview, PickerRow,
-    PickerSource, PickerSwatch, PickerWords, ROW_HEIGHT, SHEET_FIELD_WIDTH, TEXT_FIELD_WIDTH, accept_all, board_rows,
-    family_kind, field_group_width, filter_caption, filter_group, kind_family, picker_input, range_group_width,
+    PickerSource, PickerSwatch, PickerVisual, PickerWords, ROW_HEIGHT, SHEET_FIELD_WIDTH, TEXT_FIELD_WIDTH, accept_all,
+    board_rows, decor_swatch, family_kind, field_group_width, filter_caption, filter_group, kind_family, picker_input,
+    range_group_width,
 };
 use crate::theme;
 
@@ -441,15 +442,7 @@ fn board_filter_bar(ui: &mut Ui, filter: &mut BoardFilter, lang: Lang) -> bool {
 
 /// The colour chip of a board: a known decor colour, otherwise the decor's or name's initial.
 fn board_swatch(board: &BoardView) -> PickerSwatch {
-    if let Some(fill) = board.color.as_deref().and_then(crate::catalogue::decor_colour) {
-        return PickerSwatch { fill: Some(fill), initial: None };
-    }
-    let source = board.color.as_deref().unwrap_or(&board.name);
-    let initial = source.chars().find(|letter| letter.is_alphanumeric()).map(|letter| {
-        let mut upper = letter.to_uppercase();
-        upper.next().map_or_else(String::new, |letter| letter.to_string())
-    });
-    PickerSwatch { fill: None, initial }
+    decor_swatch(board.color.as_deref(), &board.name)
 }
 
 /// The preview on the right: the highlighted record's own facts, never a value it does not carry.
@@ -477,15 +470,21 @@ fn board_preview(catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<Picker
         lines.push(PickerLine { caption: Message::MaterialPickerSheet.text(lang).to_owned(), value: size });
     }
     let note = board.built_in.then(|| Message::MaterialPickerBuiltIn.text(lang).to_owned());
-    let swatch = Some(board_swatch(&board));
-    Some(PickerPreview { name: board.name, swatch, lines, note })
+    let swatch = board_swatch(&board);
+    Some(PickerPreview {
+        name: board.name,
+        swatch: Some(swatch.clone()),
+        visual: Some(PickerVisual::Material { swatch }),
+        lines,
+        note,
+    })
 }
 
 /// The preview wrapper the board tests read directly.
 #[allow(dead_code)]
 fn show_preview(ui: &mut Ui, catalogue: &Catalogue, board: Option<ItemId>, lang: Lang) {
     let content = board.and_then(|id| board_preview(catalogue, id, lang));
-    crate::item_picker::show_preview(ui, content.as_ref(), Message::MaterialPickerPreview.text(lang));
+    crate::item_picker::show_preview(ui, content.as_ref(), Message::MaterialPickerPreview.text(lang), lang);
 }
 
 #[cfg(test)]

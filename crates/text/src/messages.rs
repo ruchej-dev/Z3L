@@ -814,6 +814,8 @@ messages! {
     FastenerPickerPreview = ["Preview", "Предпросмотр"],
     FastenerPickerCount = ["{} fasteners", "{} крепёж"],
     FastenerPickerCountOne = ["{} fastener", "{} крепёж"],
+    PickerChoose = ["Choose", "Выбрать"],
+    PickerModel = ["Model", "Модель"],
     MaterialsSceneFilter = ["Scene materials", "Материалы сцены"],
     MaterialsSceneFilterHint = [
         "Show only materials used in the active scene",
