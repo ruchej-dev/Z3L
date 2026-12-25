@@ -158,6 +158,41 @@ pub fn power_three(first: f64, second: f64, third: f64) -> f64 {
     (a * a / squares).clamp(0.0, 1.0)
 }
 
+/// The unified per-vertex importance draw the shader mirrors (Y90): one uniform number picks one
+/// source from non-negative finite weights proportional to their share of the total. Returns the
+/// source's index and the probability it was drawn with, or `None` when nothing has weight.
+///
+/// This is the CPU reading of the shader's `pick_light_source`: weights with no light, or a hostile
+/// weight, are refused rather than dividing by a NaN, and the probability returned is the density
+/// the estimate divides by.
+pub fn select_importance(weights: &[f32], u: f32) -> Option<(usize, f64)> {
+    let mut cleaned: Vec<f64> = Vec::with_capacity(weights.len());
+    let mut total = 0.0f64;
+    for weight in weights {
+        let value = if weight.is_finite() { f64::from(*weight).max(0.0) } else { 0.0 };
+        cleaned.push(value);
+        total += value;
+    }
+    if !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    let goal = if u.is_finite() { f64::from(u).clamp(0.0, 0.999_999) } else { 0.0 } * total;
+    let mut cumulative = 0.0f64;
+    let mut last = None;
+    for (index, weight) in cleaned.iter().enumerate() {
+        if *weight <= 0.0 {
+            continue;
+        }
+        let probability = *weight / total;
+        cumulative += *weight;
+        last = Some((index, probability));
+        if goal < cumulative {
+            return Some((index, probability));
+        }
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -246,5 +281,49 @@ mod tests {
         assert_eq!(power_three(f64::NAN, 1.0, 2.0), 0.0, "a hostile density carries no weight");
         assert_eq!(power_three(-1.0, 0.0, 0.0), 0.0, "a path nobody could draw has no weight");
         assert!(power_three(8.0, 1.0, 1.0) > 0.9, "the strongest strategy keeps almost all of the weight");
+    }
+
+    #[test]
+    fn the_importance_draw_follows_each_source_weight_and_refuses_nothing_lit() {
+        let weights = [2.0, 0.0, 6.0, 12.0];
+        let mut shares = vec![0u32; weights.len()];
+        let draws = 1u32 << 15;
+        for index in 0..draws {
+            let u = crate::sampler::sample_1d(0, index, 0x51ed_270b);
+            let (picked, probability) = select_importance(&weights, u).expect("a lit set");
+            assert!(probability > 0.0 && probability <= 1.0);
+            if let Some(count) = shares.get_mut(picked) {
+                *count += 1;
+            }
+        }
+        let total: f64 = weights.iter().map(|weight| f64::from(*weight)).sum();
+        for (index, weight) in weights.iter().enumerate() {
+            let expected = f64::from(*weight) / total;
+            let seen = f64::from(shares[index]) / f64::from(draws);
+            assert!((seen - expected).abs() < 0.01, "source {index}: drawn {seen}, weight share {expected}");
+        }
+        assert!(select_importance(&[0.0, 0.0], 0.5).is_none(), "no weight is no draw");
+        assert!(select_importance(&[f32::NAN, f32::INFINITY], 0.5).is_none(), "hostile weights are refused");
+        let (index, probability) = select_importance(&[10.0, f32::NAN], 0.999).expect("one live source");
+        assert_eq!(index, 0);
+        assert!((probability - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn dividing_a_source_by_its_selection_probability_is_unbiased() {
+        // Each source would contribute `contribution[i]` if it were traced every time; drawing one
+        // source by importance and dividing by its probability must average to their exact sum.
+        let weights = [1.0, 4.0, 9.0, 16.0];
+        let contributions = [0.5, 1.25, 3.0, 7.5];
+        let exact: f64 = contributions.iter().sum();
+        let draws = 1u32 << 16;
+        let mut sum = 0.0f64;
+        for index in 0..draws {
+            let u = crate::sampler::sample_1d(0, index, 0x7a5b_1e9d);
+            let (picked, probability) = select_importance(&weights, u).expect("a lit set");
+            sum += contributions[picked] / probability;
+        }
+        let mean = sum / f64::from(draws);
+        assert!((mean - exact).abs() / exact < 0.01, "importance estimator mean {mean}, exact sum {exact}");
     }
 }
