@@ -143,19 +143,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: CPU backend рендерит ту же сцену/материалы/свет без GPU, результат сопоставим с GPU в
    заданном допуске, есть тесты и замер; выбор backend работает.
   `files: crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs,crates/final/src/ray.rs,crates/final/src/bvh.rs,app/src/cli/render.rs`
-- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
-  Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
-   becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
-   and there is no card, no record and no path from one to the other, so every build starts
-   from the same defaults.
-  Shape: A profile section in `ui::settings` seeded from the standards the build reads, a
-   skill-card record that names materials, methods and gaps, and a recorded prototype a recipe
-   instantiates. The model picks a card and fills its numbers; the geometry stays code, and a
-   card that names a material the catalogue does not hold is a readable refusal.
-  Done: A test edits the profile to an 18 mm board and asserts that a build through a card uses
-   18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
-   refused with the material named; the document carries the card reference, not the card.
-  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 - `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
    by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
@@ -211,6 +198,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    material_picker tests pass after the refactor; ui-rules green; cargo xtask ci --changed
    green; committed in stream/core.
   `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/text/src/messages.rs,crates/catalog/src/view.rs`
+- `[ ]` **J60** Workshop standards section in Settings: edit the workshop profile and apply it live
+  Why: O2 завёл `StandardsStore` (`standards.json`), загрузку `WorkshopProfile` и передачу в
+   сессию при старте/новом документе, но секции «Мастерская» в настройках нет,
+   `StandardsStore::save` никем не вызывается и живого обновления профиля после правки нет —
+   мастер не может изменить нормы мастерской из интерфейса.
+  Shape: Секция «Мастерская» в `ui::settings` над `WorkshopProfile` (поля стандартов с
+   диапазонами/подсказками и EN/RU сообщениями), сохранение через `StandardsStore::save` при
+   изменении/применении, живое применение через `Session::set_profile` (без пересоздания
+   документа, ревизия/undo не ломаются), показ ошибок чтения/записи `standards.json`; добавить
+   CPU-тесты (значение меняет профиль сессии и сохраняется/перечитывается; ошибки читаемы).
+   Документ/схему сцены не менять.
+  Done: В окне настроек есть секция «Мастерская» с полями `WorkshopProfile` и лимитами;
+   изменение сохраняется в `standards.json` и сразу применяется к текущей сессии
+   (`Session::set_profile`); некорректный ввод показывает читаемую ошибку и не пишет битый
+   файл; CPU-тесты на сохранение/перечитывание/применение зелёные; `cargo xtask ci --changed`
+   зелёный.
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/model/src/profile.rs,crates/engine/src/session.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -364,6 +368,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
+- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
+  Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
+   becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
+   and there is no card, no record and no path from one to the other, so every build starts
+   from the same defaults.
+  Shape: A profile section in `ui::settings` seeded from the standards the build reads, a
+   skill-card record that names materials, methods and gaps, and a recorded prototype a recipe
+   instantiates. The model picks a card and fills its numbers; the geometry stays code, and a
+   card that names a material the catalogue does not hold is a readable refusal.
+  Done: A test edits the profile to an 18 mm board and asserts that a build through a card uses
+   18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
+   refused with the material named; the document carries the card reference, not the card.
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
 
