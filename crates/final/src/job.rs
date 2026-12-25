@@ -581,6 +581,47 @@ impl Settings {
     }
 }
 
+/// The wall-clock phases of one render, measured by the tracer (Y82).
+///
+/// The phases partition the tracer's own work: `build` is the scene upload and BVH build
+/// (`prepare_revisions` plus light tables, and the future acceleration-structure build), `trace` is
+/// the GPU sample loop, and `denoise` is the read-back, filter and learned pass. The whole command
+/// also measures wall and process CPU time around the entry point; a benchmark prints both beside
+/// these phases so a change can be attributed to the phase that moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderTiming {
+    build: Duration,
+    trace: Duration,
+    denoise: Duration,
+}
+
+impl RenderTiming {
+    /// One render's phases, each measured by the tracer.
+    pub const fn new(build: Duration, trace: Duration, denoise: Duration) -> Self {
+        Self { build, trace, denoise }
+    }
+
+    /// The scene upload and tree build, including the light tables.
+    pub const fn build(&self) -> Duration {
+        self.build
+    }
+
+    /// The GPU sample loop: tracing, photon pass and checkpoints.
+    pub const fn trace(&self) -> Duration {
+        self.trace
+    }
+
+    /// The read-back, à-trous/learned filtering and accumulation assembly.
+    pub const fn denoise(&self) -> Duration {
+        self.denoise
+    }
+
+    /// The sum of the three measured phases.
+    pub fn total(&self) -> Duration {
+        self.build.saturating_add(self.trace).saturating_add(self.denoise)
+    }
+}
+
 /// The independent revisions the tracer's caches are keyed by (Y67).
 ///
 /// One value keeps geometry, materials, lights and the camera apart, so an edit that moves one

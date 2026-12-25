@@ -1482,3 +1482,46 @@ probe `parallel_bodies_are_measured_against_the_sequential_loop` (`crates/mesh/s
 The result is deterministic (`a_parallel_batch_is_deterministic_and_matches_the_sequential_order`);
 the content cache is verified by `equal_panels_share_one_content_addressed_derivation_and_changed_content_does_not`
 and the collision-safe key by `a_digest_collision_keeps_both_keys_apart` in `param`.
+
+### 1.27 Final-render parity baseline and benchmark (Y82)
+
+The honest baseline is a fixed scene and profile instead of the earlier mismatched comparison
+(1440×810 vs 1920×1080, missing Sun key/Ceiling fill/world in the Z3L copy, 24 vs 12/6 bounces,
+clamp 0 vs 10). The owner's etalon kitchen is copied to a scratch path and reduced to the same
+five lights as the live Blender copy with `app/tests/recipes/render/etalon-parity.jsonl` (deletes
+node 123 `Sun key` and 125 `Ceiling fill`); `app/tests/recipes/render/parity.json` fixes
+1920×1080, 512 samples, 12 bounces, clamp 10, exposure 1.0, scene camera, no studio or global
+light, denoise and retirement on. The remaining known differences from Cycles are stated in the
+manifest's README: total 12 vs 12 max/6 diffuse bounces (Y88), Narkowicz ACES filmic vs ACES 1.3,
+own à-trous/learned denoiser vs OIDN, and linear 512 vs adaptive 0.01.
+
+Every `z3l render` now prints one timing line and every `render-batch` variant records a `timing`
+object in `metadata.json`: wall, process CPU (Linux `/proc/self/schedstat`), GPU batch wait total,
+samples/s, build/trace/denoise phases and batch percentiles. The tracer exposes
+`Tracer::last_timing() -> RenderTiming`; `build` is the scene upload/BVH/light-table preparation
+(where the BLAS/TLAS build joins in Y84), `trace` is the sample loop and `denoise` is read-back,
+filtering and the learned pass.
+
+Measured 2026-12-25 on the RTX 5060 Ti, dev profile, `etalon-parity.z3l` (127 nodes, 5 lights):
+`target/debug/z3l render-batch ... --manifest app/tests/recipes/render/parity.json --sweep
+samples=8,16,32,64`:
+
+| Samples | Wall s | CPU s | GPU batch s | samples/s | Build ms | Trace ms | Denoise ms | p95 batch ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 22.592 | 2.760 | 20.014 | 734 282 | 1642.3 | 20 077.5 | 785.3 | 1255.2 |
+| 16 | 38.618 | 1.442 | 37.617 | 859 120 | 0.0 | 37 656.8 | 872.0 | 657.6 |
+| 32 | 71.595 | 1.686 | 71.116 | 926 811 | 0.0 | 71 173.6 | 358.8 | 587.6 |
+| 64 | 139.663 | 3.043 | 139.167 | 950 218 | 0.0 | 139 253.7 | 351.5 | 567.4 |
+
+The 64-sample rate 950k samples/s agrees with the research baseline (0.96M); 512 samples on the
+same 1920×1080 frame extrapolates to about 1117 s (18.6 min), against Cycles 38.1 s on its 5-light
+copy — the same ~29× per-pixel gap, now with the resolution matched. The first variant also pays
+the dev-build scene upload (1.64 s) and first-dispatch warm-up; a single small `z3l render` prints
+separate wall and CPU including device/shader setup outside the phases.
+
+The reproducible quality+speed probe is the ignored
+`the_render_benchmark_measures_phases_samples_per_second_and_quality`
+(`cargo test -p final --lib <name> -- --ignored --nocapture`): interior fixture 32×24 at 64 spp,
+wall 1.162 s, build 1121.3 ms, trace 39.8 ms, denoise 0.5 ms, 1 233 591 samples/s in the trace,
+RMSE 0.295154 against the stored reference (limit 0.45). The four-fixture reference bench stays
+within every limit: interior 0.295154, glossy 0.011730, caustic 0.008707, wood 0.001441.

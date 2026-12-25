@@ -1,0 +1,2 @@
+{"command":"node.delete","params":{"node":123}}
+{"command":"node.delete","params":{"node":125}}

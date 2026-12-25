@@ -41,14 +41,15 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use eframe::wgpu;
 // The crate is named `final`, which Rust reserves, so every path into it is written raw. The package
 // keeps the bare name the layer map and the plan use (ADR 0135, ADR 0210).
 use engine::Session;
 use r#final::{
-    EnvironmentMetadata, FinalError, Format, Image, Input, Progress, RenderMetadata, Settings, Snapshots, Tracer, run,
-    save_with_format_metadata,
+    BatchReport, EnvironmentMetadata, FinalError, Format, Image, Input, Progress, RenderMetadata, RenderTiming,
+    Settings, Snapshots, Tracer, run, save_with_format_metadata,
 };
 use kernel_truck::TruckKernel;
 use materials::Store;
@@ -202,6 +203,94 @@ fn prepare(args: &RenderArgs, store: Option<&Store>) -> Result<Prepared, CliErro
     let fallback = crate::scene_build::home_camera(bounds).map_err(CliError::Render)?;
     let revision = session.project().revision().get();
     Ok(Prepared { session, evaluated, refusal, selection, fallback, revision })
+}
+
+/// Parses the first field of a Linux `/proc/self/schedstat` line (CPU time in nanoseconds).
+///
+/// The kernel writes `runtime_ns wait_ns slices`; only the first number is read. A missing or
+/// malformed field is `None`, never a fabricated zero.
+fn parse_schedstat_ns(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse::<u64>().ok()
+}
+
+/// The process's accumulated CPU time (user plus system), where the platform exposes it.
+///
+/// On Linux `/proc/self/schedstat` gives the time the process spent on a CPU in nanoseconds. Other
+/// platforms return `None`; a benchmark prints `cpu n/a` rather than guessing a number.
+fn process_cpu_time() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/schedstat")
+            .ok()
+            .and_then(|text| parse_schedstat_ns(&text))
+            .map(Duration::from_nanos)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The CPU time elapsed since `started`, or `None` when the platform does not expose it.
+fn cpu_since(started: Option<Duration>) -> Option<Duration> {
+    let started = started?;
+    process_cpu_time().map(|now| now.saturating_sub(started))
+}
+
+/// One render's measured wall, CPU, GPU-batch and phase numbers (Y82).
+#[derive(Clone, Debug)]
+struct Measured {
+    wall: Duration,
+    cpu: Option<Duration>,
+    timing: RenderTiming,
+    batches: BatchReport,
+    samples: u32,
+    pixels: u64,
+}
+
+impl Measured {
+    /// The primary sample rate, in samples per second of wall time.
+    fn samples_per_second(&self) -> f64 {
+        let seconds = self.wall.as_secs_f64();
+        if seconds <= 0.0 { 0.0 } else { f64::from(self.samples) * self.pixels as f64 / seconds }
+    }
+
+    /// One line naming wall, CPU, GPU batches, sample rate and the three tracer phases.
+    fn line(&self, label: &str) -> String {
+        let cpu = self.cpu.map_or_else(|| "n/a".to_owned(), |time| format!("{:.3}", time.as_secs_f64()));
+        format!(
+            "{label}: timing wall {:.3} s, cpu {cpu} s, gpu {:.3} s, {:.0} samples/s; build {:.1} ms, trace {:.1} ms, denoise {:.1} ms",
+            self.wall.as_secs_f64(),
+            self.batches.total().as_secs_f64(),
+            self.samples_per_second(),
+            self.timing.build().as_secs_f64() * 1000.0,
+            self.timing.trace().as_secs_f64() * 1000.0,
+            self.timing.denoise().as_secs_f64() * 1000.0,
+        )
+    }
+
+    /// The timing record a benchmark report embeds in `metadata.json`.
+    fn json(&self, label: &str) -> serde_json::Value {
+        json!({
+            "label": label,
+            "wall_s": self.wall.as_secs_f64(),
+            "cpu_s": self.cpu.map(|time| time.as_secs_f64()),
+            "gpu_s": self.batches.total().as_secs_f64(),
+            "samples": self.samples,
+            "pixels": self.pixels,
+            "samples_per_second": self.samples_per_second(),
+            "phases_ms": {
+                "build": self.timing.build().as_secs_f64() * 1000.0,
+                "trace": self.timing.trace().as_secs_f64() * 1000.0,
+                "denoise": self.timing.denoise().as_secs_f64() * 1000.0,
+            },
+            "batches": self.batches.batches(),
+            "batch_p50_ms": self.batches.p50_ms(),
+            "batch_p95_ms": self.batches.p95_ms(),
+            "batch_p99_ms": self.batches.p99_ms(),
+            "batch_max_ms": self.batches.max_ms(),
+        })
+    }
 }
 
 /// The camera one variant is drawn from.
@@ -439,13 +528,25 @@ pub fn perform(args: &RenderArgs) -> Result<Vec<String>, CliError> {
 /// The same render over an explicit workshop folder: a scene's own library when the caller read it,
 /// and a test's fixture folder with no settings directory behind it (U179).
 fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>, CliError> {
+    let started = Instant::now();
+    let cpu_started = process_cpu_time();
     let prepared = prepare(args, store)?;
     let (device, queue) = device()?;
     let mut tracer = Tracer::new(&device).map_err(describe)?;
     let Rendered { image, aovs, samples, metadata, look } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let timing = tracer.last_timing();
+    let batches = tracer.last_batch_report();
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12). The saved picture carries its own render record (Y47).
     save_with_format_metadata(&image, args.exposure, &look, args.format, &metadata, &args.out).map_err(describe)?;
+    let measured = Measured {
+        wall: started.elapsed(),
+        cpu: cpu_since(cpu_started),
+        timing,
+        batches,
+        samples,
+        pixels: u64::from(image.width()) * u64::from(image.height()),
+    };
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -461,6 +562,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         samples,
         bytes
     ));
+    lines.push(measured.line("render"));
     for (aov, picture) in &aovs {
         let path = aov.beside(&args.out);
         r#final::save_aov(picture, *aov, &path).map_err(describe)?;
@@ -521,9 +623,19 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let out_path = args.out.join(&file_name);
         let mut variant_args = variant.args.clone();
         variant_args.out = out_path.clone();
+        let variant_started = Instant::now();
+        let variant_cpu_started = process_cpu_time();
         let Rendered { image, samples, metadata: render_metadata, look, .. } =
             render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
                 .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
+        let measured = Measured {
+            wall: variant_started.elapsed(),
+            cpu: cpu_since(variant_cpu_started),
+            timing: tracer.last_timing(),
+            batches: tracer.last_batch_report(),
+            samples,
+            pixels: u64::from(image.width()) * u64::from(image.height()),
+        };
         save_with_format_metadata(
             &image,
             variant_args.exposure,
@@ -545,6 +657,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         ));
         let sweep: Map<String, Value> =
             variant.sweep.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect();
+        lines.push(measured.line(&file_name));
         metadata.push(json!({
             "index": index,
             "file": file_name,
@@ -585,6 +698,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "look_transmission": look.transmission(),
             "look_grain": look.grain(),
             "sweep": Value::Object(sweep),
+            "timing": measured.json(&format!("variant-{index:03}")),
         }));
         cells.push(cell);
     }
@@ -1396,6 +1510,100 @@ mod tests {
             assert!(message.contains("cutout"), "and its sentence: {message}");
             assert!(!out.exists(), "no blank picture is written");
         }
+    }
+
+    #[test]
+    fn the_parity_manifest_fixes_the_shared_benchmark_profile() {
+        // Y82: the checked-in parity manifest stays readable by the same render-batch expander and
+        // names the comparison settings (1920x1080, 12 bounces, clamp 10, no studio/global light).
+        let directory = testkit::scratch_dir("cli-render-parity");
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipes/render/parity.json");
+        let batch = RenderBatchArgs {
+            scene: directory.join("scene.z3l"),
+            out: directory.join("out"),
+            manifest: Some(manifest),
+            sweeps: vec![SweepSpec { key: "samples".to_owned(), values: vec!["64".to_owned()] }],
+            width: 64,
+            height: 48,
+            samples: 1,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: super::super::CameraChoice::Fit,
+            no_denoise: true,
+            no_retire: true,
+            denoise_strength: 100.0,
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let variants = expand_batch(&batch).expect("the parity manifest expands");
+        assert_eq!(variants.len(), 1);
+        let args = &variants[0].args;
+        assert_eq!((args.width, args.height), (1920, 1080));
+        assert_eq!(args.samples, 64);
+        assert_eq!(args.bounces, 12);
+        assert_eq!(args.clamp, 10.0);
+        assert_eq!(args.studio, 0.0);
+        assert_eq!(args.exposure, 1.0);
+        assert!(!args.global_light);
+        assert!(!args.no_denoise);
+        assert!(!args.no_retire);
+        assert_eq!(args.camera, super::super::CameraChoice::Scene);
+        let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipes/render/etalon-parity.jsonl");
+        let lines: Vec<String> =
+            std::fs::read_to_string(recipe).expect("the parity recipe reads").lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 2, "the recipe deletes Sun key and Ceiling fill: {lines:?}");
+        assert!(lines.iter().all(|line| line.contains("\"command\":\"node.delete\"")), "{lines:?}");
+        assert!(lines[0].contains("123") && lines[1].contains("125"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_benchmark_reports_wall_cpu_gpu_samples_per_second_and_phases() {
+        assert_eq!(parse_schedstat_ns("123456789 42 7\n"), Some(123_456_789));
+        assert_eq!(parse_schedstat_ns("  17 0 0"), Some(17));
+        assert_eq!(parse_schedstat_ns(""), None);
+        assert_eq!(parse_schedstat_ns("nope 1 1"), None);
+        let timing = RenderTiming::new(Duration::from_millis(12), Duration::from_millis(250), Duration::from_millis(8));
+        let measured = Measured {
+            wall: Duration::from_secs(2),
+            cpu: Some(Duration::from_millis(1500)),
+            timing,
+            batches: BatchReport::default(),
+            samples: 4,
+            pixels: 1_000,
+        };
+        let line = measured.line("render");
+        for word in [
+            "wall 2.000 s",
+            "cpu 1.500 s",
+            "gpu 0.000 s",
+            "2000 samples/s",
+            "build 12.0 ms",
+            "trace 250.0 ms",
+            "denoise 8.0 ms",
+        ] {
+            assert!(line.contains(word), "{line}");
+        }
+        let json = measured.json("render");
+        assert_eq!(json["samples_per_second"], 2000.0);
+        assert_eq!(json["samples"], 4);
+        assert_eq!(json["phases_ms"]["trace"], 250.0);
+        assert_eq!(json["cpu_s"], 1.5);
+        let unknown_cpu = Measured { cpu: None, ..measured };
+        assert!(unknown_cpu.line("render").contains("cpu n/a s"), "{}", unknown_cpu.line("render"));
+        assert!(unknown_cpu.json("render")["cpu_s"].is_null());
     }
 
     #[test]
@@ -2354,6 +2562,14 @@ mod tests {
         assert_eq!(rows[1]["file"], "variant-002.png");
         assert_eq!(rows[1]["samples"], 2);
         assert_eq!(rows[0]["sweep"]["samples"], "1");
+        let timing = rows[0]["timing"].as_object().expect("each variant carries its timing record");
+        assert_eq!(timing["samples"], 1);
+        assert_eq!(timing["pixels"], 32 * 24);
+        assert!(timing["wall_s"].as_f64().is_some_and(|seconds| seconds >= 0.0), "{timing:?}");
+        assert!(timing["samples_per_second"].as_f64().is_some_and(|rate| rate > 0.0), "{timing:?}");
+        assert!(timing["phases_ms"]["build"].as_f64().is_some(), "{timing:?}");
+        assert!(timing["phases_ms"]["trace"].as_f64().is_some_and(|ms| ms > 0.0), "{timing:?}");
+        assert!(timing["phases_ms"]["denoise"].as_f64().is_some(), "{timing:?}");
         let first_meta = r#final::read_image_metadata(&out.join("variant-001.png"))
             .expect("reads")
             .expect("the variant carries its record");

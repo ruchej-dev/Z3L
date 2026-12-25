@@ -70,7 +70,7 @@ pub use image::{
     encode_with_metadata, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format,
     save_with_format_metadata, save_with_metadata, to_linear_aov8,
 };
-pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Revisions, Settings, run};
+pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, RenderTiming, Revisions, Settings, run};
 pub use metadata::{
     CameraMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY, METADATA_VERSION, RenderMetadata,
     read_image_metadata,

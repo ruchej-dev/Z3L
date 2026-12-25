@@ -41,7 +41,7 @@ use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
 use crate::image::{Aov, Image};
-use crate::job::Revisions;
+use crate::job::{RenderTiming, Revisions};
 use crate::soup::faces_of;
 use crate::{Bvh, FinalError, Request};
 
@@ -586,6 +586,15 @@ impl TracePlan {
     }
 }
 
+/// The phases measured inside one prepared run: the sample loop and the host/GPU filtering (Y82).
+#[derive(Clone, Copy, Debug, Default)]
+struct PhaseTiming {
+    /// The GPU sample loop, zero when a resumed run only re-filtered kept sums.
+    trace: Duration,
+    /// Read-back, filters, learned pass and accumulation assembly.
+    denoise: Duration,
+}
+
 /// Whether a run's accumulated buffers of `bytes` stay pinned for the next render (Y74).
 ///
 /// A larger run still renders and answers its picture; its buffers are simply released when it
@@ -629,6 +638,10 @@ pub struct Tracer {
     last_resumed_from: Option<u32>,
     /// How many samples the last render traced in that call (Y74).
     last_samples_traced: u32,
+    /// How long the last `prepare_revisions` took (Y82): the build phase of the next render.
+    last_prepare: Duration,
+    /// The phases of the last completed render (Y82).
+    last_timing: RenderTiming,
     /// The aligned byte stride between the dynamic-offset uniform slots of one band (Y79).
     uniform_stride: u64,
 }
@@ -841,6 +854,8 @@ impl Tracer {
             last_batches: Mutex::new(BatchReport::default()),
             last_resumed_from: None,
             last_samples_traced: 0,
+            last_prepare: Duration::ZERO,
+            last_timing: RenderTiming::default(),
             uniform_stride,
         })
     }
@@ -897,6 +912,11 @@ impl Tracer {
         self.last_samples_traced
     }
 
+    /// The wall-clock phases of the last completed render (Y82): build, trace and denoise.
+    pub fn last_timing(&self) -> RenderTiming {
+        self.last_timing
+    }
+
     /// Uploads `frame` for one revision shared by geometry, material and light (the older shape).
     pub fn prepare(&mut self, device: &wgpu::Device, frame: &SceneFrame, revision: u64) -> Result<bool, FinalError> {
         self.prepare_revisions(device, frame, Revisions::at(revision))
@@ -914,6 +934,7 @@ impl Tracer {
         frame: &SceneFrame,
         revisions: Revisions,
     ) -> Result<bool, FinalError> {
+        let started = Instant::now();
         let geometry_changed = self.geometry.as_ref().is_none_or(|geometry| geometry.revision != revisions.geometry);
         if geometry_changed {
             let soup = faces_of(frame)?;
@@ -928,6 +949,7 @@ impl Tracer {
             self.uploaded_bytes = self.uploaded_bytes.saturating_add(geometry_bytes).saturating_add(material_bytes);
             self.scene_version = self.scene_version.wrapping_add(1);
             self.revisions = Some(revisions);
+            self.last_prepare = started.elapsed();
             return Ok(true);
         }
         let material_changed = self.material.as_ref().is_none_or(|material| material.revision != revisions.material);
@@ -956,11 +978,13 @@ impl Tracer {
             self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes);
             self.scene_version = self.scene_version.wrapping_add(1);
             self.revisions = Some(revisions);
+            self.last_prepare = started.elapsed();
             return Ok(true);
         }
         // Camera-only (or light-only) revision movement: no scene buffer changes here; the light
         // tables are rebuilt in `render` only if the actual lighting or environment map moved.
         self.revisions = Some(revisions);
+        self.last_prepare = started.elapsed();
         Ok(false)
     }
 
@@ -1094,6 +1118,7 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
     ) -> Result<Accumulation, FinalError> {
+        let render_started = Instant::now();
         let light_revision = self.revisions.map_or(0, |revisions| revisions.light);
         if self.geometry.is_none() || self.material.is_none() {
             return Err(FinalError::Device {
@@ -1198,6 +1223,7 @@ impl Tracer {
                     watch.progress.resume_from(taken);
                     TracePlan { start: taken, trace: true, photons: false, kept: taken }
                 };
+                let build = self.last_prepare.saturating_add(render_started.elapsed());
                 let result = self.render_prepared(
                     device,
                     queue,
@@ -1231,7 +1257,13 @@ impl Tracer {
                         // sample: it is not a state the next run may continue from (Y74).
                     }
                 }
-                return result;
+                return match result {
+                    Ok((accumulation, phases)) => {
+                        self.last_timing = RenderTiming::new(build, phases.trace, phases.denoise);
+                        Ok(accumulation)
+                    }
+                    Err(error) => Err(error),
+                };
             }
             // A different transport input starts fresh from sample zero; release the old pin before
             // the new run allocates its buffers.
@@ -1290,6 +1322,7 @@ impl Tracer {
             }
             queue.submit([encoder.finish()]);
         }
+        let build = self.last_prepare.saturating_add(render_started.elapsed());
         let result = self.render_prepared(
             device,
             queue,
@@ -1323,7 +1356,13 @@ impl Tracer {
         } else {
             self.run = Some(run);
         }
-        result
+        match result {
+            Ok((accumulation, phases)) => {
+                self.last_timing = RenderTiming::new(build, phases.trace, phases.denoise);
+                Ok(accumulation)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Runs one prepared scene and run cache: trace the samples, then filter and read them back.
@@ -1345,8 +1384,9 @@ impl Tracer {
         mix_layout: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
         plan: TracePlan,
-    ) -> Result<Accumulation, FinalError> {
-        if plan.trace {
+    ) -> Result<(Accumulation, PhaseTiming), FinalError> {
+        let trace = if plan.trace {
+            let started = Instant::now();
             self.trace(
                 device,
                 queue,
@@ -1363,7 +1403,11 @@ impl Tracer {
                 reservoir,
                 plan,
             )?;
-        }
+            started.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        let denoise_started = Instant::now();
         // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
         if watch.progress.outdated() {
             return Err(watch.progress.refusal());
@@ -1668,19 +1712,22 @@ impl Tracer {
             // Normal components are signed; `from_signed` keeps them until the encoding maps them.
             aovs.push((aov, Image::from_signed(request.width(), request.height(), &values)?));
         }
-        Ok(Accumulation {
-            width: request.width(),
-            height: request.height(),
-            samples: taken,
-            sums,
-            denoised,
-            single,
-            wavelet,
-            detail_samples,
-            detail_guides,
-            mix,
-            aovs,
-        })
+        Ok((
+            Accumulation {
+                width: request.width(),
+                height: request.height(),
+                samples: taken,
+                sums,
+                denoised,
+                single,
+                wavelet,
+                detail_samples,
+                detail_guides,
+                mix,
+                aovs,
+            },
+            PhaseTiming { trace, denoise: denoise_started.elapsed() },
+        ))
     }
 
     /// Allocates one accumulator per band of the image and the picture its checkpoints are made of.
