@@ -27,7 +27,13 @@
 //! Changes when: the shader's interface, the accumulator's layout or the cache's key changes.
 
 pub(crate) mod denoise;
+pub mod device;
 pub(crate) mod layout;
+
+pub use device::{
+    DeviceProbe, OpenedDevice, SmokeHit, TraceBackend, open_device, open_device_with, ray_query_supported,
+    smoke_ray_query, with_ray_query,
+};
 
 pub(crate) use layout::Uniform;
 
@@ -642,6 +648,8 @@ pub struct Tracer {
     last_prepare: Duration,
     /// The phases of the last completed render (Y82).
     last_timing: RenderTiming,
+    /// Whether the device the tracer borrows enabled hardware ray query (Y83).
+    ray_query: bool,
     /// The aligned byte stride between the dynamic-offset uniform slots of one band (Y79).
     uniform_stride: u64,
 }
@@ -856,8 +864,17 @@ impl Tracer {
             last_samples_traced: 0,
             last_prepare: Duration::ZERO,
             last_timing: RenderTiming::default(),
+            ray_query: ray_query_supported(device.features()),
             uniform_stride,
         })
+    }
+
+    /// Whether the borrowed device enabled hardware ray query (Y83).
+    ///
+    /// The integrator still traces with the software BVH until Y85 wires the ray-query shader;
+    /// this records the capability the device opened with so that stage selects by feature.
+    pub fn ray_query_enabled(&self) -> bool {
+        self.ray_query
     }
 
     /// How many times a frame's BVH was built, which is how a test sees the geometry cache.

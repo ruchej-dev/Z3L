@@ -5746,7 +5746,7 @@ fn run_window(startup: Option<std::path::PathBuf>) -> eframe::Result {
 /// product constants, so a rename cannot leave one of them behind (ADR 0135).
 fn native_options() -> eframe::NativeOptions {
     let title = format!("{} {}", theme::PRODUCT_NAME, build_info::short());
-    eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_app_id(APP_ID)
@@ -5754,7 +5754,9 @@ fn native_options() -> eframe::NativeOptions {
             .with_min_inner_size([640.0, 480.0]),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
-    }
+    };
+    options.wgpu_options = preview::with_ray_query(options.wgpu_options);
+    options
 }
 
 #[cfg(test)]
