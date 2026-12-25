@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The free-move gizmo (`W`) now adds a round centre handle at the pivot that drags the selection in the screen-facing plane and a small square between each pair of axis arrows that drags on that two-axis plane (XY, XZ or YZ); arrows keep their single-axis and exact-distance behaviour, hover lifts a handle and the active handle takes the accent while the others fade, and a view-aligned axis hides its arrow and the two planes containing it; one release writes one `node.placement.set_many` undo entry, Escape cancels with no write, and sizes stay stable in screen points at every zoom (U263).
+
 - In an open frame or group, the right-click menu on the frame/group row or on empty space inside it now offers Add panel and Add accessory: Add panel arms the existing Panel tool inside that container with its class and build choice, Add accessory opens the existing insertion card of catalogue records and interior assets, and the next click writes one create command in one undo entry; both rows honour the target lock and missing-open-product guards with their reasons, and Create fitting is removed from context menus while staying available in the palette and tool card (U262).
 
 - The selected panel's card now shows active item counts as badges on the nine category cells and as counted family and Shape section headers with tooltips, hidden when zero; conflict sentences cross-link Shape to Banding and Banding to Shape without editing the document, and Dimensions and Shape show a compact read-only summary of size, material, thickness, bandings and treatments; Diagnostics stays hidden while empty and all strings are localized in EN and RU (U261).

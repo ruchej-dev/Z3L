@@ -309,6 +309,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:flat-path-value` | map | Flat path value | `plan/map.md` |
 | `map:floating-side-panels` | map | Floating side panels | `plan/map.md` |
 | `map:frame-tool` | map | Frame tool | `plan/map.md` |
+| `map:free-move-centre-and-plane-handles` | map | Free-move centre and plane handles | `plan/map.md` |
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
 | `map:furniture-benchmark` | map | Furniture Benchmark | `plan/map.md` |
 | `map:furniture-blueprint-validation` | map | Furniture Blueprint validation | `plan/map.md` |

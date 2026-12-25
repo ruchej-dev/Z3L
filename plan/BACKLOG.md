@@ -112,22 +112,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U263** Free-move gizmo: drag by the object centre and by plane-square handles between axes to move on two axes
-  Why: Owner request 2026-12-24: improve free movement beyond the axis arrows — allow dragging
-   by the object centre and by the little plane markers between axes to move on two axes at
-   once, as in Blender.
-  Shape: Extend the free-move gizmo in app/src/translate_gizmo.rs/gizmo_math.rs: keep the
-   existing axis arrows, add a centre handle that moves in the screen/view plane or current
-   free plane consistently, and add square plane handles between each pair of axes for two-axis
-   constrained movement; give hover and active feedback with theme inks, correct hit testing
-   and stable scale at zoom levels, keep snapping/cancel/undo behaviour and no document
-   mutation outside commands. Add pointer tests and both-theme screenshots.
-  Done: Pointer tests prove the centre handle and each plane-square handle start and commit the
-   expected two-axis/free translation in one undo entry, axis arrows still work, hover/active
-   states are distinct, Escape cancels and snaps still apply; both-theme screenshots show the
-   plane markers and hover feedback; existing gizmo tests and ui-rules stay green; cargo xtask
-   ci --changed green; committed in stream/core.
-  `files: app/src/translate_gizmo.rs,app/src/gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs`
 - `[ ]` **K32** Mesh export writer: deterministic GLB and STL from evaluated document geometry with unit and axis conversion
   Why: There is import of STL and GLB in crates/import and an order-package export in
    crates/export, but no mesh export, while K3 has exp3d stl/gltf and other exchange output;
@@ -174,6 +158,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U263** Free-move gizmo: drag by the object centre and by plane-square handles between axes to move on two axes
+  Why: Owner request 2026-12-24: improve free movement beyond the axis arrows — allow dragging
+   by the object centre and by the little plane markers between axes to move on two axes at
+   once, as in Blender.
+  Shape: Extend the free-move gizmo in app/src/translate_gizmo.rs/gizmo_math.rs: keep the
+   existing axis arrows, add a centre handle that moves in the screen/view plane or current
+   free plane consistently, and add square plane handles between each pair of axes for two-axis
+   constrained movement; give hover and active feedback with theme inks, correct hit testing
+   and stable scale at zoom levels, keep snapping/cancel/undo behaviour and no document
+   mutation outside commands. Add pointer tests and both-theme screenshots.
+  Done: Pointer tests prove the centre handle and each plane-square handle start and commit the
+   expected two-axis/free translation in one undo entry, axis arrows still work, hover/active
+   states are distinct, Escape cancels and snaps still apply; both-theme screenshots show the
+   plane markers and hover feedback; existing gizmo tests and ui-rules stay green; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: app/src/translate_gizmo.rs,app/src/gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs` — `0f398f3`
 
 - `[x]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
   Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
