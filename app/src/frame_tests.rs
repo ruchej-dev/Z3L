@@ -10368,7 +10368,9 @@ fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
         .expect("the cleared board row shows No default");
     harness.click(combo, egui::PointerButton::Primary);
     harness.frame();
-    let choice = harness.drawn_rects.iter().find(|(_, text)| text == &board.name).map(|(rect, _)| rect.center());
+    // The selected panel's summary behind the settings window also names the board, so the popup
+    // row is the last one drawn (foreground chrome after the workspace).
+    let choice = harness.drawn_rects.iter().rev().find(|(_, text)| text == &board.name).map(|(rect, _)| rect.center());
     let choice = choice.expect("the board combo lists the catalogue board");
     harness.click(choice, egui::PointerButton::Primary);
     harness.settle();
