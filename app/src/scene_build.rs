@@ -2573,12 +2573,27 @@ pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &Frame
 /// Materials carry the drawable's linear base colour and its roughness and metallic values — the
 /// basic PBR exchange fields, never a texture or a decor picture. The frame is read only, so an
 /// export changes neither the document nor its revision.
-#[allow(dead_code, reason = "K33 wires this collector into the export-mesh CLI and File menu")]
+#[cfg(test)]
 pub fn export_mesh_scene(frame: &SceneFrame, project: &Project) -> export::MeshScene {
+    export_mesh_scene_selected(frame, project, None)
+}
+
+/// The same collector narrowed to the named selection roots and their subtrees, or the whole frame
+/// when `selection` is `None`. An empty selection exports no part.
+pub fn export_mesh_scene_selected(
+    frame: &SceneFrame,
+    project: &Project,
+    selection: Option<&[Id]>,
+) -> export::MeshScene {
     let mut scene = export::MeshScene::new();
     let mut ordinals = std::collections::HashMap::<Id, usize>::new();
     for drawable in &frame.drawables {
         if !matches!(drawable.faces, FaceShading::Lit) || drawable.mesh.is_empty() {
+            continue;
+        }
+        if let Some(selected) = selection
+            && !selected.iter().any(|root| project.is_in_subtree(drawable.id, *root))
+        {
             continue;
         }
         let ordinal = ordinals.entry(drawable.id).or_insert(0);
@@ -2593,6 +2608,33 @@ pub fn export_mesh_scene(frame: &SceneFrame, project: &Project) -> export::MeshS
         scene.push(export::MeshPart::new(name, Arc::clone(&drawable.mesh), drawable.world_transform, Some(material)));
     }
     scene
+}
+
+/// Evaluates `session` and turns its whole scene or selected subtrees into a mesh export.
+///
+/// The read uses the render cutaway rule and no camera figure, so every solid body in the document
+/// is included regardless of viewport visibility, and the hidden nodes a headless save can carry
+/// are not dropped. Nothing in the session is written.
+pub fn export_mesh_of_session(session: &Session, selection: Option<&[Id]>) -> Result<export::MeshScene, String> {
+    let mut cache = EvaluationCache::new();
+    let mut kernel = TruckKernel::new();
+    let mut decors = Decors::new();
+    export_mesh_from_cache(&mut cache, &mut kernel, session, &mut decors, selection)
+}
+
+/// The same evaluation reusing a tab's cache, kernel and decoded decor pictures, so a shell export
+/// pays for only the geometry the cache does not already hold.
+pub fn export_mesh_from_cache(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    decors: &mut Decors,
+    selection: Option<&[Id]>,
+) -> Result<export::MeshScene, String> {
+    let source: &dyn materials::PictureSource = session.materials();
+    let materials = FrameMaterials::new(session.materials(), Some(source), decors);
+    let evaluated = evaluate_render_with(cache, kernel, session, &ViewFlags::default(), None, materials, None)?;
+    Ok(export_mesh_scene_selected(&evaluated.frame, session.project(), selection))
 }
 
 /// The bounds a picture frames: the isolated node's world box when the selection names one, else

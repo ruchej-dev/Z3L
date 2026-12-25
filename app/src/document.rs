@@ -1351,6 +1351,21 @@ impl Document {
         Ok(())
     }
 
+    /// The system-picker order a mesh export of this scene asks for, in `format`.
+    pub(crate) fn export_mesh_order(&self, format: export::MeshFormat, lang: Lang) -> crate::file_picker::Order {
+        self.file.mesh_order(format, lang)
+    }
+
+    /// Evaluates the document's geometry for a mesh export, optionally narrowed to selected roots.
+    ///
+    /// The evaluation reuses this tab's cache, kernel and decoded materials but applies the default
+    /// view flags and no camera figure, so hidden nodes and cutaway branches of the whole document
+    /// are included. It writes no document field, revision, selection or undo entry.
+    pub(crate) fn export_mesh_scene(&mut self, selection: Option<&[Id]>) -> Result<export::MeshScene, String> {
+        let Self { cache, kernel, session, decors, .. } = self;
+        crate::scene_build::export_mesh_from_cache(cache, kernel, session, decors, selection)
+    }
+
     /// The writer a save a caller asked for goes through, or `None` while the scene has no path.
     ///
     /// It is the same writer, the same file and the same sections as [`Self::save`]; the channel

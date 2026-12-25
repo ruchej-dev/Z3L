@@ -28,6 +28,7 @@ mod guide;
 mod inspect;
 mod knowledge;
 mod material;
+mod mesh_export;
 mod query;
 mod recipe;
 pub(crate) mod render;
@@ -75,6 +76,8 @@ usage: z3l                 open the editor
        z3l --version       print the version, the commit and the file format this build reads
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
+       z3l export-mesh <scene.z3l> --out <path> [--format glb|stl]
+                    [--selection <id>[,<id>...]] [--force]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
                     [--bounces <n>] [--diffuse-bounces <n>] [--glossy-bounces <n>]
@@ -181,6 +184,15 @@ export writes an order package from a saved scene without opening a window:
   --price-max-age <days>
                      flag a material's price older than this many days, judged against the export
   --no-timestamp     leave the export time out of the manifest, so a package can be compared
+
+export-mesh writes evaluated triangle geometry as GLB or binary STL without opening a window:
+  --out <path>       where the mesh goes; .glb or .stl names the format when `--format` is absent
+  --format <form>    `glb` (glTF 2.0, metres, Y-up, node names and basic PBR colours) or `stl`
+                     (binary STL, millimetres, Z-up); an explicit format must agree with the suffix
+  --selection <ids>  export only these node ids (comma-separated) and their descendants;
+                     `--selected` is the same option; absent exports the whole scene
+  --force            replace an existing output file; `--overwrite` is the same option; absent
+                     refuses an existing file instead of overwriting it
 
 render draws the final image of a saved scene and writes it as a PNG, with no window:
   --out <path>       where the PNG goes
@@ -542,6 +554,8 @@ pub enum Command {
     Version,
     /// Write an order package and exit.
     Export(ExportArgs),
+    /// Write evaluated triangle geometry as GLB or binary STL and exit (K33).
+    ExportMesh(ExportMeshArgs),
     /// Draw the final image of a saved scene and exit.
     Render(RenderArgs),
     /// Draw a swept batch of images, a contact sheet and metadata and exit.
@@ -910,6 +924,21 @@ pub struct ExportArgs {
     pub price_max_age_days: Option<u32>,
 }
 
+/// One `export-mesh` request, already checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportMeshArgs {
+    /// The saved scene to read.
+    pub scene: PathBuf,
+    /// Where the mesh is written.
+    pub out: PathBuf,
+    /// The format written: from the flag or the output suffix.
+    pub format: export::MeshFormat,
+    /// Selected roots limiting the export, or `None` for the whole scene.
+    pub selection: Option<Vec<Id>>,
+    /// Whether an existing output file may be replaced.
+    pub overwrite: bool,
+}
+
 /// One `render` request, already read from the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderArgs {
@@ -1125,6 +1154,8 @@ pub enum CliError {
     Catalog(String),
     /// The package cannot be built or written.
     Export(ExportError),
+    /// A mesh export was refused: no geometry, an invalid mesh or an existing file.
+    Mesh(String),
     /// The recipe file cannot be read, or one of its lines is not a step.
     Recipe(String),
     /// One recipe line dispatched a command that failed, so nothing was written.
@@ -1165,6 +1196,7 @@ impl std::fmt::Display for CliError {
             Self::Scene(error) => error.fmt(formatter),
             Self::Catalog(message) => formatter.write_str(message),
             Self::Export(error) => error.fmt(formatter),
+            Self::Mesh(message) => formatter.write_str(message),
             Self::Recipe(message) => formatter.write_str(message),
             Self::Dispatch { line, command, error } => write!(formatter, "line {line} `{command}`: {error}"),
             Self::Query(message) => formatter.write_str(message),
@@ -1193,6 +1225,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("-h" | "--help" | "help") => Ok(Command::Help(USAGE)),
         Some("-V" | "--version" | "version") => Ok(Command::Version),
         Some("export") => export_args(&args[1..]),
+        Some("export-mesh") => export_mesh_args(&args[1..]),
         Some("guide") => guide_args(&args[1..]),
         Some("knowledge") => knowledge_args(&args[1..]),
         Some("commands") => commands_args(&args[1..]),
@@ -1482,6 +1515,109 @@ fn export_args(args: &[String]) -> Result<Command, CliError> {
         .ok_or_else(|| CliError::Usage("export needs a scene: `z3l export <scene.z3l> --out <path>`".to_owned()))?;
     let out = out.ok_or_else(|| CliError::Usage("export needs `--out <path>` to know where to write".to_owned()))?;
     Ok(Command::Export(ExportArgs { scene, out, format, timestamp, price_max_age_days }))
+}
+
+/// Reads the words after `export-mesh`.
+fn export_mesh_args(args: &[String]) -> Result<Command, CliError> {
+    let mut scene: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut format: Option<export::MeshFormat> = None;
+    let mut selection: Vec<Id> = Vec::new();
+    let mut selection_given = false;
+    let mut overwrite = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
+            "--format" => format = Some(mesh_format(value(&mut words, "--format")?)?),
+            "--selection" | "--selected" => {
+                selection_given = true;
+                let text = value(&mut words, word)?;
+                selection.extend(mesh_selection(text)?);
+            }
+            "--force" | "--overwrite" => overwrite = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an export-mesh option; run `z3l export-mesh --help`"
+                )));
+            }
+            other if scene.is_some() => {
+                return Err(CliError::Usage(format!("export-mesh reads one scene, so `{other}` has no place")));
+            }
+            other => scene = Some(PathBuf::from(other)),
+        }
+    }
+    let scene = scene.ok_or_else(|| {
+        CliError::Usage("export-mesh needs a scene: `z3l export-mesh <scene.z3l> --out <path>`".to_owned())
+    })?;
+    let out =
+        out.ok_or_else(|| CliError::Usage("export-mesh needs `--out <path>` to know where to write".to_owned()))?;
+    let format = match (format, export::MeshFormat::from_path(&out)) {
+        (Some(chosen), Some(suffix)) if chosen != suffix => {
+            return Err(CliError::Usage(format!(
+                "`--format {}` disagrees with the `{}` suffix of {}; name one format",
+                mesh_format_word(chosen),
+                export::MeshFormat::extension(suffix),
+                out.display()
+            )));
+        }
+        (Some(chosen), _) => chosen,
+        (None, Some(suffix)) => suffix,
+        (None, None) => {
+            return Err(CliError::Usage(format!(
+                "{} has no mesh format suffix; use .glb or .stl or pass `--format glb|stl`",
+                out.display()
+            )));
+        }
+    };
+    Ok(Command::ExportMesh(ExportMeshArgs {
+        scene,
+        out,
+        format,
+        selection: selection_given.then_some(selection),
+        overwrite,
+    }))
+}
+
+/// One mesh format a flag names.
+fn mesh_format(word: &str) -> Result<export::MeshFormat, CliError> {
+    if word.eq_ignore_ascii_case("glb") {
+        Ok(export::MeshFormat::Glb)
+    } else if word.eq_ignore_ascii_case("stl") {
+        Ok(export::MeshFormat::Stl)
+    } else {
+        Err(CliError::Usage(format!("`{word}` is not a mesh format; name `glb` or `stl`")))
+    }
+}
+
+/// The spelling a refusal prints for a chosen format.
+const fn mesh_format_word(format: export::MeshFormat) -> &'static str {
+    match format {
+        export::MeshFormat::Glb => "glb",
+        export::MeshFormat::Stl => "stl",
+    }
+}
+
+/// Reads one comma-separated list of node ids for `export-mesh --selection`.
+fn mesh_selection(text: &str) -> Result<Vec<Id>, CliError> {
+    let mut ids = Vec::new();
+    for word in text.split(',') {
+        let word = word.trim();
+        if word.is_empty() {
+            return Err(CliError::Usage(format!("`{text}` names an empty node id")));
+        }
+        let value = word.parse::<u64>().map_err(|_| CliError::Usage(format!("`{word}` is not a node id")))?;
+        let id =
+            Id::new(value).ok_or_else(|| CliError::Usage(format!("node ids start at one, and `{word}` is not one")))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(CliError::Usage("`--selection` names no node id".to_owned()));
+    }
+    Ok(ids)
 }
 
 /// Reads one look flag into `look`, refusing a value outside its bound by name (Y22).
@@ -3534,6 +3670,10 @@ pub fn run(command: &Command) -> Option<i32> {
         Command::Help(text) => Some(print_stdout(text)),
         Command::Version => Some(print_stdout(&(build_info::line() + "\n"))),
         Command::Export(args) => Some(match export(args) {
+            Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::ExportMesh(args) => Some(match mesh_export::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use eframe::egui::{Id, Modal, Ui};
+use export::MeshFormat;
 use project::EXTENSION;
 use text::{Lang, Message};
 
@@ -36,6 +37,8 @@ pub(crate) enum FileAction {
     ImportBasis(PathBuf),
     /// Write the current scene to this path.
     Save(PathBuf),
+    /// Open the mesh-export dialog for the active scene (K33).
+    ExportMesh,
     /// Ask the system file manager for a path (ADR 0182).
     Pick(Order),
     /// Close the active tab, asking first when its scene has unsaved changes.
@@ -59,6 +62,8 @@ enum MenuCommand {
     SaveAs,
     /// Write what the viewport draws as a PNG beside the scene's other files.
     SaveViewportPicture,
+    /// Open the mesh-export dialog.
+    ExportMesh,
     Close,
     Quit,
 }
@@ -70,6 +75,130 @@ pub(crate) enum Answer {
     Proceed,
     /// Leave everything as it is.
     Cancel,
+}
+
+/// Which geometry a mesh export writes (owner answer, K32 note).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshScope {
+    /// Every solid body of the active scene.
+    Scene,
+    /// Only the current selection's nodes and their subtrees.
+    Selection,
+}
+
+/// The scope and format options chosen in the mesh-export dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MeshExportChoice {
+    /// What geometry is exported.
+    pub scope: MeshScope,
+    /// Which container is written.
+    pub format: MeshFormat,
+}
+
+/// What the mesh-export dialog did this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshDialogOutcome {
+    /// The dialog is still open.
+    Open,
+    /// The person cancelled or pressed Escape.
+    Closed,
+    /// The person asked to export with these choices.
+    Export(MeshExportChoice),
+}
+
+/// The open mesh-export dialog: its tab, scope and format choices, never document data.
+#[derive(Clone, Debug)]
+pub(crate) struct MeshExportDialog {
+    /// The scene the dialog was opened over.
+    pub(crate) tab: crate::tabs::TabId,
+    /// The chosen scope, initially Selection when the scene has a selection.
+    pub(crate) scope: MeshScope,
+    /// The chosen container, initially GLB.
+    pub(crate) format: MeshFormat,
+}
+
+impl MeshExportDialog {
+    /// Opens the dialog with the owner's defaults: Selection when something is selected, else Scene,
+    /// and GLB as the container.
+    pub(crate) fn new(tab: crate::tabs::TabId, has_selection: bool) -> Self {
+        Self {
+            tab,
+            scope: if has_selection { MeshScope::Selection } else { MeshScope::Scene },
+            format: MeshFormat::Glb,
+        }
+    }
+
+    /// Draws the modal and returns what the person chose this frame.
+    pub(crate) fn show(&mut self, ctx: &egui::Context, has_selection: bool) -> MeshDialogOutcome {
+        let lang = ui::language(ctx);
+        if !has_selection && self.scope == MeshScope::Selection {
+            self.scope = MeshScope::Scene;
+        }
+        let mut outcome = None;
+        let shown = Modal::new(Id::unique("mesh-export-dialog")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(Message::ExportMeshTitle.text(lang));
+            ui.label(Message::ExportMeshScope.text(lang));
+            ui.radio_value(&mut self.scope, MeshScope::Scene, Message::ExportMeshScopeScene.text(lang));
+            let selection = ui.add_enabled(
+                has_selection,
+                egui::RadioButton::new(
+                    self.scope == MeshScope::Selection,
+                    Message::ExportMeshScopeSelection.text(lang),
+                ),
+            );
+            if selection.clicked() {
+                self.scope = MeshScope::Selection;
+            }
+            if !has_selection {
+                ui.label(Message::ExportMeshScopeSelectionHint.text(lang));
+            }
+            ui.add_space(6.0);
+            ui.label(Message::ExportMeshFormat.text(lang));
+            ui.radio_value(&mut self.format, MeshFormat::Glb, Message::ExportMeshFormatGlb.text(lang));
+            ui.radio_value(&mut self.format, MeshFormat::Stl, Message::ExportMeshFormatStl.text(lang));
+            ui.separator();
+            ui.horizontal(|ui| {
+                let cancel = ui.button(Message::Cancel.text(lang));
+                ui::targets::register(
+                    ctx,
+                    ui::Target::new(
+                        "ui.dialog.export_mesh.cancel",
+                        Message::Cancel.text(lang),
+                        ui::TargetKind::Control,
+                    )
+                    .rect(cancel.rect.is_positive().then_some(cancel.rect)),
+                );
+                if cancel.clicked() {
+                    outcome = Some(MeshDialogOutcome::Closed);
+                }
+                let export = ui.button(Message::ExportMeshAction.text(lang));
+                ui::targets::register(
+                    ctx,
+                    ui::Target::new(
+                        "ui.dialog.export_mesh.export",
+                        Message::ExportMeshAction.text(lang),
+                        ui::TargetKind::Control,
+                    )
+                    .rect(export.rect.is_positive().then_some(export.rect)),
+                );
+                if export.clicked() {
+                    outcome =
+                        Some(MeshDialogOutcome::Export(MeshExportChoice { scope: self.scope, format: self.format }));
+                }
+            });
+        });
+        let rect = shown.response.rect;
+        ui::targets::register(
+            ctx,
+            ui::Target::new("ui.dialog.export_mesh", Message::ExportMeshTitle.text(lang), ui::TargetKind::Dialog)
+                .rect(rect.is_positive().then_some(rect)),
+        );
+        if outcome.is_none() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            outcome = Some(MeshDialogOutcome::Closed);
+        }
+        outcome.unwrap_or(MeshDialogOutcome::Open)
+    }
 }
 
 /// A destructive gesture waiting for the user to confirm it.
@@ -127,6 +256,15 @@ impl Confirm {
             .text(lang),
             body: Message::DeleteNodesBody.text(lang).to_owned(),
             proceed: Message::CmdDelete.text(lang).to_owned(),
+        }
+    }
+
+    /// Asks before replacing an existing export file at `path`.
+    pub(crate) fn overwrite(path: &Path, lang: Lang) -> Self {
+        Self {
+            title: Message::ExportMeshOverwriteTitle.text(lang).to_owned(),
+            body: Message::ExportMeshOverwriteBody.with(lang, [path.display()]),
+            proceed: Message::ExportMeshOverwriteProceed.text(lang).to_owned(),
         }
     }
 
@@ -249,6 +387,12 @@ impl FileMenu {
                 ui.close();
                 action = self.command(MenuCommand::SaveViewportPicture, lang);
             }
+            ui.menu_button(Message::MenuExport.text(lang), |ui| {
+                if ui.button(Message::MenuExportMesh.text(lang)).clicked() {
+                    ui.close();
+                    action = self.command(MenuCommand::ExportMesh, lang);
+                }
+            });
             ui.separator();
             if ui.button(Message::MenuCloseTab.text(lang)).clicked() {
                 ui.close();
@@ -282,6 +426,27 @@ impl FileMenu {
         self.current.as_deref()
     }
 
+    /// The system-picker order for a mesh export of this scene's file name in `format`.
+    ///
+    /// The dialog starts where the document lives and offers the scene's stem with the chosen
+    /// format's extension, or `scene` with it for a scene that was never saved.
+    pub(crate) fn mesh_order(&self, format: MeshFormat, lang: Lang) -> Order {
+        let current = self.current.as_deref();
+        let name = match current.and_then(Path::file_stem) {
+            Some(stem) => format!("{}.{}", stem.to_string_lossy(), format.extension()),
+            None => format!("scene.{}", format.extension()),
+        };
+        Order {
+            mode: match format {
+                MeshFormat::Glb => PickMode::MeshGlb,
+                MeshFormat::Stl => PickMode::MeshStl,
+            },
+            folder: folder_of(current),
+            name: Some(name),
+            lang,
+        }
+    }
+
     /// The bare file name the header's tab draws; the dirty marker is its own glyph there.
     pub(crate) fn file_name(&self, lang: Lang) -> String {
         self.current
@@ -307,6 +472,7 @@ impl FileMenu {
             },
             MenuCommand::SaveAs => Some(FileAction::Pick(self.order(PickMode::Save, lang))),
             MenuCommand::SaveViewportPicture => Some(FileAction::Pick(self.order(PickMode::ViewportImage, lang))),
+            MenuCommand::ExportMesh => Some(FileAction::ExportMesh),
             // Both are window operations, not file operations: the shell closes the tab or the
             // window, and the unsaved-changes question belongs there because it names a tab.
             MenuCommand::Close => Some(FileAction::Close),
@@ -338,7 +504,9 @@ impl FileMenu {
                 | PickMode::MaterialArchiveSave
                 | PickMode::MaterialArchiveImport
                 | PickMode::Project
-                | PickMode::Basis => None,
+                | PickMode::Basis
+                | PickMode::MeshGlb
+                | PickMode::MeshStl => None,
                 // The render place builds its own order: the image's name comes from the scene's.
                 PickMode::Image | PickMode::ImagePath => {
                     Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION))
@@ -546,5 +714,35 @@ mod tests {
         assert_eq!(menu.path(), Some(Path::new("/tmp/cabinet.z3l")), "the path names the tab for a re-open");
         menu.set_path(None);
         assert_eq!(menu.file_name(Lang::En), "Untitled", "a new scene has no file to overwrite");
+    }
+    #[test]
+    fn the_export_mesh_row_returns_the_dialog_action_and_mesh_order_offers_the_chosen_format() {
+        // K33: File > Export > Mesh… is a shell action like Save viewport picture; the dialog is
+        // opened by the shell, and its picker offers the document's stem with the chosen suffix.
+        let mut menu = FileMenu::new();
+        assert_eq!(menu.command(MenuCommand::ExportMesh, Lang::En), Some(FileAction::ExportMesh));
+
+        let unsaved_glb = menu.mesh_order(MeshFormat::Glb, Lang::En);
+        assert_eq!(unsaved_glb.mode, PickMode::MeshGlb);
+        assert_eq!(unsaved_glb.name.as_deref(), Some("scene.glb"));
+        assert_eq!(unsaved_glb.folder, None);
+
+        menu.set_path(Some(PathBuf::from("/tmp/kitchen/cabinet.z3l")));
+        let stl = menu.mesh_order(MeshFormat::Stl, Lang::Ru);
+        assert_eq!(stl.mode, PickMode::MeshStl);
+        assert_eq!(stl.name.as_deref(), Some("cabinet.stl"));
+        assert_eq!(stl.folder, Some(PathBuf::from("/tmp/kitchen")));
+        assert_eq!(stl.lang, Lang::Ru);
+    }
+
+    #[test]
+    fn the_overwrite_question_names_the_file_and_offers_replace() {
+        let question = Confirm::overwrite(Path::new("/tmp/kitchen/cabinet.glb"), Lang::En);
+        assert_eq!(question.title, "Replace existing file?");
+        assert!(question.body.contains("/tmp/kitchen/cabinet.glb"), "{}", question.body);
+        assert!(question.body.contains("overwrites"), "{}", question.body);
+        assert_eq!(question.proceed, "Replace");
+        let ru = Confirm::overwrite(Path::new("/tmp/a.stl"), Lang::Ru);
+        assert_eq!(ru.proceed, "Заменить");
     }
 }

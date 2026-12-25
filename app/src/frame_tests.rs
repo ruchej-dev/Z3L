@@ -21770,3 +21770,252 @@ fn command_in_flight_menu_rows_highlight_under_the_pointer_in_both_themes_and_la
         }
     }
 }
+
+// ── Mesh export CLI and File menu (K33) ──────────────────────────────────────
+
+/// The first panel of the active document, which the export dialog's selection scope exports.
+fn first_panel(harness: &Harness) -> Id {
+    harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the fixture scene holds a panel")
+}
+
+/// Opens File > Export > Mesh… through the real menu and settles the dialog.
+fn open_mesh_export_menu(harness: &mut Harness) {
+    harness.settle();
+    harness.click(drawn_point(harness, Message::File.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MenuExport.text(Lang::En)), "the File menu offers Export: {:?}", harness.drawn);
+    harness.click(drawn_point(harness, Message::MenuExport.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew(Message::MenuExportMesh.text(Lang::En)),
+        "the Export submenu offers Mesh: {:?}",
+        harness.drawn
+    );
+    harness.click(drawn_point(harness, Message::MenuExportMesh.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.mesh_export.is_some(), "the export dialog opens");
+}
+
+/// The middle of a label drawn inside the open mesh-export modal, read from its registered rect.
+fn dialog_point(harness: &Harness, label: &str) -> egui::Pos2 {
+    let dialog = harness
+        .app
+        .ui_targets
+        .iter()
+        .find(|target| target.id == "ui.dialog.export_mesh")
+        .and_then(|target| target.rect)
+        .expect("the export dialog registered its rect");
+    harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| dialog.contains_rect(*rect) && text == label)
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the export dialog drew no `{label}`"))
+}
+
+#[test]
+fn the_mesh_export_dialog_defaults_scope_from_selection_and_draws_in_both_looks() {
+    // K33: File > Export > Mesh… opens one modal with the explicit Scene/Selection scope and
+    // GLB/STL format; Selection is the default when something is selected, Scene otherwise, and
+    // every word follows the active language and theme.
+    let mut harness = Harness::new("frame-mesh-export-dialog");
+    harness.settle();
+    let panel = first_panel(&harness);
+    harness.app.tabs.active_mut().editor.select_nodes(vec![panel]);
+    harness.settle();
+    open_mesh_export_menu(&mut harness);
+    let dialog = harness.app.mesh_export.as_ref().expect("the dialog is open");
+    assert_eq!(dialog.scope, crate::file_menu::MeshScope::Selection, "a selection makes Selection the default");
+    assert_eq!(dialog.format, export::MeshFormat::Glb, "GLB is the default format");
+
+    for theme in [ui::settings::ThemeChoice::Dark, ui::settings::ThemeChoice::Light] {
+        for (language, lang) in
+            [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)]
+        {
+            apply_look(&mut harness, theme, language);
+            for message in [
+                Message::ExportMeshTitle,
+                Message::ExportMeshScope,
+                Message::ExportMeshScopeScene,
+                Message::ExportMeshScopeSelection,
+                Message::ExportMeshFormat,
+                Message::ExportMeshFormatGlb,
+                Message::ExportMeshFormatStl,
+                Message::ExportMeshAction,
+                Message::Cancel,
+            ] {
+                assert!(
+                    harness.drew(message.text(lang)),
+                    "{theme:?} {lang:?}: the dialog draws `{}`: {:?}",
+                    message.text(lang),
+                    harness.drawn
+                );
+            }
+        }
+    }
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.mesh_export.is_none(), "Escape closes the dialog");
+    assert_eq!(harness.revision(), revision, "opening and closing the dialog writes no document");
+}
+
+#[test]
+fn no_selection_opens_the_mesh_export_on_scene_with_selection_disabled() {
+    let mut harness = Harness::new("frame-mesh-export-no-selection");
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.selected().is_empty(), "the fixture starts with no selection");
+    open_mesh_export_menu(&mut harness);
+    let dialog = harness.app.mesh_export.as_ref().expect("the dialog is open");
+    assert_eq!(dialog.scope, crate::file_menu::MeshScope::Scene, "no selection defaults to Scene");
+    assert!(
+        harness.drew(Message::ExportMeshScopeSelectionHint.text(Lang::En)),
+        "the disabled Selection explains why: {:?}",
+        harness.drawn
+    );
+    harness
+        .click(dialog_point(&harness, Message::ExportMeshScopeSelection.text(Lang::En)), egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.mesh_export.as_ref().expect("still open").scope,
+        crate::file_menu::MeshScope::Scene,
+        "a disabled Selection row cannot be chosen"
+    );
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.mesh_export.is_none());
+}
+
+#[test]
+fn the_mesh_export_dialog_writes_the_chosen_scope_and_format_without_editing_the_scene() {
+    // The modal asks the picker for a path with the chosen format's suffix, writes through the
+    // shared writer and leaves the document's revision, selection and undo history untouched.
+    let mut harness = Harness::new("frame-mesh-export-write");
+    harness.settle();
+    let panel = first_panel(&harness);
+    harness.app.tabs.active_mut().editor.select_nodes(vec![panel]);
+    harness.settle();
+    let revision = harness.revision();
+    let can_undo = harness.app.tabs.active().can_undo();
+    let selection = harness.selected();
+    let out_dir = testkit::scratch_dir("frame-mesh-export-out");
+    let typed = out_dir.join("part");
+
+    open_mesh_export_menu(&mut harness);
+    harness.click(dialog_point(&harness, Message::ExportMeshFormatStl.text(Lang::En)), egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.mesh_export.as_ref().expect("still open").format,
+        export::MeshFormat::Stl,
+        "the STL row selects the binary STL format"
+    );
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.mesh_export.is_none(), "Export closes the dialog before the picker");
+    assert!(harness.app.picker.answer(Some(typed.clone())), "the picker is up and answers");
+    harness.settle();
+
+    let written = out_dir.join("part.stl");
+    assert!(written.is_file(), "the STL is written with the chosen suffix");
+    let bytes = std::fs::read(&written).expect("the export reads");
+    assert!(import::read(&bytes).is_ok(), "the importer reads the STL the dialog wrote");
+    let message = harness.app.tabs.active().last_error.clone().expect("the status bar reports the export");
+    assert!(message.contains("part.stl"), "{message}");
+    assert_eq!(harness.revision(), revision, "exporting moves no document revision");
+    assert_eq!(harness.app.tabs.active().can_undo(), can_undo, "exporting adds no undo entry");
+    assert_eq!(harness.selected(), selection, "exporting keeps the selection");
+}
+
+#[test]
+fn exporting_a_selection_writes_fewer_faces_than_the_whole_scene() {
+    // The Selection scope filters to the selected subtree while Scene exports the whole document;
+    // both use the same writer and neither edits the document.
+    let mut harness = Harness::new("frame-mesh-export-scope");
+    harness.settle();
+    let panel = first_panel(&harness);
+    harness.app.tabs.active_mut().editor.select_nodes(vec![panel]);
+    harness.settle();
+    let revision = harness.revision();
+    let out_dir = testkit::scratch_dir("frame-mesh-export-scope-out");
+
+    let selected_out = out_dir.join("selected.glb");
+    open_mesh_export_menu(&mut harness);
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(selected_out.clone())));
+    harness.settle();
+
+    let whole_out = out_dir.join("whole.glb");
+    open_mesh_export_menu(&mut harness);
+    harness.click(dialog_point(&harness, Message::ExportMeshScopeScene.text(Lang::En)), egui::PointerButton::Primary);
+    assert_eq!(harness.app.mesh_export.as_ref().expect("still open").scope, crate::file_menu::MeshScope::Scene);
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(whole_out.clone())));
+    harness.settle();
+
+    let faces = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).expect("the export reads");
+        let imported = import::read(&bytes).expect("the importer reads it");
+        imported.meshes().iter().map(|mesh| mesh.mesh().faces().len()).sum::<usize>()
+    };
+    let selected_faces = faces(&selected_out);
+    let whole_faces = faces(&whole_out);
+    assert!(selected_faces > 0, "the selected panel wrote geometry");
+    assert!(selected_faces < whole_faces, "selection {selected_faces} against scene {whole_faces}");
+    assert_eq!(harness.revision(), revision, "both scopes leave the document unchanged");
+}
+
+#[test]
+fn an_existing_mesh_export_asks_before_replacing_it() {
+    // Overwrite in the interface is an explicit question: declining leaves the file as it was and
+    // confirming replaces it, with no document edit either way.
+    let mut harness = Harness::new("frame-mesh-export-overwrite");
+    harness.settle();
+    let out_dir = testkit::scratch_dir("frame-mesh-export-overwrite-out");
+    let out = out_dir.join("scene.glb");
+    std::fs::write(&out, b"keep me").expect("the target exists");
+    let revision = harness.revision();
+
+    open_mesh_export_menu(&mut harness);
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(out.clone())));
+    harness.settle();
+    assert!(harness.app.pending_question.is_some(), "an existing file asks before replacing it");
+    assert_eq!(std::fs::read(&out).expect("the target reads"), b"keep me", "nothing is written before the answer");
+    assert!(harness.drew(Message::ExportMeshOverwriteProceed.text(Lang::En)), "{:?}", harness.drawn);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.pending_question.is_none(), "Escape cancels the replacement");
+    assert_eq!(std::fs::read(&out).expect("the target reads"), b"keep me", "cancelling leaves the file alone");
+
+    open_mesh_export_menu(&mut harness);
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(out.clone())));
+    harness.settle();
+    harness
+        .click(drawn_point(&harness, Message::ExportMeshOverwriteProceed.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.pending_question.is_none(), "Replace closes the question");
+    let bytes = std::fs::read(&out).expect("the target reads");
+    assert!(import::read(&bytes).is_ok(), "the confirmed replacement is the new GLB");
+    assert_eq!(harness.revision(), revision, "replacing a file writes no document");
+}
+
+#[test]
+fn exporting_an_empty_scene_reports_a_readable_refusal_and_writes_no_file() {
+    let session = crate::scene_build::empty_session().expect("an empty scene");
+    let mut harness = Harness::with_session("frame-mesh-export-empty", session);
+    harness.settle();
+    let out_dir = testkit::scratch_dir("frame-mesh-export-empty-out");
+    let out = out_dir.join("empty.glb");
+    open_mesh_export_menu(&mut harness);
+    harness.click(drawn_point(&harness, Message::ExportMeshAction.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(out.clone())));
+    harness.settle();
+    assert!(!out.exists(), "an empty scene writes no file");
+    let message = harness.app.tabs.active().last_error.clone().expect("the status bar refuses readably");
+    assert_eq!(message, Message::ExportMeshNoGeometry.text(Lang::En));
+}

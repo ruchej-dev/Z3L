@@ -132,11 +132,11 @@ accessible labels for Done, resets and consent actions; U234 adds the About page
 
 ## File menu, the system file picker, destructive question
 
-**Owner:** `app/src/file_menu.rs` (`FileMenu`, `Confirm` , `Answer` ), `app/src/file_picker.rs` (`Picker`, `Order` , `PickMode` )
+**Owner:** `app/src/file_menu.rs` (`FileMenu`, `Confirm` , `Answer` , `MeshExportDialog`, `MeshScope`, `MeshExportChoice`), `app/src/file_picker.rs` (`Picker`, `Order` , `PickMode`, `mesh_file`)
 
 **Decisions:** U45 (a close asks about unsaved changes), ADR 0112 (one host for the three destructive questions, Escape cancels, a question owns the keys), ADR 0182 (a
 path is chosen in the operating system's own file manager, never typed: the pick runs on a worker thread and its answer lands at the frame boundary, in the
-tab that asked — ADR 0081)
+tab that asked — ADR 0081); K33 adds File > Export > Mesh…, one modal with an explicit Scene/Selection scope (default Selection when there is a selection, else Scene; disabled with a hint when nothing is selected) and GLB/STL format choice, then the format-filtered save picker and a readable overwrite question; the export changes no document revision or undo entry and CLI `z3l export-mesh` writes the same scene or named `--selection` subtree with `--force` required to replace a file (owner answer in `plan/notes/K32.md`)
 
 ## What the person is doing
 
