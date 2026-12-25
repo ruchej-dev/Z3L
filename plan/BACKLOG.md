@@ -61,20 +61,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
    xtask ci --changed green; committed in stream/core.
   `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
-- `[ ]` **Y83** Capability probe ray query и fallback в устройстве Z3L
-  Why: RT уже проверен standalone на RTX 5060 Ti (`hit=1 t=1 primitive=0 custom=7`), но
-   приложение ещё не запрашивает experimental feature и не умеет откатываться.
-  Shape: в создании устройства/адаптера (shell/CLI) проверять
-   `adapter.features().contains(EXPERIMENTAL_RAY_QUERY)`, запрашивать feature +
-   `ExperimentalFeatures::enabled()` только при поддержке, учитывать лимиты
-   `using_minimum_supported_acceleration_structure_values()`, логировать adapter info/backend/
-   feature; при отказе/ошибке BLAS-TLAS или компиляции RT-шейдера перехватывать ошибку и
-   переключаться на software BVH без падения; завести smoke-тест одного треугольника в тестах
-   (opt-in GPU) и проверку fallback без feature; не менять поведение на неподдерживаемых
-   adapters; runtime-выбор по feature, не по vendor.
-  Done: на RTX 5060 Ti feature включается и smoke проходит; при отключённой/недоступной feature
-   рендер идёт software BVH; ошибки не роняют приложение; тесты зелёные.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
   Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный
    обход в шейдере; нельзя полагаться на совпадение индексов BLAS и `Face`.
@@ -408,6 +394,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y83** Capability probe ray query и fallback в устройстве Z3L
+  Why: RT уже проверен standalone на RTX 5060 Ti (`hit=1 t=1 primitive=0 custom=7`), но
+   приложение ещё не запрашивает experimental feature и не умеет откатываться.
+  Shape: в создании устройства/адаптера (shell/CLI) проверять
+   `adapter.features().contains(EXPERIMENTAL_RAY_QUERY)`, запрашивать feature +
+   `ExperimentalFeatures::enabled()` только при поддержке, учитывать лимиты
+   `using_minimum_supported_acceleration_structure_values()`, логировать adapter info/backend/
+   feature; при отказе/ошибке BLAS-TLAS или компиляции RT-шейдера перехватывать ошибку и
+   переключаться на software BVH без падения; завести smoke-тест одного треугольника в тестах
+   (opt-in GPU) и проверку fallback без feature; не менять поведение на неподдерживаемых
+   adapters; runtime-выбор по feature, не по vendor.
+  Done: на RTX 5060 Ti feature включается и smoke проходит; при отключённой/недоступной feature
+   рендер идёт software BVH; ошибки не роняют приложение; тесты зелёные.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs` — `1bb47e2`
 
 - `[x]` **U255** Panel card live validation: show profile, corner and machining input bounds before Apply
   Why: ProfileWindow fields use a global MAX_THICKNESS_MM range and check top+bottom against
