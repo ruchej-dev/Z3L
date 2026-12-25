@@ -65,23 +65,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **X185** Panel cutout cannot be made blind (non-through)
-  Why: Owner report 2026-12-25: they could not make a panel cutout non-through (blind) — the
-   cutout stays through the panel instead of accepting a blind depth.
-  Shape: Reproduce both cutout entry paths in the panel card: drawing a cutout by contour
-   (editor/drawing.rs currently commits PanelCutoutCut with CutoutDepth::Through) and
-   editing/creating a cutout record in the Machining section (machining/cutout.rs already
-   models Through/Blind and a depth field; check whether the depth choice is reachable, commits
-   one machining update, and survives re-render/save, including contour cutouts). Fix the
-   UI/command path so a person can create or convert a cutout to Blind with a valid depth less
-   than panel thickness, sees the blind depth in the record and the 3D mesh (blind pocket not a
-   through hole), and keeps Through working. Validate out-of-range depth with a readable
-   message; do not change the document schema unless truly needed.
-  Done: UI/headless tests prove a newly drawn cutout and an existing cutout can be set to Blind
-   with a chosen depth, the machining record stores CutoutDepth::Blind { depth }, the panel
-   mesh shows a blind pocket rather than a through opening, Through still works, invalid depth
-   is refused/validated readably, and cargo xtask ci --changed is green.
-  `files: crates/ui/src/machining/cutout.rs,crates/ui/src/machining/mod.rs,crates/ui/src/editor/drawing.rs,crates/ui/src/panel_card.rs,crates/engine/src/panel_cmds/machining.rs`
 - `[ ]` **X186** Placed fastener/hardware not visible: show missing model in the card and fix resolved model visibility
   Why: Owner report 2026-12-25: after placing a fastener/hardware item it was not visible in
    the scene; if the part has no model, the card does not explain that. The card must say when
@@ -407,6 +390,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **X185** Panel cutout cannot be made blind (non-through)
+  Why: Owner report 2026-12-25: they could not make a panel cutout non-through (blind) — the
+   cutout stays through the panel instead of accepting a blind depth.
+  Shape: Reproduce both cutout entry paths in the panel card: drawing a cutout by contour
+   (editor/drawing.rs currently commits PanelCutoutCut with CutoutDepth::Through) and
+   editing/creating a cutout record in the Machining section (machining/cutout.rs already
+   models Through/Blind and a depth field; check whether the depth choice is reachable, commits
+   one machining update, and survives re-render/save, including contour cutouts). Fix the
+   UI/command path so a person can create or convert a cutout to Blind with a valid depth less
+   than panel thickness, sees the blind depth in the record and the 3D mesh (blind pocket not a
+   through hole), and keeps Through working. Validate out-of-range depth with a readable
+   message; do not change the document schema unless truly needed.
+  Done: UI/headless tests prove a newly drawn cutout and an existing cutout can be set to Blind
+   with a chosen depth, the machining record stores CutoutDepth::Blind { depth }, the panel
+   mesh shows a blind pocket rather than a through opening, Through still works, invalid depth
+   is refused/validated readably, and cargo xtask ci --changed is green.
+  `files: crates/ui/src/machining/cutout.rs,crates/ui/src/machining/mod.rs,crates/ui/src/editor/drawing.rs,crates/ui/src/panel_card.rs,crates/engine/src/panel_cmds/machining.rs` — `ee4cde6`
 
 - `[x]` **U264** Panel card audit: all menu items and parameter combinations, layout fit, consistent edge names, broken-function fixes, logical section order and contact planes last
   Why: Owner request 2026-12-25: run a full audit and testing of the panel card. Check the

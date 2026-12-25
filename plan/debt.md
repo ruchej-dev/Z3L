@@ -211,7 +211,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   and it is removed when the corner next becomes a segment.
 - `[panel]` Blind cutouts that overlap any other cutout or cross the core edge are still rejected until
   the 3D edge-pocket stage.
-- `[panel]` The panel card does not edit cutouts yet.
 - `[panel]` A contour banding row names its ring segment by number only; the card cannot highlight the
   segment in the viewport, so the user has to count segments to band the one they mean.
 - `[panel]` Command validation (`panel.resize`, `panel.edge_banding.set`) still uses stored fallbacks
