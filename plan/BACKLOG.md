@@ -271,6 +271,108 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
+- `[ ]` **Y95** T0 baseline freeze: final-render light parity fixture, stored quality reference and frozen speed numbers
+  Why: Owner directive 2026-12-25: before any light/render change freeze the current final
+   render's quality AND speed as the etalon and gate every following light task against it.
+   Existing Y82/Y84/Y88/Y90 harness and Y82 four-fixture bench already measure quality and
+   throughput; no light changes may land before the baseline is recorded.
+  Shape: T0 baseline freeze, no behaviour change: add a light-parity fixture scene under
+   app/tests/recipes/render/ with a sun + one point + one rectangular area window (spot joins
+   later) and a fixed parity profile (1920x1080, 512 spp, parity bounce budgets/indirect
+   clamp); store its converged reference image with RMSE limit. Run the existing Y82 parity
+   manifest / four-fixture reference bench and record frozen numbers in plan/notes/<ID>.md:
+   commit, GPU (RTX 5060 Ti), dev profile, samples/s and build/trace/denoise ms for both parity
+   and the four-fixture bench, plus existing byte-golden tests. Establish the gate rule every
+   later task uses: quality within the stored limits, throughput not below 90% of frozen
+   samples/s on the same fixture/profile, byte-identical output for fixtures that only use
+   legacy settings. Do not modify crates/final rendering behaviour.
+  Done: Baseline note and fixture exist; a runnable benchmark/assertion checks the frozen
+   quality limits and throughput floor; legacy byte-golden tests pass; render code is
+   unchanged; numbers and gate command are documented in the note and task note ready for
+   T1-T4.
+  `files: app/tests/recipes/render,crates/final/src/device_tests.rs,app/src/cli/render.rs,docs/performance.md`
+- `[ ]` **Y96** T1 light model, commands, card and MCP: Spot plus Blender-like settings (schema bump, settings only)
+  Why: Owner directive 2026-12-25: bring Z3L lights to Blender's settings in the final render.
+   T1 adds the settings-only model, commands, card, MCP schema and schema bump; final render
+   still ignores the new fields so the T0 baseline stays frozen. Decisions taken for the open
+   questions: (a) sun strength moves to W/m2 with equivalent fixture values; (b) per-lobe
+   ray-visibility flags are deferred as debt, factors + cast_shadow now; (c) light linking is
+   out of scope and recorded as debt.
+  Shape: T1 light model/commands/UI/MCP (settings only): add LightKind::Spot; per-kind fields
+   in model units (angles units::Degrees, lengths units::Length, temperature K +
+   use_temperature, exposure stops, color linear RGB): common colour,
+   temperature/use_temperature, exposure, cast_shadow, diffuse_factor, specular_factor,
+   volume_factor; sun angle (model default 0 = today's delta, creation default 0.526 deg) and
+   strength (W/m2 decision a with fixtures re-saved at equivalent values); point/spot radius
+   (model default 0, creation default 0.25 m); spot spot_size (default 45 deg) and spot_blend
+   (0..1, default 0.15); area shape enum Square/Rectangle/Disk/Ellipse (default keeps current
+   Rectangle/current size pair), size fields, spread (default 180 deg), normalize flag and
+   optional manual portal flag beside Y24 auto-portal. Neutral model defaults reproduce today's
+   look so re-saved fixtures render identically. Extend light.create / light.params.set /
+   LightSpec/Project validation, light_card sections per kind, text messages EN/RU, MCP schema;
+   pre-1.0 schema bump per ADR 0096 (old files stop opening; regenerate fixture scenes at new
+   schema preserving look), ADR for units/physical semantics, CHANGELOG line. One undo per
+   edit, round-trip and range validation tests.
+  Done: Schema/model/commands/card/MCP round-trip all new light settings; spot can be created
+   and edited; ranges validated by name; neutral defaults render legacy fixtures identically;
+   schema bump + fixture/golden regeneration and ADR/CHANGELOG documented; UI audit/tests pass;
+   baseline gate unaffected (render ignores new settings in this task).
+  `files: crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,crates/ui/src/light_card.rs,crates/text/src/messages.rs,app/src/scene_build.rs,crates/project/src,docs/decisions`
+- `[ ]` **Y97** T2 Spot lighting in the final render (CPU and GPU) with cone, blend, radius and IES
+  Why: Owner directive 2026-12-25: Spot is required for kitchen/built-in downlights in the
+   final render; T2 implements spot lighting in the final tracer after the model exists in T1.
+  Shape: T2 Spot in final render (CPU cpu.rs + GPU shader.wgsl/layout.rs): extend
+   scene::Lighting or a spot list with position, direction, cone half-angle, blend, radius,
+   colour, watts and IES frame; integrate spots into the Y90 unified per-vertex source selector
+   and alias/tree weights; direct lighting with cone falloff using spot_size and soft
+   spot_blend, inverse-square distance falloff and IES interaction; volume scattering from spot
+   either included or recorded as explicit debt; unbiased convergence tests for cone edge,
+   energy and blend; legacy fixtures with no spot stay byte-identical and pass the T0 baseline
+   gate.
+  Done: Scene with one and several spots renders in GPU and CPU with correct cone blend, energy
+   and IES; convergence tests pass; legacy fixtures byte-identical; T0 baseline quality and
+   >=90% throughput gate holds; render tests and cargo xtask ci --changed green.
+  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/cpu.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs`
+- `[ ]` **Y98** T3 Finite-size sun angle and point/spot radius in the final render (soft shadows, delta preserved at zero)
+  Why: Owner directive 2026-12-25: finite-size emitters in the final render: Blender-like soft
+   sun shadows (Angle) and soft point/spot shadows (Radius). Today sun/point/spot delta paths
+   are hard; T3 adds physically sampled finite emitters while keeping zero-size delta paths.
+  Shape: T3 finite-size emitters in final CPU+GPU: when sun angle > 0 sample the sun direction
+   as a disc/cone of half-angle angle/2 with directional MIS against BSDF instead of a delta;
+   angle 0 keeps today's exact delta path. When point/spot radius > 0 sample a sphere/cone
+   toward the receiver so penumbra widens with distance; radius 0 keeps the exact delta path.
+   Integrate with light tree/alias weights, MIS and shadow visibility; unbiased tests against
+   converged references (area/energy/penumbra width scaling), CPU parity; legacy fixtures with
+   zero angle/radius stay byte-identical and pass T0 baseline gate.
+  Done: Sun angle and point/spot radius produce correctly normalized soft shadows in GPU and
+   CPU, converge to reference, zero values are byte-identical; baseline quality/throughput gate
+   holds; render tests and cargo xtask ci --changed green.
+  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs`
+- `[ ]` **Y99** T4 Remaining Blender light settings and remove final light caps/truncation (shapes, spread, temperature, exposure, cast_shadow, factors, multiple suns, dynamic tables, light mix)
+  Why: Owner directive 2026-12-25: add every Blender light setting that fits our functionality
+   (explicitly Cast Shadow, plus factors, temperature, exposure, area shapes/spread/normalize)
+   and remove limits blocking parity (first-sun-only, MAX_POINT_LIGHTS=8, MAX_AREA_LIGHTS=4,
+   light-mix slots). Viewport crates/render stays untouched; its limits are recorded as debt.
+  Shape: T4 remaining settings + light table limits in final render: area Disk/Ellipse sampling
+   via concentric map/ellipse transform, Spread cone limit, temperature K -> linear blackbody
+   colour, per-light exposure stops, cast_shadow=false skips shadow occlusion,
+   diffuse/specular/volume factors scale respective lobes, area normalize flag; include
+   per-light volume scatter/volume_factor semantics (folding relevant Y94 per-light toggle),
+   and spot/area volumetric scattering included or recorded as explicit debt. Remove
+   first-sun-only and 8/4 caps from app/src/scene_build.rs and final: scene::Lighting carries
+   all authored lights and final uses dynamic tables/storage buffers; extend light-mix slots
+   beyond key/points/areas; viewport keeps taking first 8 points/4 areas and 1 sun unchanged.
+   Scene with 2 suns, 5+ areas and 10 spots renders every light; tests; baseline gate;
+   CHANGELOG/ADR/debt updated.
+  Done: All Blender-fitting settings affect final GPU/CPU renders with tests for each; a scene
+   with 2 suns, 5+ areas and 10 spots renders all lights; viewport untouched and debt recorded;
+   T0 baseline quality and >=90% throughput gate holds for legacy fixtures; render tests and
+   cargo xtask ci --changed green.
+  `files: crates/scene/src/lib.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,crates/final/src/volume.rs,app/src/scene_build.rs,crates/model/src/light.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **Y94** Dust shafts from every light source (windows/area, emitters, environment, point, sun) with per-light Volume Scatter toggle and persisted volume settings
   Why: Owner report 2026-12-25: light shafts in dust stopped appearing and the owner wants
    renders like /home/alx/Pictures/sun_windows.jpg with visible rays from any light source.
@@ -303,10 +405,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    window-lit evidence PNG like sun_windows.jpg shows visible shafts; performance
    measured/recorded; render tests and cargo xtask ci --changed green.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
-
-## Bugs
-
-## Next
 
 ## Done
 
