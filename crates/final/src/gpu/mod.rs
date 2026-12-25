@@ -29,6 +29,7 @@
 pub(crate) mod denoise;
 pub mod device;
 pub(crate) mod layout;
+pub(crate) mod rt;
 
 pub use device::{
     DeviceProbe, OpenedDevice, SmokeHit, TraceBackend, open_device, open_device_with, ray_query_supported,
@@ -650,6 +651,14 @@ pub struct Tracer {
     last_timing: RenderTiming,
     /// Whether the device the tracer borrows enabled hardware ray query (Y83).
     ray_query: bool,
+    /// The hardware-ray-tracing acceleration structures for the current geometry (Y84).
+    rt: Option<rt::RtScene>,
+    /// How many BLAS objects the RT scene built over the tracer's life (Y84).
+    blas_builds: usize,
+    /// How many TLAS rebuilds the RT scene made (Y84).
+    tlas_builds: usize,
+    /// How many mapping-table rebuilds the RT scene made (Y84).
+    rt_mapping_builds: usize,
     /// The aligned byte stride between the dynamic-offset uniform slots of one band (Y79).
     uniform_stride: u64,
 }
@@ -865,6 +874,10 @@ impl Tracer {
             last_prepare: Duration::ZERO,
             last_timing: RenderTiming::default(),
             ray_query: ray_query_supported(device.features()),
+            rt: None,
+            blas_builds: 0,
+            tlas_builds: 0,
+            rt_mapping_builds: 0,
             uniform_stride,
         })
     }
@@ -875,6 +888,41 @@ impl Tracer {
     /// this records the capability the device opened with so that stage selects by feature.
     pub fn ray_query_enabled(&self) -> bool {
         self.ray_query
+    }
+
+    /// How many BLAS objects the hardware-ray-tracing scene has built (Y84).
+    pub fn blas_build_count(&self) -> usize {
+        self.blas_builds
+    }
+
+    /// How many TLAS rebuilds the hardware-ray-tracing scene has made (Y84).
+    pub fn tlas_build_count(&self) -> usize {
+        self.tlas_builds
+    }
+
+    /// How many face-mapping table rebuilds the hardware-ray-tracing scene has made (Y84).
+    pub fn rt_mapping_build_count(&self) -> usize {
+        self.rt_mapping_builds
+    }
+
+    /// The hardware-ray-tracing scene of the current geometry, for probes and tests (Y84).
+    #[cfg(test)]
+    pub(crate) fn rt_scene(&self) -> Option<&rt::RtScene> {
+        self.rt.as_ref()
+    }
+
+    /// Rebuilds whatever part of the RT scene its topology, vertex, transform and material keys say
+    /// changed, returning the bytes uploaded into its GPU buffers (Y84).
+    fn update_rt(&mut self, device: &wgpu::Device, tree: &Bvh, material: u64) -> Result<u64, FinalError> {
+        if !self.ray_query {
+            return Ok(0);
+        }
+        let scene = self.rt.get_or_insert_with(rt::RtScene::new);
+        let update = scene.prepare(device, tree, material)?;
+        self.blas_builds = self.blas_builds.saturating_add(update.blas_builds);
+        self.tlas_builds = self.tlas_builds.saturating_add(update.tlas_builds);
+        self.rt_mapping_builds = self.rt_mapping_builds.saturating_add(update.mapping_builds);
+        Ok(update.bytes)
     }
 
     /// How many times a frame's BVH was built, which is how a test sees the geometry cache.
@@ -959,11 +1007,16 @@ impl Tracer {
             let tree = Bvh::from_soup(&soup);
             let (geometry, geometry_bytes) = Self::build_geometry(device, tree, revisions.geometry)?;
             let (material, material_bytes) = Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+            let rt_bytes = self.update_rt(device, &geometry.tree, revisions.material)?;
             self.geometry = Some(geometry);
             self.material = Some(material);
             self.builds = self.builds.saturating_add(1);
             self.material_builds = self.material_builds.saturating_add(1);
-            self.uploaded_bytes = self.uploaded_bytes.saturating_add(geometry_bytes).saturating_add(material_bytes);
+            self.uploaded_bytes = self
+                .uploaded_bytes
+                .saturating_add(geometry_bytes)
+                .saturating_add(material_bytes)
+                .saturating_add(rt_bytes);
             self.scene_version = self.scene_version.wrapping_add(1);
             self.revisions = Some(revisions);
             self.last_prepare = started.elapsed();
@@ -987,7 +1040,8 @@ impl Tracer {
                 let (material, material_bytes) =
                     Self::build_material(device, &geometry.tree, decors, revisions.material)?;
                 self.builds = self.builds.saturating_add(1);
-                (geometry, material, geometry_bytes.saturating_add(material_bytes))
+                let rt_bytes = self.update_rt(device, &geometry.tree, revisions.material)?;
+                (geometry, material, geometry_bytes.saturating_add(material_bytes).saturating_add(rt_bytes))
             };
             self.geometry = Some(geometry);
             self.material = Some(material);
@@ -1136,6 +1190,9 @@ impl Tracer {
         watch: Watch<'_>,
     ) -> Result<Accumulation, FinalError> {
         let render_started = Instant::now();
+        if let Some(scene) = self.rt.as_mut() {
+            scene.submit(device, queue)?;
+        }
         let light_revision = self.revisions.map_or(0, |revisions| revisions.light);
         if self.geometry.is_none() || self.material.is_none() {
             return Err(FinalError::Device {

@@ -483,6 +483,16 @@ pub enum FinalError {
         /// The most triangles the crate accepts.
         max: usize,
     },
+    /// A hardware ray-tracing scene count past what its acceleration structures can name (Y84).
+    #[error("a ray-tracing scene holds at most {max} {what}, and {count} were asked for")]
+    RtSceneLimit {
+        /// What the scene has too many of, in prose.
+        what: &'static str,
+        /// The count the scene carried.
+        count: usize,
+        /// The most the acceleration structures accept.
+        max: usize,
+    },
     /// A mesh the tracer cannot read: a triangle index past its vertices, or half a triangle.
     #[error("a mesh names the triangle index {index}, which it does not have; a final render refuses it")]
     MalformedMesh {

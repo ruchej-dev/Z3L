@@ -1525,3 +1525,34 @@ The reproducible quality+speed probe is the ignored
 wall 1.162 s, build 1121.3 ms, trace 39.8 ms, denoise 0.5 ms, 1 233 591 samples/s in the trace,
 RMSE 0.295154 against the stored reference (limit 0.45). The four-fixture reference bench stays
 within every limit: interior 0.295154, glossy 0.011730, caustic 0.008707, wood 0.001441.
+
+### 1.28 Hardware ray-tracing scene builder (Y84)
+
+The final render's hardware ray-tracing path now builds its acceleration structures from the same
+`Bvh` the software tracer uses: one compact `Float32x3`/`Uint32` vertex-index BLAS per unique
+geometry template, one `OPAQUE` TLAS instance per placement with a row-major 3×4 rigid transform and
+the instance index as the 24-bit `custom_data` key, and an explicit mapping table from
+`(template, geometry, primitive_index)` to the `Bvh` face id (`crates/final/src/gpu/rt.rs`,
+`layout::GpuRtTemplate`). The cache keeps topology, vertex, instance-transform and material keys
+separate, so a transform-only move rebuilds the TLAS without any BLAS, a vertex edit rebuilds the BLAS
+and TLAS while keeping the mapping, a topology edit also rebuilds the mapping, and a material edit
+touches no acceleration structure. `Tracer` enables the builder only on devices that advertise
+`EXPERIMENTAL_RAY_QUERY`; the software shader remains the integrator until Y85, so images are
+unchanged.
+
+Measured 2026-12-25 on the RTX 5060 Ti, dev profile, probe
+`the_rt_scene_build_probe_measures_blas_and_tlas_cost`
+(`cargo test -p final --lib <name> -- --ignored --nocapture`), 8 192-template-face grid shared by
+65 instances (532 480 logical faces, 426 260 bytes uploaded):
+
+| RT scene build | Wall |
+|---|---:|
+| plan conversion + buffer/AS creation + upload | 549 µs |
+| BLAS (one template) + TLAS (65 instances) GPU build | 435 µs |
+| transform-only rebuild of all member instances (TLAS only) | 582 µs |
+
+The transform-only update reports `blas_builds=0`, `tlas_builds=1`, `mapping_builds=0` and uploads no
+buffer bytes. The ignored GPU tests `the_rt_scene_builder_maps_primitive_face_instance_and_barycentrics`
+and `the_rt_scene_cache_rebuilds_blas_tlas_and_mapping_by_what_changed` assert face/instance/
+barycentric parity with the CPU BVH and the cache invalidation split; all GPU tests remain opt-in
+(`#[ignore]`, `cargo xtask test-gpu`) under ADR 0417.

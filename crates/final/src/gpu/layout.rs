@@ -316,6 +316,23 @@ pub(crate) struct GpuInstance {
     pub(crate) info: [u32; 4],
 }
 
+/// One template's hardware-ray-tracing map descriptor as the shader reads it (Y84).
+///
+/// The table at `map_start` holds one face id per triangle primitive, in the same order the BLAS
+/// was built; `geometry_count` is one until a BLAS carries several geometries.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuRtTemplate {
+    /// First entry in the mapping table for this template's geometry.
+    pub(crate) map_start: u32,
+    /// How many triangle primitives the template's BLAS carries.
+    pub(crate) primitive_count: u32,
+    /// How many geometries the template's BLAS carries; currently one.
+    pub(crate) geometry_count: u32,
+    /// Padding to the sixteen-byte slot the shader table keeps.
+    pub(crate) pad: u32,
+}
+
 /// Everything the shader reads that is not a face or a node: the camera, the lights and the count.
 ///
 /// The camera's basis travels as three unit vectors and a projection kind rather than as a matrix,
