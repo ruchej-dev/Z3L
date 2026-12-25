@@ -93,6 +93,142 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
    xtask ci --changed green; committed in stream/core.
   `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
+- `[ ]` **Y82** Честная база сравнения и бенчмарк финального рендера
+  Why: сравнение Z3L↔Blender было некорректным: разные разрешения (1440×810 vs 1920×1080),
+   разные сцены (в Z3L-копии нет Sun key/Ceiling fill/world 0.3), разные bounce/clamp/tone
+   mapping; нет воспроизводимого замера samples/s и фаз.
+  Shape: привести эталонную сцену к паритету (вернуть/синхронизировать Sun key, Ceiling fill,
+   world 0.3 либо зеркально убрать их в эталоне), зафиксировать одинаковые 1920×1080/512 spp/
+   bounces 12/6/clamp 10/ACES или сопоставимый look; добавить воспроизводимый benchmark (CLI
+   render-batch/скрипт/тест) с выводом wall/GPU/CPU времени, samples/s, фаз (BLAS/трасса/
+   denoise); записать измерения и эталон в `plan/notes/Y82.md`; не менять поведение по
+   умолчанию сверх того, что нужно для теста, или явно оформить пресет.
+  Done: есть одинаковая сцена/настройки и воспроизводимый замер, который ловит samples/s и
+   качество; тест/скрипт проходит; результаты записаны; `cargo xtask ci --changed` зелёный.
+  `files: crates/final/src/device_tests.rs,app/src/cli/render.rs,app/src/scene_build.rs,crates/final/src/job.rs`
+- `[ ]` **Y83** Capability probe ray query и fallback в устройстве Z3L
+  Why: RT уже проверен standalone на RTX 5060 Ti (`hit=1 t=1 primitive=0 custom=7`), но
+   приложение ещё не запрашивает experimental feature и не умеет откатываться.
+  Shape: в создании устройства/адаптера (shell/CLI) проверять
+   `adapter.features().contains(EXPERIMENTAL_RAY_QUERY)`, запрашивать feature +
+   `ExperimentalFeatures::enabled()` только при поддержке, учитывать лимиты
+   `using_minimum_supported_acceleration_structure_values()`, логировать adapter info/backend/
+   feature; при отказе/ошибке BLAS-TLAS или компиляции RT-шейдера перехватывать ошибку и
+   переключаться на software BVH без падения; завести smoke-тест одного треугольника в тестах
+   (opt-in GPU) и проверку fallback без feature; не менять поведение на неподдерживаемых
+   adapters; runtime-выбор по feature, не по vendor.
+  Done: на RTX 5060 Ti feature включается и smoke проходит; при отключённой/недоступной feature
+   рендер идёт software BVH; ошибки не роняют приложение; тесты зелёные.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
+  Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный
+   обход в шейдере; нельзя полагаться на совпадение индексов BLAS и `Face`.
+  Shape: из существующего `soup`/`Bvh` (двухуровневые templates/instances) строить компактные
+   RT vertex/index buffers (`Float32x3`, `Uint32`, `BLAS_INPUT`), один BLAS на template, TLAS
+   на все instances с 3×4 row-major transform и 24-bit `custom_data` как ключ
+   instance/template; таблица `(template, geometry, primitive_index) → face_id`; все geometry
+   пока `OPAQUE`; кэш по ревизиям (`topology/vertex/transform/material`), при смене только
+   transform — пересборка TLAS без BLAS; сохранить CPU `Bvh` для CPU-тестов/fallback; тесты на
+   mapping, transform, пересборку и лимиты; замерить стоимость AS build.
+  Done: AS строится из сцены Z3L, hit возвращает правильные face/instance/barycentrics на
+   тестовой геометрии; cache инвалидируется корректно; CPU Bvh не сломан.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/bvh.rs,crates/final/src/soup.rs`
+- `[ ]` **Y85** RT closest-hit в интеграторе (ray query в compute)
+  Why: главный множитель скорости — замена программного `trace()` на аппаратный ray query;
+   нужно сохранить весь интегратор, материалы, NEE/MIS и аналитические источники.
+  Shape: два варианта WGSL (общий интегратор + `trace_rt.wgsl` с `enable wgpu_ray_query;` и
+   текущий software-вариант; без дублирования 6000 строк — сборка из общих фрагментов/шаблона);
+   `RayDesc` с `tmin/tmax`; `rayQueryProceed`/`rayQueryGetCommittedIntersection`; из hit брать
+   `instance_custom_data/geometry_index/primitive_index/barycentrics`, читать существующий
+   `Face` и интерполировать нормали/UV вручную (без `vertex_return`); сохранить контракт `Hit`
+   (`t`, normal, geometric, face, instance), winding/front_face и bias; аналитические
+   area/portal/ emissive/сферы оставить как есть и брать ближайший по `t`; переключатель
+   backend (RT/software) для A/B; тест паритета изображения CPU/software BVH/RT на малом кадре
+   и допуска; замер rays/s и samples/s.
+  Done: RT-вариант компилируется и даёт тот же кадр в пределах допуска; A/B-замер зафиксирован;
+   software BVH остаётся рабочим fallback.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y86** Тени и стекло на RT (visibility через повторные closest-hit)
+  Why: `visibility()` сейчас — цикл any-hit/пересечений стекла; в wgpu 30.0.2 non-opaque BLAS
+   не даёт hits, поэтому candidate-confirm/reject для стекла невозможен.
+  Shape: все BLAS `OPAQUE`; для сцены без стекла (`scene_flags.x == 0`) — быстрый запрос с
+   `TERMINATE_ON_FIRST_HIT`; для стекла — повторные closest-hit запросы с продвижением `tmin`
+   за hit (до 32 шагов), накопление Френеля/поглощения по текущей модели стекла, непрозрачное —
+   блок; сохранить поведение `Room right window glass`/эмиссивных граней и порталов; тесты на
+   прозрачность, self-intersection bias, многократные панели, отсутствие регрессии Y37/Y42.
+  Done: тени через стекло и от area/sun совпадают с текущим software BVH в пределах допуска;
+   тесты стекла/теней проходят; замер RT-теней записан.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/device_tests.rs,crates/final/src/gpu/mod.rs`
+- `[ ]` **Y87** Кросс-вендорная проверка RT, metadata backend и perf-gate
+  Why: требование владельца — заложить поддержку AMD Radeon и не привязываться к NVIDIA; также
+   нужны наблюдаемость backend/RT и защита от регрессий скорости.
+  Shape: runtime-проверка feature на AMD Radeon (RADV/AMDVLK) и доступных GPU, логирование
+   adapter/vendor/backend/features/результата smoke; запись в metadata рендера backend
+   (`cpu`/`gpu-software`/`gpu-rt`), adapter/feature и времени; fallback на software при
+   отсутствии; perf-бенчмарк/порог (samples/s, wall time) как opt-in GPU тест/CLI-отчёт;
+   обновить `docs/performance.md` измеренными числами; не обещать RT там, где feature нет.
+  Done: на NVIDIA RT работает; на AMD/без RT корректно выбирается доступный backend; metadata
+   отражает backend; бенчмарк фиксирует результат.
+  `files: crates/final/src/gpu/mod.rs,app/src/cli/render.rs,crates/final/src/metadata.rs,docs/performance.md`
+- `[ ]` **Y88** Clamp/firefly и бюджет bounce как у эталона
+  Why: Z3L рендерил 24 bounce и clamp 0 (потолок 1e6), из-за чего fireflies вокруг окна не
+   гасятся, качество хуже, а время выше; Cycles — 12 max/6 diffuse, clamp indirect 10.
+  Shape: привести бюджет к целевым значениям 12 max/6 diffuse (и согласовать glossy/
+   transmission) через настройки/дефолты с явным тестом и обновлением констант
+   `DEFAULT_BOUNCES`; включить clamp indirect ~10 по умолчанию/в пресете качества с проверкой
+   энергии/цвета и тестом на firefly; измерить влияние на скорость и качество на общем
+   бенчмарке Y82; не ломать существующие golden/device тесты без явного обновления ожиданий.
+  Done: дефолт/пресет даёт 12/6 и clamp 10; fireflies подавлены без потери средней яркости;
+   замеры до/после записаны; тесты обновлены и зелёные.
+  `files: crates/final/src/job.rs,crates/final/src/lib.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y89** Adaptive sampling: реальное раннее завершение сэмплов
+  Why: замер Z3L линейный 64→128→256 spp; `retire` (MIN_SAMPLES=32, TARGET_RELATIVE_ERROR=
+   0.02, RETIRE_CONFIDENCE) почти не срабатывает на эталонной сцене, тогда как Cycles adaptive
+   0.01 существенно сокращает работу до 512 max.
+  Shape: исследовать распределение ошибки/пикселей на Y82-сцене; настроить/исправить критерий
+   retirement и порог (после clamp Y88), чтобы созревшие пиксели реально прекращали
+   сэмплироваться, не внося смещения; сохранить возможность `--no-retire`; тесты на
+   распределение retirement, несмещённость против полного прогона, ускорение на сцене;
+   замерить, сколько сэмплов реально тратится.
+  Done: на эталонной сцене раннее завершение даёт измеримое ускорение при сохранении
+   качества/средней яркости; тесты несмещённости и retirement зелёные.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/job.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y90** Light Tree / один источник на вершину вместо обхода всех классов
+  Why: на каждой вершине сейчас считаются key + point + area + portal + emissive + env (3–4+
+   теневых лучей), тогда как Cycles Light Tree выбирает один источник на вершину; это лишние
+   лучи и шум при многих/загороженных источниках.
+  Shape: реализовать единый выбор источника по вкладу/важности (Light Tree или эквивалент:
+   пространственный/по мощности выбор с учётом загораживания) с корректными плотностями и MIS;
+   сохранить аналитические area/portal/key/emitter/env и light mix; не ломать Y24/Y29/Y42 и
+   light-mix каналы; тесты распределения выбора, несмещённости, сравнение скорости/качества с
+   текущим direct_light; замер на сцене с несколькими лампами и окном.
+  Done: на каждую вершину выбирается/оценивается один источник (с корректным MIS); эталонное
+   изображение в пределах допуска; измеримое ускорение/снижение шума; тесты зелёные.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y91** Pipeline/pipeline cache против холодного старта 143 с CPU
+  Why: первый прогон Z3L на холодном кэше показал 143.5 с CPU на компиляцию шейдера/пайплайна —
+   это заметная часть времени и плохой UX.
+  Shape: включить `Features::PIPELINE_CACHE` (Vulkan), создать `PipelineCache` через
+   `create_pipeline_cache` (unsafe, `fallback=true`), передать в compute pipelines, сохранять
+   `get_data()` blob в настройках с ключом (adapter/vendor/device, backend, driver, wgpu
+   версия, build id шейдера); игнорировать несовместимый/битый cache; замерить
+   Naga/валидацию/драйвер/ первый submit; тесты fallback без cache и инвалидации при смене
+   ключа; не хранить секреты.
+  Done: повторный запуск не тратит холодные 143 с CPU (насколько позволяет драйвер),
+   несовместимый кэш безопасно игнорируется; тесты зелёные; выигрыш измерен.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
+- `[ ]` **Y92** Самостоятельный CPU path tracer backend
+  Why: требование владельца — сохранить CPU-рендеринг как отдельный вариант (это не software
+   BVH в WGSL) и заложить работу без RT/GPU; сейчас `crates/final` — GPU-трассировщик.
+  Shape: отдельный CPU backend без зависимости от `wgpu::Device`, использующий общие контракты
+   сцены/света/материалов и уже существующие CPU-эталоны `bsdf.rs`, `ray.rs`, `bvh.rs`,
+   `sampler.rs`; параллелизм по тайлам/пикселям (`rayon` только после обоснования/учёта M73,
+   SIMD/`wide` — по профилю); детерминированный seed; выбор backend CPU/GPU-software/GPU-RT в
+   CLI/настройках рендера; прогресс/отмена/таймаут как у GPU; тесты сопоставимости CPU/GPU по
+   физической модели (не побитово) и производительности на малом кадре; не тащить C/C++/OIDN.
+  Done: CPU backend рендерит ту же сцену/материалы/свет без GPU, результат сопоставим с GPU в
+   заданном допуске, есть тесты и замер; выбор backend работает.
+  `files: crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs,crates/final/src/ray.rs,crates/final/src/bvh.rs,app/src/cli/render.rs`
 
 ## Bugs
 
