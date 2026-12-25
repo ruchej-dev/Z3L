@@ -47,19 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
-  Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный
-   обход в шейдере; нельзя полагаться на совпадение индексов BLAS и `Face`.
-  Shape: из существующего `soup`/`Bvh` (двухуровневые templates/instances) строить компактные
-   RT vertex/index buffers (`Float32x3`, `Uint32`, `BLAS_INPUT`), один BLAS на template, TLAS
-   на все instances с 3×4 row-major transform и 24-bit `custom_data` как ключ
-   instance/template; таблица `(template, geometry, primitive_index) → face_id`; все geometry
-   пока `OPAQUE`; кэш по ревизиям (`topology/vertex/transform/material`), при смене только
-   transform — пересборка TLAS без BLAS; сохранить CPU `Bvh` для CPU-тестов/fallback; тесты на
-   mapping, transform, пересборку и лимиты; замерить стоимость AS build.
-  Done: AS строится из сцены Z3L, hit возвращает правильные face/instance/barycentrics на
-   тестовой геометрии; cache инвалидируется корректно; CPU Bvh не сломан.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/bvh.rs,crates/final/src/soup.rs`
 - `[ ]` **Y85** RT closest-hit в интеграторе (ray query в compute)
   Why: главный множитель скорости — замена программного `trace()` на аппаратный ray query;
    нужно сохранить весь интегратор, материалы, NEE/MIS и аналитические источники.
@@ -379,6 +366,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
+  Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный
+   обход в шейдере; нельзя полагаться на совпадение индексов BLAS и `Face`.
+  Shape: из существующего `soup`/`Bvh` (двухуровневые templates/instances) строить компактные
+   RT vertex/index buffers (`Float32x3`, `Uint32`, `BLAS_INPUT`), один BLAS на template, TLAS
+   на все instances с 3×4 row-major transform и 24-bit `custom_data` как ключ
+   instance/template; таблица `(template, geometry, primitive_index) → face_id`; все geometry
+   пока `OPAQUE`; кэш по ревизиям (`topology/vertex/transform/material`), при смене только
+   transform — пересборка TLAS без BLAS; сохранить CPU `Bvh` для CPU-тестов/fallback; тесты на
+   mapping, transform, пересборку и лимиты; замерить стоимость AS build.
+  Done: AS строится из сцены Z3L, hit возвращает правильные face/instance/barycentrics на
+   тестовой геометрии; cache инвалидируется корректно; CPU Bvh не сломан.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/bvh.rs,crates/final/src/soup.rs` — `8f831f8`
 
 - `[x]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
   Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render can now build and cache hardware ray-tracing acceleration structures from the same scene BVH: one opaque BLAS per geometry template, a TLAS over instances with 24-bit custom keys and an explicit primitive-to-face map, with cache invalidation split by topology, vertex, transform and material changes (transform-only rebuilds the TLAS with zero uploads and material edits rebuild nothing); the software shader remains the integrator until Y85 (Y84).
+
 - End profiles on cutout contours are now refused before saving with a readable EN/RU message (owner Q5, variant B) instead of storing an unbuildable panel; legacy scenes still load and report the gap in Diagnostics, and the card lists an existing legacy cutout profile with a Clear action while the missing cutout-profile geometry remains recorded as debt (X177).
 
 - Final render device creation now probes each GPU for hardware ray-query capability and enables the experimental wgpu feature only where the adapter offers it, behind one audited unsafe block and a one-triangle BLAS/TLAS smoke check; a refusal or failure logs the reason and falls back to a plain software-BVH device, while the software integrator and existing pictures remain unchanged until the RT integrator lands (Y83, ADR 0418).
