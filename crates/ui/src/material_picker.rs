@@ -9,16 +9,18 @@
 //! moved (ADR 0297, ADR 0419).
 
 use catalog::{BoardView, Catalogue, KindCode, Trait};
-use egui::{Context, Rect, RichText, TextEdit, Ui};
+use egui::{Context, Rect, Stroke, Ui};
 use model::{Id, ItemId};
 use text::{Lang, Message};
 use units::Length;
 
 use crate::catalogue::kind_label;
 use crate::item_picker::{
-    FamilyKey, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource, PickerSwatch, PickerWords,
-    accept_all, board_rows, family_kind, kind_family,
+    FILTER_GROUP_GAP, FamilyKey, ItemPicker, NUM_FIELD_WIDTH, PickerFamily, PickerLine, PickerPreview, PickerRow,
+    PickerSource, PickerSwatch, PickerWords, ROW_HEIGHT, SHEET_FIELD_WIDTH, TEXT_FIELD_WIDTH, accept_all, board_rows,
+    family_kind, field_group_width, filter_caption, filter_group, kind_family, picker_input, range_group_width,
 };
+use crate::theme;
 
 /// The board configuration's localized words.
 static BOARD_WORDS: PickerWords = PickerWords {
@@ -297,96 +299,138 @@ fn visible_boards(
     board_rows(catalogue, family, query, accept_all).into_iter().filter(|board| filter.matches(board)).collect()
 }
 
+/// The width of the boards-source combo, in points.
+const BOARDS_COMBO_WIDTH: f32 = 136.0;
+
 /// The filter bar under the picker title: thickness range, minimum sheet size, decor, stock group
-/// and the catalogue/plain-board choice. It returns whether any field changed.
+/// and the catalogue/plain-board choice. Every caption stays grouped with its own explicit input
+/// box on one line; it returns whether any field changed.
 fn board_filter_bar(ui: &mut Ui, filter: &mut BoardFilter, lang: Lang) -> bool {
     let mut changed = false;
+    let thickness_label = Message::PropertyThickness.text(lang);
+    let sheet_length_label = Message::MaterialFilterSheetLength.text(lang);
+    let sheet_width_label = Message::MaterialFilterSheetWidth.text(lang);
+    let colour_label = Message::Colour.text(lang);
+    let colour_hint = Message::MaterialFilterColourHint.text(lang);
+    let group_label = Message::MaterialFilterGroup.text(lang);
+    let group_hint = Message::MaterialFilterGroupHint.text(lang);
+    let boards_label = Message::MaterialFilterBoards.text(lang);
+    let range_label = Message::MaterialFilterRange.text(lang);
+    let unit = Message::MaterialFilterMillimetres.text(lang);
+    let any = Message::MaterialFilterAny.text(lang);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(Message::PropertyThickness.text(lang)).small());
-        let min = ui.add(
-            TextEdit::singleline(&mut filter.thickness_min)
-                .id(egui::Id::unique("material_filter_thickness_min"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if min.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
-        let max = ui.add(
-            TextEdit::singleline(&mut filter.thickness_max)
-                .id(egui::Id::unique("material_filter_thickness_max"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if max.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
-        ui.label(RichText::new(Message::MaterialPickerSheet.text(lang)).small());
-        ui.label(RichText::new(Message::MaterialFilterSheetLength.text(lang)).small());
-        let length = ui.add(
-            TextEdit::singleline(&mut filter.sheet_length)
-                .id(egui::Id::unique("material_filter_sheet_length"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(48.0),
-        );
-        if length.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterSheetWidth.text(lang)).small());
-        let width = ui.add(
-            TextEdit::singleline(&mut filter.sheet_width)
-                .id(egui::Id::unique("material_filter_sheet_width"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(48.0),
-        );
-        if width.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
-        ui.label(RichText::new(Message::Colour.text(lang)).small());
-        let colour = ui.add(
-            TextEdit::singleline(&mut filter.colour)
-                .id(egui::Id::unique("material_filter_colour"))
-                .hint_text(Message::MaterialFilterColourHint.text(lang))
-                .desired_width(84.0),
-        );
-        if colour.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterGroup.text(lang)).small());
-        let group = ui.add(
-            TextEdit::singleline(&mut filter.group)
-                .id(egui::Id::unique("material_filter_group"))
-                .hint_text(Message::MaterialFilterGroupHint.text(lang))
-                .desired_width(84.0),
-        );
-        if group.changed() {
-            changed = true;
-        }
-        let before = filter.built_in;
-        egui::ComboBox::from_id_salt("material_filter_built_in")
-            .width(96.0)
-            .selected_text(filter.built_in.label(lang))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filter.built_in, BuiltInFilter::Any, Message::MaterialFilterAll.text(lang));
-                ui.selectable_value(
-                    &mut filter.built_in,
-                    BuiltInFilter::Catalogue,
-                    Message::MaterialFilterCatalogue.text(lang),
-                );
-                ui.selectable_value(
-                    &mut filter.built_in,
-                    BuiltInFilter::Plain,
-                    Message::MaterialFilterPlain.text(lang),
-                );
-            });
-        if filter.built_in != before {
-            changed = true;
-        }
+        ui.spacing_mut().item_spacing.x = FILTER_GROUP_GAP;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let width = range_group_width(ui, thickness_label, range_label, unit);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, thickness_label);
+            let mut dirty = picker_input(
+                ui,
+                egui::Id::unique("material_filter_thickness_min"),
+                &mut filter.thickness_min,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, range_label);
+            dirty |= picker_input(
+                ui,
+                egui::Id::unique("material_filter_thickness_max"),
+                &mut filter.thickness_max,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = field_group_width(ui, sheet_length_label, SHEET_FIELD_WIDTH, Some(unit));
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, sheet_length_label);
+            let dirty = picker_input(
+                ui,
+                egui::Id::unique("material_filter_sheet_length"),
+                &mut filter.sheet_length,
+                any,
+                SHEET_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = field_group_width(ui, sheet_width_label, SHEET_FIELD_WIDTH, Some(unit));
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, sheet_width_label);
+            let dirty = picker_input(
+                ui,
+                egui::Id::unique("material_filter_sheet_width"),
+                &mut filter.sheet_width,
+                any,
+                SHEET_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = field_group_width(ui, colour_label, TEXT_FIELD_WIDTH, None);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, colour_label);
+            picker_input(
+                ui,
+                egui::Id::unique("material_filter_colour"),
+                &mut filter.colour,
+                colour_hint,
+                TEXT_FIELD_WIDTH,
+            )
+            .changed()
+        });
+        let width = field_group_width(ui, group_label, TEXT_FIELD_WIDTH, None);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, group_label);
+            picker_input(ui, egui::Id::unique("material_filter_group"), &mut filter.group, group_hint, TEXT_FIELD_WIDTH)
+                .changed()
+        });
+        let width = field_group_width(ui, boards_label, BOARDS_COMBO_WIDTH, None);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, boards_label);
+            let before = filter.built_in;
+            let combo = egui::ComboBox::from_id_salt("material_filter_built_in")
+                .width(BOARDS_COMBO_WIDTH)
+                .height(ROW_HEIGHT)
+                .truncate()
+                .selected_text(filter.built_in.label(lang))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut filter.built_in,
+                        BuiltInFilter::Any,
+                        Message::MaterialFilterAll.text(lang),
+                    );
+                    ui.selectable_value(
+                        &mut filter.built_in,
+                        BuiltInFilter::Catalogue,
+                        Message::MaterialFilterCatalogue.text(lang),
+                    );
+                    ui.selectable_value(
+                        &mut filter.built_in,
+                        BuiltInFilter::Plain,
+                        Message::MaterialFilterPlain.text(lang),
+                    );
+                });
+            let evidence = if combo.response.has_focus() {
+                Stroke::new(1.5, theme::accent(ui))
+            } else if combo.response.hovered() {
+                Stroke::new(1.0, theme::text_dim(ui))
+            } else {
+                Stroke::new(1.0, theme::line(ui))
+            };
+            ui.painter().rect_stroke(
+                combo.response.rect,
+                egui::CornerRadius::same(theme::RADIUS),
+                evidence,
+                egui::StrokeKind::Inside,
+            );
+            filter.built_in != before
+        });
         if filter.active() && ui.small_button(Message::MaterialFilterClear.text(lang)).clicked() {
             filter.clear();
             changed = true;

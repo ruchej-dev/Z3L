@@ -41,8 +41,8 @@ const MIN_WIDTH: f32 = 420.0;
 const MIN_HEIGHT: f32 = 340.0;
 /// The free margin the window keeps from the scene edges, in points.
 const EDGE_MARGIN: f32 = 16.0;
-/// The height of one record row, in points.
-const ROW_HEIGHT: f32 = 24.0;
+/// The height of one record row or input field, in points.
+pub(crate) const ROW_HEIGHT: f32 = 24.0;
 /// The frame's inner margin, in points.
 const MARGIN: f32 = 12.0;
 /// The frame's hairline stroke width, in points.
@@ -515,10 +515,12 @@ impl ItemPicker {
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.set_width(layout.list);
-                                let search = ui.add(
-                                    TextEdit::singleline(&mut query)
-                                        .hint_text(words.search.text(lang))
-                                        .desired_width(f32::INFINITY),
+                                let search = picker_input(
+                                    ui,
+                                    egui::Id::unique((words.id, "search")),
+                                    &mut query,
+                                    words.search.text(lang),
+                                    f32::INFINITY,
                                 );
                                 if focus_pending {
                                     search.request_focus();
@@ -757,6 +759,96 @@ fn draw_swatch(ui: &mut Ui, swatch: &PickerSwatch) -> Response {
     response
 }
 
+/// The gap between a caption, its field and a unit, in points.
+pub(crate) const FILTER_GAP: f32 = 4.0;
+/// The gap between two filter groups on one row, in points.
+pub(crate) const FILTER_GROUP_GAP: f32 = 12.0;
+/// The width of a compact numeric filter field, in points.
+pub(crate) const NUM_FIELD_WIDTH: f32 = 42.0;
+/// The width of a sheet-bound filter field, in points.
+pub(crate) const SHEET_FIELD_WIDTH: f32 = 48.0;
+/// The width of a text filter field, in points.
+pub(crate) const TEXT_FIELD_WIDTH: f32 = 84.0;
+
+/// One picker input box: an explicit control fill, hairline border and accent focus ring, so a
+/// filter or search field reads as an editable box apart from its caption in both themes.
+pub(crate) fn picker_input(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str, width: f32) -> Response {
+    let frame = egui::Frame::new()
+        .fill(theme::control(ui))
+        .stroke(Stroke::new(1.0, theme::line(ui)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(5, 2));
+    let floor = if width.is_finite() { width } else { 0.0 };
+    let response = ui.add(
+        TextEdit::singleline(value)
+            .id(id)
+            .hint_text(hint.to_owned())
+            .desired_width(width)
+            .min_size(Vec2::new(floor, ROW_HEIGHT))
+            .frame(frame),
+    );
+    let radius = egui::CornerRadius::same(theme::RADIUS);
+    if response.has_focus() {
+        ui.painter().rect_stroke(response.rect, radius, Stroke::new(1.5, theme::accent(ui)), egui::StrokeKind::Inside);
+    } else if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect,
+            radius,
+            Stroke::new(1.0, theme::text_dim(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+/// One small dim caption or unit beside a filter field; its colour keeps it apart from the box.
+pub(crate) fn filter_caption(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text.to_owned()).small().color(theme::text_dim(ui)));
+}
+
+/// The width of one small filter caption or unit in the current style, in points.
+pub(crate) fn caption_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_owned(), font, theme::text_dim(ui)).size().x
+}
+
+/// The width of a filter group whose items have the given widths and are separated by
+/// [`FILTER_GAP`], in points.
+pub(crate) fn group_width(widths: &[f32]) -> f32 {
+    widths.iter().sum::<f32>() + FILTER_GAP * widths.len().saturating_sub(1) as f32
+}
+
+/// The width of a min–max range filter group with its caption and unit, in points.
+pub(crate) fn range_group_width(ui: &Ui, caption: &str, range: &str, unit: &str) -> f32 {
+    group_width(&[
+        caption_width(ui, caption),
+        NUM_FIELD_WIDTH,
+        caption_width(ui, range),
+        NUM_FIELD_WIDTH,
+        caption_width(ui, unit),
+    ])
+}
+
+/// The width of a caption, one field and an optional unit, in points.
+pub(crate) fn field_group_width(ui: &Ui, caption: &str, field: f32, unit: Option<&str>) -> f32 {
+    let mut widths = vec![caption_width(ui, caption), field];
+    if let Some(unit) = unit {
+        widths.push(caption_width(ui, unit));
+    }
+    group_width(&widths)
+}
+
+/// One caption-and-field group of a filter bar, allocated at `width` so the wrapping bar keeps
+/// the whole group on one line and never orphans a caption from its field.
+pub(crate) fn filter_group(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> bool) -> bool {
+    let mut changed = false;
+    ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = FILTER_GAP;
+        changed = add(ui);
+    });
+    changed
+}
+
 /// The words of the edge-banding configuration.
 static BANDING_WORDS: PickerWords = PickerWords {
     id: "banding_picker",
@@ -891,34 +983,65 @@ impl ToolFilter {
     }
 }
 
-/// One compact millimetre bound field of the tool filter bar, answering whether it changed.
-fn tool_mm_field(ui: &mut Ui, id: &'static str, value: &mut String, lang: Lang) -> bool {
-    ui.add(
-        TextEdit::singleline(value)
-            .id(egui::Id::unique(id))
-            .hint_text(Message::MaterialFilterAny.text(lang))
-            .desired_width(42.0),
-    )
-    .changed()
-}
-
 /// The tool filter bar under the picker title: diameter and cutting length ranges in millimetres,
-/// plus a clear button while any filter is set. It returns whether any field changed.
+/// each caption bound to its own explicit fields, plus a clear button while any filter is set.
+/// It returns whether any field changed.
 fn tool_filter_bar(ui: &mut Ui, filter: &mut ToolFilter, lang: Lang) -> bool {
     let mut changed = false;
+    let diameter_label = Message::PropertyDiameter.text(lang);
+    let cutting_label = Message::PropertyCuttingLength.text(lang);
+    let range_label = Message::MaterialFilterRange.text(lang);
+    let unit = Message::MaterialFilterMillimetres.text(lang);
+    let any = Message::MaterialFilterAny.text(lang);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(Message::PropertyDiameter.text(lang)).small());
-        changed |= tool_mm_field(ui, "tool_filter_diameter_min", &mut filter.diameter_min, lang);
-        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
-        changed |= tool_mm_field(ui, "tool_filter_diameter_max", &mut filter.diameter_max, lang);
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
-        ui.label(RichText::new(Message::PropertyCuttingLength.text(lang)).small());
-        changed |= tool_mm_field(ui, "tool_filter_cutting_min", &mut filter.cutting_length_min, lang);
-        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
-        changed |= tool_mm_field(ui, "tool_filter_cutting_max", &mut filter.cutting_length_max, lang);
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
+        ui.spacing_mut().item_spacing.x = FILTER_GROUP_GAP;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let width = range_group_width(ui, diameter_label, range_label, unit);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, diameter_label);
+            let mut dirty = picker_input(
+                ui,
+                egui::Id::unique("tool_filter_diameter_min"),
+                &mut filter.diameter_min,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, range_label);
+            dirty |= picker_input(
+                ui,
+                egui::Id::unique("tool_filter_diameter_max"),
+                &mut filter.diameter_max,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = range_group_width(ui, cutting_label, range_label, unit);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, cutting_label);
+            let mut dirty = picker_input(
+                ui,
+                egui::Id::unique("tool_filter_cutting_min"),
+                &mut filter.cutting_length_min,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, range_label);
+            dirty |= picker_input(
+                ui,
+                egui::Id::unique("tool_filter_cutting_max"),
+                &mut filter.cutting_length_max,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
         if filter.active() && ui.small_button(Message::MaterialFilterClear.text(lang)).clicked() {
             filter.clear();
             changed = true;
@@ -928,64 +1051,78 @@ fn tool_filter_bar(ui: &mut Ui, filter: &mut ToolFilter, lang: Lang) -> bool {
 }
 
 /// The banding filter bar under the picker title: thickness and width ranges and the colour
-/// text, plus a clear button while any filter is set. It returns whether any field changed.
+/// text, each caption bound to its own explicit fields, plus a clear button while any filter is
+/// set. It returns whether any field changed.
 fn banding_filter_bar(ui: &mut Ui, filter: &mut BandingFilter, lang: Lang) -> bool {
     let mut changed = false;
+    let thickness_label = Message::PropertyThickness.text(lang);
+    let width_label = Message::PropertyWidth.text(lang);
+    let colour_label = Message::Colour.text(lang);
+    let colour_hint = Message::MaterialFilterColourHint.text(lang);
+    let range_label = Message::MaterialFilterRange.text(lang);
+    let unit = Message::MaterialFilterMillimetres.text(lang);
+    let any = Message::MaterialFilterAny.text(lang);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(Message::PropertyThickness.text(lang)).small());
-        let thickness_min = ui.add(
-            TextEdit::singleline(&mut filter.thickness_min)
-                .id(egui::Id::unique("banding_filter_thickness_min"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if thickness_min.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
-        let thickness_max = ui.add(
-            TextEdit::singleline(&mut filter.thickness_max)
-                .id(egui::Id::unique("banding_filter_thickness_max"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if thickness_max.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
-        ui.label(RichText::new(Message::PropertyWidth.text(lang)).small());
-        let width_min = ui.add(
-            TextEdit::singleline(&mut filter.width_min)
-                .id(egui::Id::unique("banding_filter_width_min"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if width_min.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterRange.text(lang)).small());
-        let width_max = ui.add(
-            TextEdit::singleline(&mut filter.width_max)
-                .id(egui::Id::unique("banding_filter_width_max"))
-                .hint_text(Message::MaterialFilterAny.text(lang))
-                .desired_width(42.0),
-        );
-        if width_max.changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(Message::MaterialFilterMillimetres.text(lang)).small());
-        ui.label(RichText::new(Message::Colour.text(lang)).small());
-        let colour = ui.add(
-            TextEdit::singleline(&mut filter.colour)
-                .id(egui::Id::unique("banding_filter_colour"))
-                .hint_text(Message::MaterialFilterColourHint.text(lang))
-                .desired_width(84.0),
-        );
-        if colour.changed() {
-            changed = true;
-        }
+        ui.spacing_mut().item_spacing.x = FILTER_GROUP_GAP;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let width = range_group_width(ui, thickness_label, range_label, unit);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, thickness_label);
+            let mut dirty = picker_input(
+                ui,
+                egui::Id::unique("banding_filter_thickness_min"),
+                &mut filter.thickness_min,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, range_label);
+            dirty |= picker_input(
+                ui,
+                egui::Id::unique("banding_filter_thickness_max"),
+                &mut filter.thickness_max,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = range_group_width(ui, width_label, range_label, unit);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, width_label);
+            let mut dirty = picker_input(
+                ui,
+                egui::Id::unique("banding_filter_width_min"),
+                &mut filter.width_min,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, range_label);
+            dirty |= picker_input(
+                ui,
+                egui::Id::unique("banding_filter_width_max"),
+                &mut filter.width_max,
+                any,
+                NUM_FIELD_WIDTH,
+            )
+            .changed();
+            filter_caption(ui, unit);
+            dirty
+        });
+        let width = field_group_width(ui, colour_label, TEXT_FIELD_WIDTH, None);
+        changed |= filter_group(ui, width, |ui| {
+            filter_caption(ui, colour_label);
+            picker_input(
+                ui,
+                egui::Id::unique("banding_filter_colour"),
+                &mut filter.colour,
+                colour_hint,
+                TEXT_FIELD_WIDTH,
+            )
+            .changed()
+        });
         if filter.active() && ui.small_button(Message::MaterialFilterClear.text(lang)).clicked() {
             filter.clear();
             changed = true;
@@ -2245,6 +2382,181 @@ mod tests {
                     text_rect.min.x >= rect.min.x - 0.5 && text_rect.max.x <= rect.max.x + 0.5,
                     "narrow text `{text}` stays inside in {lang:?}: {text_rect:?} in {rect:?}"
                 );
+            }
+        }
+    }
+
+    fn painted_boxes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, egui::Color32, Stroke)> {
+        fn walk(shape: &Shape, out: &mut Vec<(Rect, egui::Color32, Stroke)>) {
+            match shape {
+                Shape::Rect(rect) => out.push((rect.rect, rect.fill, rect.stroke)),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn picker_inputs_draw_visible_boxes_and_accent_focus_rings_in_both_themes() {
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.set_theme(preference);
+            context.all_styles_mut(|style| style.animation_time = 0.0);
+            let id = egui::Id::unique("test_picker_input_box");
+            let mut value = String::new();
+            type Colors = (egui::Color32, egui::Color32, egui::Color32);
+            let frame = |context: &egui::Context,
+                         value: &mut String|
+             -> (Rect, Vec<(Rect, egui::Color32, Stroke)>, Colors) {
+                let mut field = Rect::NOTHING;
+                let mut colors = (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(320.0, 200.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        colors = (theme::control(ui), theme::line(ui), theme::accent(ui));
+                        let response = picker_input(ui, id, value, "Any", 60.0);
+                        field = response.rect;
+                    },
+                );
+                output.textures_delta.clear();
+                (field, painted_boxes(&output.shapes), colors)
+            };
+            let (field, boxes, (control, line, accent)) = frame(&context, &mut value);
+            assert!(
+                boxes.iter().any(|(rect, fill, stroke)| *rect == field
+                    && *fill == control
+                    && stroke.width >= 1.0
+                    && stroke.color == line),
+                "the rest field paints a control-filled bordered box in {preference:?}: {boxes:?}"
+            );
+            assert!(
+                !boxes.iter().any(|(rect, _, stroke)| *rect == field && stroke.color == accent),
+                "an unfocused field has no accent ring in {preference:?}"
+            );
+            context.memory_mut(|memory| memory.request_focus(id));
+            let (field, boxes, _) = frame(&context, &mut value);
+            assert!(
+                boxes.iter().any(|(rect, fill, stroke)| *rect == field
+                    && *fill == control
+                    && stroke.width >= 1.0
+                    && stroke.color == line),
+                "the focused field keeps its control box in {preference:?}: {boxes:?}"
+            );
+            assert!(
+                boxes.iter().any(|(rect, _, stroke)| *rect == field && stroke.width >= 1.4 && stroke.color == accent),
+                "the focused field paints an accent ring in {preference:?}: {boxes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn material_filter_captions_keep_their_fields_on_one_row_in_both_languages() {
+        let catalogue = long_board_catalogue();
+        let board = catalogue.boards().next().map(|board| board.id);
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            for lang in [Lang::En, Lang::Ru] {
+                let context = egui::Context::default();
+                crate::theme::install(&context);
+                context.set_theme(preference);
+                context.all_styles_mut(|style| style.animation_time = 0.0);
+                crate::set_language(&context, lang);
+                let scene = screen();
+                let mut source = crate::material_picker::BoardSource::default();
+                let mut picker = ItemPicker::default();
+                picker.open(board);
+                picker.size = Vec2::new(MIN_WIDTH, MIN_HEIGHT);
+                let mut draw = |picker: &mut ItemPicker| {
+                    let mut colors =
+                        (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
+                    let mut output =
+                        context.run_ui(egui::RawInput { screen_rect: Some(scene), ..Default::default() }, |ui| {
+                            colors = (theme::control(ui), theme::line(ui), theme::accent(ui));
+                            let _ = picker.show(ui.ctx(), &catalogue, scene, &mut source);
+                        });
+                    output.textures_delta.clear();
+                    (
+                        picker.rect().expect("the picker drew"),
+                        painted_text_rects(&output.shapes),
+                        painted_boxes(&output.shapes),
+                        colors,
+                    )
+                };
+                let _ = draw(&mut picker);
+                let (picker_rect, texts, boxes, (control, line, accent)) = draw(&mut picker);
+                let rect_of = |word: &str| -> Rect {
+                    texts.iter().find(|(text, _)| text == word).map(|(_, rect)| *rect).unwrap_or_else(|| {
+                        panic!(
+                            "`{word}` is drawn in {lang:?}/{preference:?}: {:?}",
+                            texts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>()
+                        )
+                    })
+                };
+                let text_of = |word: &str| texts.iter().any(|(text, _)| text == word);
+                let old_label = match lang {
+                    Lang::En => "Supplier / group",
+                    Lang::Ru => "Поставщик / группа",
+                };
+                assert!(!text_of(old_label), "the ambiguous caption is gone in {lang:?}");
+                let captions: Vec<&str> = match lang {
+                    Lang::En => {
+                        vec!["Thickness", "Sheet length ≥", "Sheet width ≥", "Colour", "Stock group", "Boards", "mm"]
+                    }
+                    Lang::Ru => {
+                        vec!["Толщина", "Длина листа ≥", "Ширина листа ≥", "Цвет", "Группа закупки", "Плиты", "мм"]
+                    }
+                };
+                // Every bordered filter box: input height, a field's width and a visible stroke.
+                let field_boxes: Vec<Rect> = boxes
+                    .iter()
+                    .filter(|(rect, _, stroke)| {
+                        (rect.height() - ROW_HEIGHT).abs() <= 1.0
+                            && rect.width() >= 40.0
+                            && rect.width() <= 140.0
+                            && stroke.width >= 0.9
+                            && (stroke.color == line || stroke.color == accent)
+                    })
+                    .map(|(rect, _, _)| *rect)
+                    .collect();
+                for caption in captions {
+                    let caption_rect = rect_of(caption);
+                    let matched = field_boxes.iter().find(|field| {
+                        let same_row = (caption_rect.center().y - field.center().y).abs() <= 3.0;
+                        let gap = if field.left() >= caption_rect.left() {
+                            field.left() - caption_rect.right()
+                        } else {
+                            caption_rect.left() - field.right()
+                        };
+                        same_row && (-0.75..=14.0).contains(&gap)
+                    });
+                    let field = matched.unwrap_or_else(|| {
+                        panic!(
+                            "`{caption}` keeps its own field box on the same row in {lang:?}/{preference:?}: caption {caption_rect:?} boxes {field_boxes:?}"
+                        )
+                    });
+                    assert!(
+                        boxes.iter().any(|(rect, fill, _)| *rect == *field && *fill == control),
+                        "`{caption}`'s field is visibly filled in {lang:?}/{preference:?}: {field:?}"
+                    );
+                }
+                for (text, text_rect) in &texts {
+                    assert!(
+                        text_rect.min.x >= picker_rect.min.x - 0.5 && text_rect.max.x <= picker_rect.max.x + 0.5,
+                        "`{text}` stays inside the narrow picker in {lang:?}/{preference:?}: {text_rect:?} in {picker_rect:?}"
+                    );
+                }
             }
         }
     }
