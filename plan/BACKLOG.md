@@ -198,10 +198,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    файл; CPU-тесты на сохранение/перечитывание/применение зелёные; `cargo xtask ci --changed`
    зелёный.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/model/src/profile.rs,crates/engine/src/session.rs,crates/text/src/messages.rs`
-
-## Bugs
-
-## Next
 - `[ ]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
   Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
    cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
@@ -351,6 +347,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
    becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
