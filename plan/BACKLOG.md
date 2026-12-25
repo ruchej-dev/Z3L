@@ -65,24 +65,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **X186** Placed fastener/hardware not visible: show missing model in the card and fix resolved model visibility
-  Why: Owner report 2026-12-25: after placing a fastener/hardware item it was not visible in
-   the scene; if the part has no model, the card does not explain that. The card must say when
-   there is no fastener/hardware model.
-  Shape: Reproduce placing a fastener/hardware catalogue record (starter package, picker/panel
-   fastening path, Add accessory) and inspect its resolved instance state: NoPart, MissingPart,
-   MissingItem, PartChanged/Refused and Resolved. If a Resolved model exists but is not
-   drawn/placed in the viewport/shepherd mesh, fix the placement/render path; if the record has
-   no part model or its file is absent, show it explicitly in the instance/hardware card (and
-   wherever the placed node is described) with a readable EN/RU message naming the record and
-   why nothing is drawn (no model, model file missing with path, record missing, refused), plus
-   a viewport cue if appropriate. Keep the existing drilling-line section and switch working
-   and do not fake a model.
-  Done: Tests cover an instance with NoPart and MissingPart yielding a visible card sentence
-   naming the missing fastener/hardware model (EN/RU) and a Resolved instance still drawing;
-   placing a hardware item either shows its model or the card plainly explains there is no
-   model; existing instance/drilling tests pass; cargo xtask ci --changed is green.
-  `files: crates/ui/src/instance_card.rs,crates/ui/src/editor/cards.rs,crates/engine/src/parts.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,crates/text/src/messages.rs`
 - `[ ]` **U265** Picker preview shows material colour or hardware model; single click previews only, confirm with Choose button or double-click
   Why: Owner request 2026-12-25: in the picker card add a part where the material colour or
    hardware model is visible; add a Choose button so choosing does not happen by clicking a
@@ -420,6 +402,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **X186** Placed fastener/hardware not visible: show missing model in the card and fix resolved model visibility
+  Why: Owner report 2026-12-25: after placing a fastener/hardware item it was not visible in
+   the scene; if the part has no model, the card does not explain that. The card must say when
+   there is no fastener/hardware model.
+  Shape: Reproduce placing a fastener/hardware catalogue record (starter package, picker/panel
+   fastening path, Add accessory) and inspect its resolved instance state: NoPart, MissingPart,
+   MissingItem, PartChanged/Refused and Resolved. If a Resolved model exists but is not
+   drawn/placed in the viewport/shepherd mesh, fix the placement/render path; if the record has
+   no part model or its file is absent, show it explicitly in the instance/hardware card (and
+   wherever the placed node is described) with a readable EN/RU message naming the record and
+   why nothing is drawn (no model, model file missing with path, record missing, refused), plus
+   a viewport cue if appropriate. Keep the existing drilling-line section and switch working
+   and do not fake a model.
+  Done: Tests cover an instance with NoPart and MissingPart yielding a visible card sentence
+   naming the missing fastener/hardware model (EN/RU) and a Resolved instance still drawing;
+   placing a hardware item either shows its model or the card plainly explains there is no
+   model; existing instance/drilling tests pass; cargo xtask ci --changed is green.
+  `files: crates/ui/src/instance_card.rs,crates/ui/src/editor/cards.rs,crates/engine/src/parts.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,crates/text/src/messages.rs` — `ece55cd`
 
 - `[x]` **X185** Panel cutout cannot be made blind (non-through)
   Why: Owner report 2026-12-25: they could not make a panel cutout non-through (blind) — the

@@ -323,6 +323,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:gpu-test-lock-and-task-scoped-gate` | map | GPU test lock and task-scoped gate | `plan/map.md` |
 | `map:ground-shadow` | map | Ground shadow | `plan/map.md` |
 | `map:guide-ink-and-widths` | map | Guide ink and widths | `plan/map.md` |
+| `map:hardware-model-explanation-and-placeholder` | map | Hardware model explanation and placeholder | `plan/map.md` |
 | `map:hardware-set-import` | map | Hardware set import | `plan/map.md` |
 | `map:header` | map | Header | `plan/map.md` |
 | `map:headless-command-line` | map | Headless command line | `plan/map.md` |
