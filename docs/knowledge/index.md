@@ -325,6 +325,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:headless-command-line` | map | Headless command line | `plan/map.md` |
 | `map:headless-frame` | map | Headless frame | `plan/map.md` |
 | `map:home-surface` | map | Home surface | `plan/map.md` |
+| `map:importance-selected-light-source` | map | Importance-selected light source | `plan/map.md` |
 | `map:inspector-findings` | map | Inspector findings | `plan/map.md` |
 | `map:inspector-placement-and-pivot` | map | Inspector placement and pivot | `plan/map.md` |
 | `map:inspector-sections` | map | Inspector sections | `plan/map.md` |

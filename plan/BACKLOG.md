@@ -47,18 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y90** Light Tree / один источник на вершину вместо обхода всех классов
-  Why: на каждой вершине сейчас считаются key + point + area + portal + emissive + env (3–4+
-   теневых лучей), тогда как Cycles Light Tree выбирает один источник на вершину; это лишние
-   лучи и шум при многих/загороженных источниках.
-  Shape: реализовать единый выбор источника по вкладу/важности (Light Tree или эквивалент:
-   пространственный/по мощности выбор с учётом загораживания) с корректными плотностями и MIS;
-   сохранить аналитические area/portal/key/emitter/env и light mix; не ломать Y24/Y29/Y42 и
-   light-mix каналы; тесты распределения выбора, несмещённости, сравнение скорости/качества с
-   текущим direct_light; замер на сцене с несколькими лампами и окном.
-  Done: на каждую вершину выбирается/оценивается один источник (с корректным MIS); эталонное
-   изображение в пределах допуска; измеримое ускорение/снижение шума; тесты зелёные.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y91** Pipeline/pipeline cache против холодного старта 143 с CPU
   Why: первый прогон Z3L на холодном кэше показал 143.5 с CPU на компиляцию шейдера/пайплайна —
    это заметная часть времени и плохой UX.
@@ -106,6 +94,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y90** Light Tree / один источник на вершину вместо обхода всех классов
+  Why: на каждой вершине сейчас считаются key + point + area + portal + emissive + env (3–4+
+   теневых лучей), тогда как Cycles Light Tree выбирает один источник на вершину; это лишние
+   лучи и шум при многих/загороженных источниках.
+  Shape: реализовать единый выбор источника по вкладу/важности (Light Tree или эквивалент:
+   пространственный/по мощности выбор с учётом загораживания) с корректными плотностями и MIS;
+   сохранить аналитические area/portal/key/emitter/env и light mix; не ломать Y24/Y29/Y42 и
+   light-mix каналы; тесты распределения выбора, несмещённости, сравнение скорости/качества с
+   текущим direct_light; замер на сцене с несколькими лампами и окном.
+  Done: на каждую вершину выбирается/оценивается один источник (с корректным MIS); эталонное
+   изображение в пределах допуска; измеримое ускорение/снижение шума; тесты зелёные.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs` — `f6fb869`
 
 - `[x]` **K33** Mesh export CLI and File menu: z3l export-mesh and scene or selection export in the interface
   Why: The mesh writer needs a headless and a visible way to export geometry; the command line
