@@ -753,6 +753,12 @@ messages! {
     BandingPickerTemporary = ["Temporary banding", "Временная кромка"],
     BandingPickerCount = ["{} edge bands", "{} кромок"],
     BandingPickerCountOne = ["{} edge band", "{} кромка"],
+    BandingPickerChoose = ["Choose banding material", "Выбрать материал кромки"],
+    BandingPickerNeedsMaterial = [
+        "Choose a banding material first.",
+        "Сначала выберите материал кромки."
+    ],
+    BandingPickerSize = ["{} × {} mm", "{} × {} мм"],
     ToolPickerTitle = ["Choose tool", "Выбрать фрезу"],
     ToolPickerFor = ["Choose tool for {}", "Выбрать фрезу для {}"],
     ToolPickerSearch = ["Search tools", "Поиск фрез"],
@@ -4863,6 +4869,7 @@ messages! {
     UiSurfacePalette = ["Command palette", "Палитра команд"],
     UiSurfaceOperationCard = ["Operation card", "Карточка операции"],
     UiSurfaceMaterialPicker = ["Material picker", "Выбор материала"],
+    UiSurfaceBandingPicker = ["Banding picker", "Выбор кромки"],
     UiSurfaceProductCard = ["Product frame card", "Карточка корпуса изделия"],
     UiSurfaceStatusBar = ["Status bar", "Строка состояния"],
     UiSurfaceDialog = ["Confirmation", "Подтверждение"],

@@ -10,7 +10,7 @@
 //! chamfer lengths — is one button here and a parameter card over the scene (`operation_card`), which
 //! writes its one command when it is confirmed (U146, ADR 0292).
 
-use egui::{Button, ComboBox, RichText, TextEdit, Ui};
+use egui::{Button, RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_DECOR_DIRECTION_SET_ID, NODE_MATERIAL_SET_ID};
 use engine::panel_cmds::{
     BEND_CLEAR_ID, BEND_SET_ID, BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID,
@@ -36,6 +36,7 @@ use serde_json::Value;
 use text::Message;
 use units::{Degrees, Length};
 
+use crate::banding_picker::{BandingPicker, BandingTarget};
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
 use crate::decor_mapping::{self, DecorEdit};
@@ -156,6 +157,10 @@ pub(crate) struct PanelCard {
     kind: PanelType,
     /// The catalogue material browser this card's material button opens (U141).
     material_picker: MaterialPicker,
+    /// The catalogue banding browser this card's band rows and Add banding open (U258).
+    banding_picker: BandingPicker,
+    /// The banding record chosen for Add banding on one panel, until a segment is banded (view state).
+    band_add: Option<(Id, ItemId)>,
     /// The active category of the card.
     category: PanelCategory,
     /// The refusal of the bent-panel form last dispatch, with the node it belongs to.
@@ -691,6 +696,12 @@ enum Action {
         panel: Id,
         material: Option<ItemId>,
     },
+    /// Opens the banding picker for an existing band row or the pending Add banding (U258).
+    OpenBandingPicker {
+        panel: Id,
+        target: BandingTarget,
+        current: Option<ItemId>,
+    },
     /// Writes a thickness the maker typed and clears the catalogue record (D8).
     ///
     /// The name and the number travel together: one command, one revision, one undo entry.
@@ -946,12 +957,20 @@ impl PanelCard {
             self.draft = None;
             self.error = None;
             self.material_picker.close();
+            self.banding_picker.close();
+            self.band_add = None;
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
         };
         // A picker belongs to the panel that opened it: another selection closes it unwritten.
         if self.material_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
             self.material_picker.close();
+        }
+        if self.banding_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
+            self.banding_picker.close();
+        }
+        if self.band_add.is_some_and(|(picker_panel, _)| picker_panel != panel_id) {
+            self.band_add = None;
         }
 
         if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
@@ -1215,6 +1234,10 @@ impl PanelCard {
                     self.material_picker.open(panel, material);
                     continue;
                 }
+                if let Action::OpenBandingPicker { panel, target, current } = action {
+                    self.banding_picker.open(panel, target, current);
+                    continue;
+                }
                 if let Err(error) = run_action(session, &action) {
                     self.error = Some(error);
                     break;
@@ -1296,6 +1319,87 @@ impl PanelCard {
     /// Whether the material picker is up, so the window keeps the keys for it.
     pub(crate) fn material_picker_is_open(&self) -> bool {
         self.material_picker.is_open()
+    }
+
+    /// Draws the banding picker over the scene and writes the one command its choice asks for.
+    ///
+    /// A band row's choice dispatches that row's existing set command with its `included_in_size`;
+    /// the Add target only remembers the chosen material so the card can show the record and add a
+    /// segment with it (U258).
+    pub(crate) fn show_banding_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        if let Some(panel) = self.banding_picker.panel()
+            && session.project().panel(panel).is_none()
+        {
+            self.banding_picker.close();
+            return;
+        }
+        if let Some(panel) = self.banding_picker.panel() {
+            let target = session.project().node(panel).map(|node| node.name().to_owned());
+            self.banding_picker.set_target(target);
+        }
+        if let Some((panel, target, material)) = self.banding_picker.show(ctx, session.catalogue(), scene) {
+            let result = match target {
+                BandingTarget::Add => {
+                    self.band_add = Some((panel, material));
+                    Ok(())
+                }
+                BandingTarget::Edge(edge) => {
+                    let included_in_size = session
+                        .project()
+                        .panel(panel)
+                        .and_then(|panel| {
+                            panel
+                                .edge_banding()
+                                .iter()
+                                .find(|band| band.edge() == edge)
+                                .map(EdgeBanding::included_in_size)
+                        })
+                        .unwrap_or(false);
+                    json(&PanelEdgeBandingSet { panel, edge, material, included_in_size }).and_then(|params| {
+                        dispatch_command(session, EDGE_BANDING_SET_ID, &params)
+                            .map(|_| ())
+                            .map_err(|error| error.to_string())
+                    })
+                }
+                BandingTarget::Corner(corner) => {
+                    let included_in_size = session
+                        .project()
+                        .panel(panel)
+                        .and_then(|panel| panel.corner_banding_at(corner))
+                        .map(|band| band.included_in_size())
+                        .unwrap_or(false);
+                    json(&PanelCornerBandingSet { panel, corner, material, included_in_size }).and_then(|params| {
+                        dispatch_command(session, CORNER_BANDING_SET_ID, &params)
+                            .map(|_| ())
+                            .map_err(|error| error.to_string())
+                    })
+                }
+                BandingTarget::Ring(segment) => {
+                    let included_in_size = session
+                        .project()
+                        .panel(panel)
+                        .and_then(|panel| panel.ring_banding_at(segment))
+                        .map(|band| band.included_in_size())
+                        .unwrap_or(false);
+                    json(&PanelRingBandingSet { panel, segment, material, included_in_size }).and_then(|params| {
+                        dispatch_command(session, RING_BANDING_SET_ID, &params)
+                            .map(|_| ())
+                            .map_err(|error| error.to_string())
+                    })
+                }
+            };
+            self.error = result.err();
+        }
+    }
+
+    /// The rectangle the banding picker covered last frame, for `Chrome::covers`.
+    pub(crate) fn banding_picker_rect(&self) -> Option<egui::Rect> {
+        self.banding_picker.rect()
+    }
+
+    /// Whether the banding picker is up, so the window keeps the keys for it.
+    pub(crate) fn banding_picker_is_open(&self) -> bool {
+        self.banding_picker.is_open()
     }
 
     /// Mirrors the joint the selection names, so the row it belongs to answers the card.
@@ -1786,50 +1890,75 @@ impl PanelCard {
         if available.is_empty() {
             return;
         }
-        let bands: Vec<catalog::BandingView> = session.catalogue().bandings().collect();
-        let Some(material) = bands.first() else {
+        if session.catalogue().bandings().next().is_none() {
             ui.label(Message::AddEdgeMaterial.text(lang));
             return;
-        };
+        }
         ui.label(Message::AddBanding.text(lang));
-        let width = ui.available_width().max(120.0);
-        ComboBox::from_id_salt(("add_banding", panel_id.get()))
-            .width(width)
-            .selected_text(Message::ChooseSegment.text(lang))
-            .show_ui(ui, |ui| {
-                for source in &available {
-                    let response = ui.selectable_label(false, segment_label(panel, *source, lang));
-                    let response = match source {
-                        SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
-                            Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
-                            None => response,
-                        },
-                        _ => response,
-                    };
-                    if response.clicked() {
-                        match source {
-                            SegmentSource::Edge(edge) => actions.push(Action::SetBand {
-                                panel: panel_id,
-                                edge: *edge,
-                                material: material.id,
-                                included_in_size: false,
-                            }),
-                            SegmentSource::Corner(corner) => actions.push(Action::SetCornerBand {
-                                panel: panel_id,
-                                corner: *corner,
-                                material: material.id,
-                                included_in_size: false,
-                            }),
-                            SegmentSource::Ring(segment) => actions.push(Action::SetRingBand {
-                                panel: panel_id,
-                                segment: *segment,
-                                material: material.id,
-                                included_in_size: false,
-                            }),
-                        }
+        let chosen = self
+            .band_add
+            .filter(|(picker_panel, _)| *picker_panel == panel_id)
+            .map(|(_, material)| material)
+            .filter(|material| session.catalogue().banding(*material).is_some());
+        let material_label = match chosen {
+            Some(material) => material_name(session, material, lang),
+            None => Message::BandingPickerChoose.text(lang).to_owned(),
+        };
+        let response = ui.add(
+            Button::new(RichText::new(material_label))
+                .truncate()
+                .min_size(egui::vec2(ui.available_width().max(120.0), crate::scrub::FIELD_HEIGHT)),
+        );
+        if response.on_hover_text(Message::BandingPickerTitle.text(lang)).clicked() {
+            actions.push(Action::OpenBandingPicker { panel: panel_id, target: BandingTarget::Add, current: chosen });
+        }
+        let Some(material) = chosen else {
+            ui.label(RichText::new(Message::BandingPickerNeedsMaterial.text(lang)).color(theme::text_dim(ui)));
+            return;
+        };
+        if let Some(band) = session.catalogue().banding(material) {
+            let size = Message::BandingPickerSize
+                .with(lang, [band.thickness.millimetres_text(), band.width.millimetres_text()]);
+            let facts = match band.color.as_deref() {
+                Some(colour) => format!("{size} · {colour}"),
+                None => size,
+            };
+            ui.label(RichText::new(facts).small().color(theme::text_dim(ui)));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for source in &available {
+                let response = ui.button(segment_label(panel, *source, lang));
+                let response = match source {
+                    SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
+                        Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
+                        None => response,
+                    },
+                    _ => response,
+                };
+                if response.clicked() {
+                    match source {
+                        SegmentSource::Edge(edge) => actions.push(Action::SetBand {
+                            panel: panel_id,
+                            edge: *edge,
+                            material,
+                            included_in_size: false,
+                        }),
+                        SegmentSource::Corner(corner) => actions.push(Action::SetCornerBand {
+                            panel: panel_id,
+                            corner: *corner,
+                            material,
+                            included_in_size: false,
+                        }),
+                        SegmentSource::Ring(segment) => actions.push(Action::SetRingBand {
+                            panel: panel_id,
+                            segment: *segment,
+                            material,
+                            included_in_size: false,
+                        }),
                     }
                 }
-            });
+            }
+        });
     }
 
     fn show_diagnostics(&self, ui: &mut Ui, diagnostics: &[PanelDiagnostic]) {
@@ -2281,6 +2410,7 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             dispatch_in(session, *scope, RESIZE_ID, &params)
         }
         Action::OpenMaterialPicker { .. } => Ok(()),
+        Action::OpenBandingPicker { .. } => Ok(()),
         Action::SetThickness { panel, thickness, name, scope } => {
             let params = json(&PanelThicknessSet { panel: *panel, thickness: *thickness, name: name.clone() })?;
             match scope {
@@ -2982,14 +3112,6 @@ fn corner_segment_label(panel: &Panel, corner: VertexId, lang: crate::Lang) -> S
     Message::CornerWithShape.with(lang, [name.as_str(), shape])
 }
 
-fn band_key(source: SegmentSource) -> u64 {
-    match source {
-        SegmentSource::Edge(edge) => u64::from(edge.get()),
-        SegmentSource::Corner(corner) => 1_000 + u64::from(corner.get()),
-        SegmentSource::Ring(segment) => 2_000 + u64::from(segment.get()),
-    }
-}
-
 fn material_name(session: &Session, material: ItemId, lang: crate::Lang) -> String {
     match session.catalogue().banding(material) {
         Some(band) if band.temporary => {
@@ -3042,23 +3164,18 @@ fn show_edge_band_row(
     if removed {
         actions.push(Action::ClearBand { panel: panel_id, edge });
     }
-    let width = ui.available_width().max(120.0);
-    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
-        .width(width)
-        .selected_text(material_name(session, band.material(), lang))
-        .show_ui(ui, |ui| {
-            for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                let chosen = band.material() == material.id;
-                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                    actions.push(Action::SetBand {
-                        panel: panel_id,
-                        edge,
-                        material: material.id,
-                        included_in_size: band.included_in_size(),
-                    });
-                }
-            }
+    let response = ui.add(
+        Button::new(RichText::new(material_name(session, band.material(), lang)))
+            .truncate()
+            .min_size(egui::vec2(ui.available_width().max(120.0), crate::scrub::FIELD_HEIGHT)),
+    );
+    if response.on_hover_text(Message::BandingPickerTitle.text(lang)).clicked() {
+        actions.push(Action::OpenBandingPicker {
+            panel: panel_id,
+            target: BandingTarget::Edge(edge),
+            current: Some(band.material()),
         });
+    }
     ui.add_space(theme::STEP * 2.0);
 }
 
@@ -3101,23 +3218,18 @@ fn show_corner_band_row(
     if removed {
         actions.push(Action::ClearCornerBand { panel: panel_id, corner });
     }
-    let width = ui.available_width().max(120.0);
-    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Corner(corner))))
-        .width(width)
-        .selected_text(material_name(session, band.material(), lang))
-        .show_ui(ui, |ui| {
-            for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                let chosen = band.material() == material.id;
-                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                    actions.push(Action::SetCornerBand {
-                        panel: panel_id,
-                        corner,
-                        material: material.id,
-                        included_in_size: band.included_in_size(),
-                    });
-                }
-            }
+    let response = ui.add(
+        Button::new(RichText::new(material_name(session, band.material(), lang)))
+            .truncate()
+            .min_size(egui::vec2(ui.available_width().max(120.0), crate::scrub::FIELD_HEIGHT)),
+    );
+    if response.on_hover_text(Message::BandingPickerTitle.text(lang)).clicked() {
+        actions.push(Action::OpenBandingPicker {
+            panel: panel_id,
+            target: BandingTarget::Corner(corner),
+            current: Some(band.material()),
         });
+    }
     ui.add_space(theme::STEP * 2.0);
 }
 
@@ -3160,23 +3272,18 @@ fn show_ring_band_row(
     if removed {
         actions.push(Action::ClearRingBand { panel: panel_id, segment });
     }
-    let width = ui.available_width().max(120.0);
-    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
-        .width(width)
-        .selected_text(material_name(session, band.material(), lang))
-        .show_ui(ui, |ui| {
-            for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                let chosen = band.material() == material.id;
-                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                    actions.push(Action::SetRingBand {
-                        panel: panel_id,
-                        segment,
-                        material: material.id,
-                        included_in_size: band.included_in_size(),
-                    });
-                }
-            }
+    let response = ui.add(
+        Button::new(RichText::new(material_name(session, band.material(), lang)))
+            .truncate()
+            .min_size(egui::vec2(ui.available_width().max(120.0), crate::scrub::FIELD_HEIGHT)),
+    );
+    if response.on_hover_text(Message::BandingPickerTitle.text(lang)).clicked() {
+        actions.push(Action::OpenBandingPicker {
+            panel: panel_id,
+            target: BandingTarget::Ring(segment),
+            current: Some(band.material()),
         });
+    }
     ui.add_space(theme::STEP * 2.0);
 }
 
@@ -3288,6 +3395,133 @@ mod tests {
             diagnostic_message_en(&PanelDiagnostic::ProfileNotBuildable { target: ProfileTarget::WholeContour }),
             "The panel's end profile cannot be built; check its radii, shift and target."
         );
+    }
+
+    #[test]
+    fn a_band_row_opens_the_banding_picker_and_chooses_a_record_in_one_undo() {
+        // U258: the row's material is a button naming the band, the banding picker searches and
+        // filters the catalogue's records, and a pick dispatches the row's existing set command
+        // keeping its included flag.
+        let (mut session, oak, white) = banding_session();
+        let panel_id = Id::new(2).expect("panel id");
+        run_action(
+            &mut session,
+            &Action::SetBand { panel: panel_id, edge: RectEdge::Bottom.id(), material: oak, included_in_size: true },
+        )
+        .expect("band the bottom edge");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard { category: PanelCategory::Banding, ..Default::default() };
+
+        let shown = banding_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        assert!(!card.banding_picker_is_open(), "the row draws a button, not a permanent combo");
+        assert!(
+            role_center(&shown, egui::accesskit::Role::Button, "Oak ABS edge").is_some(),
+            "the row button names its current band record"
+        );
+        banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "Oak ABS edge");
+        assert!(card.banding_picker_is_open(), "the row material button opens the banding browser");
+        let opened = banding_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let panel_name = session.project().node(panel_id).map(|node| node.name().to_owned()).expect("panel node");
+        let title = Message::BandingPickerFor.with(crate::Lang::En, [panel_name.as_str()]);
+        let texts = painted(&opened);
+        assert!(texts.contains(&title), "the browser names the panel: {texts:?}");
+        assert!(texts.iter().any(|text| text == "White ABS edge"), "both bands are offered: {texts:?}");
+
+        // Typing in the focused search field narrows the rows the picker holds.
+        banding_frame(&context, &mut card, &mut session, panel_id, vec![egui::Event::Text("white".to_owned())]);
+        let rows: Vec<String> = card.banding_picker.rows().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(rows, vec!["White ABS edge".to_owned()], "search narrows the banding rows");
+
+        let before = session.project().revision();
+        banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "White ABS edge");
+        assert!(!card.banding_picker_is_open(), "choosing a row closes the browser");
+        let panel = session.project().panel(panel_id).expect("panel");
+        let band = panel
+            .edge_banding()
+            .iter()
+            .find(|band| band.edge() == RectEdge::Bottom.id())
+            .expect("the bottom edge keeps its band");
+        assert_eq!(band.material(), white, "the pick dispatched panel.edge_banding.set with the chosen record");
+        assert!(band.included_in_size(), "the row's included flag survived the material change");
+        assert_ne!(session.project().revision(), before, "the pick moved the document revision");
+        session.undo().expect("one undo entry");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(
+            panel.edge_banding().iter().find(|band| band.edge() == RectEdge::Bottom.id()).map(EdgeBanding::material),
+            Some(oak),
+            "one undo restores the previous band record"
+        );
+    }
+
+    #[test]
+    fn add_banding_requires_and_shows_a_chosen_material_before_banding_a_segment() {
+        // U258: Add banding never takes the first catalogue band silently. The material is chosen
+        // in the banding picker, the chosen record is shown, and only then is a segment offered.
+        let (mut session, oak, _white) = banding_session();
+        let panel_id = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard { category: PanelCategory::Banding, ..Default::default() };
+
+        let first = banding_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&first);
+        assert!(texts.iter().any(|text| text == Message::AddBanding.text(crate::Lang::En)), "{texts:?}");
+        assert!(
+            texts.iter().any(|text| text == Message::BandingPickerChoose.text(crate::Lang::En)),
+            "the add block offers the picker instead of a silent first band: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == Message::BandingPickerNeedsMaterial.text(crate::Lang::En)),
+            "it says a material must be chosen first: {texts:?}"
+        );
+        assert!(
+            session.project().panel(panel_id).expect("panel").edge_banding().is_empty(),
+            "Add banding writes no band before a material and segment are chosen"
+        );
+        assert!(
+            role_center(&first, egui::accesskit::Role::Button, "1").is_none(),
+            "no segment can be pressed before a material is chosen"
+        );
+
+        banding_click(
+            &context,
+            &mut card,
+            &mut session,
+            panel_id,
+            egui::accesskit::Role::Button,
+            Message::BandingPickerChoose.text(crate::Lang::En),
+        );
+        assert!(card.banding_picker_is_open(), "the add material button opens the banding picker");
+        banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "Oak ABS edge");
+        assert!(!card.banding_picker_is_open(), "choosing the material closes the picker");
+        assert!(
+            session.project().panel(panel_id).expect("panel").edge_banding().is_empty(),
+            "choosing the material alone writes no band"
+        );
+
+        let chosen = banding_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&chosen);
+        assert!(texts.iter().any(|text| text == "Oak ABS edge"), "the chosen record is shown: {texts:?}");
+        assert!(
+            role_center(&chosen, egui::accesskit::Role::Button, "1").is_some(),
+            "after a material is chosen the free segments are offered"
+        );
+        banding_click(&context, &mut card, &mut session, panel_id, egui::accesskit::Role::Button, "1");
+        let panel = session.project().panel(panel_id).expect("panel");
+        let band = panel
+            .edge_banding()
+            .iter()
+            .find(|band| band.edge() == RectEdge::Bottom.id())
+            .expect("pressing the segment wrote the band");
+        assert_eq!(band.material(), oak, "the new band uses the explicitly chosen record");
+        assert!(!band.included_in_size(), "an added band is outside the nominal size by default");
+        session.undo().expect("one undo entry");
+        assert!(session.project().panel(panel_id).expect("panel").edge_banding().is_empty(), "one undo removes it");
     }
 
     #[test]
@@ -4821,6 +5055,62 @@ mod tests {
             walk(&clipped.shape, &mut texts);
         }
         texts
+    }
+
+    /// One frame of the panel card in the Banding category, then the banding picker over it.
+    fn banding_frame(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1200.0));
+        let mut output =
+            context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let ctx = ui.ctx().clone();
+                let _ = card.show(ui, session, Some(panel_id), None, true, screen);
+                card.show_banding_picker(&ctx, session, screen);
+            });
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Clicks one named control of the banding card by its accesskit role and label.
+    fn banding_click(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        panel_id: Id,
+        role: egui::accesskit::Role,
+        label: &str,
+    ) -> egui::FullOutput {
+        let probe = banding_frame(context, card, session, panel_id, Vec::new());
+        let at = role_center(&probe, role, label)
+            .unwrap_or_else(|| panic!("the banding card draws no {role:?} named {label:?}"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        banding_frame(context, card, session, panel_id, vec![egui::Event::PointerMoved(at)]);
+        banding_frame(context, card, session, panel_id, vec![button(true)]);
+        banding_frame(context, card, session, panel_id, vec![button(false)]);
+        banding_frame(context, card, session, panel_id, Vec::new())
+    }
+
+    /// A session with the starter catalogue's two named edge bands, and their ids.
+    fn banding_session() -> (Session, ItemId, ItemId) {
+        let catalogue = catalog::default_catalogue().expect("the starter package");
+        let oak =
+            catalogue.bandings().find(|band| band.name == "Oak ABS edge").map(|band| band.id).expect("the oak band");
+        let white = catalogue
+            .bandings()
+            .find(|band| band.name == "White ABS edge")
+            .map(|band| band.id)
+            .expect("the white band");
+        (Session::with_directory(testkit::sample_project(), catalogue), oak, white)
     }
 
     /// The sample shelf classed as `code`, with a session the card can draw.

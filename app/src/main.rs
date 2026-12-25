@@ -5233,6 +5233,7 @@ impl App {
             tool: self.tabs.active().tool_card_rect(),
             operation: self.tabs.active().operation_card_rect(),
             picker: self.tabs.active().material_picker_rect(),
+            banding_picker: self.tabs.active().banding_picker_rect(),
             product: self.product_card.rect(),
             overlay: self.tabs.active().render_overlay_rect(),
             quick_render: {
@@ -5527,7 +5528,9 @@ impl App {
             || self.tabs.active().operation_card_is_open()
             // The catalogue material browser is a window of its own too: its search field owns the
             // keys and Escape closes it without writing (U141).
-            || self.tabs.active().material_picker_is_open();
+            || self.tabs.active().material_picker_is_open()
+            // The banding browser is the same kind of window (U258).
+            || self.tabs.active().banding_picker_is_open();
         let chat_open = self.assistant_open;
         {
             let Self { tabs, shell, .. } = self;
@@ -5723,6 +5726,17 @@ impl App {
                 ui::targets::register_at(
                     ui.ctx(),
                     ui::targets::ids::MATERIAL_PICKER,
+                    label,
+                    ui::TargetKind::Surface,
+                    rect,
+                );
+            }
+            self.tabs.active_mut().show_banding_picker(ui.ctx());
+            if let Some(rect) = self.tabs.active().banding_picker_rect() {
+                let label = text::Message::UiSurfaceBandingPicker.text(ui::language(ui.ctx()));
+                ui::targets::register_at(
+                    ui.ctx(),
+                    ui::targets::ids::BANDING_PICKER,
                     label,
                     ui::TargetKind::Surface,
                     rect,
