@@ -116,6 +116,20 @@ impl Editor {
     pub fn start_cutout_drawing(&mut self, panel: Id) {
         self.start_drawing_with(DrawTool::Polyline, DEFAULT_POLYGON_SIDES);
         self.drawing_intent = DrawIntent::Cutout(panel);
+        self.cutout_depth = None;
+    }
+
+    /// The depth the next drawn cutout will cut; `None`/`Through` means through the board.
+    pub fn cutout_depth(&self) -> CutoutDepth {
+        self.cutout_depth.unwrap_or(CutoutDepth::Through)
+    }
+
+    /// Sets the depth the armed cutout drawing tool will commit (X185).
+    pub fn set_cutout_depth(&mut self, depth: CutoutDepth) {
+        self.cutout_depth = match depth {
+            CutoutDepth::Through => None,
+            CutoutDepth::Blind { .. } => Some(depth),
+        };
     }
 
     /// Arms the base outline of a product frame: the ring its reserved space stands on.
@@ -307,6 +321,7 @@ impl Editor {
         };
         self.drawing = None;
         self.drawing_intent = DrawIntent::Path;
+        self.cutout_depth = None;
         self.selection.replace(object);
         // A deliberate selection also counts as the first show, so the tree does not replace the
         // freshly drawn node with the first panel on the next frame.
@@ -347,7 +362,18 @@ impl Editor {
         let dragged = draft.to_path().map_err(|error| error.to_string())?;
         let contour = dragged.mapped_between(plane_world, panel_world).map_err(|error| error.to_string())?;
         let face = if plane_normal.dot(panel_normal) > 0.0 { FaceSide::A } else { FaceSide::B };
-        let request = PanelCutoutCut { panel, contour, depth: CutoutDepth::Through, face };
+        let depth = self.cutout_depth();
+        if let CutoutDepth::Blind { depth } = depth {
+            let board = session.project().panel(panel).ok_or_else(|| Message::CutoutNeedsPanelFace.text(lang))?;
+            let thickness = board
+                .geometry_with_fallbacks()
+                .map(|geometry| geometry.thickness())
+                .unwrap_or_else(|_| board.last_known_thickness());
+            if !depth.is_positive() || depth >= thickness {
+                return Err(Message::CutoutDepthTooDeep.with(lang, [thickness.millimetres_text().as_str()]).to_owned());
+            }
+        }
+        let request = PanelCutoutCut { panel, contour, depth, face };
         let params = crate::command::json(&request)?;
         crate::command::dispatch(session, PANEL_CUTOUT_CUT_ID, &params)?;
         Ok(panel)
@@ -468,5 +494,6 @@ impl Editor {
     pub fn cancel_drawing(&mut self) {
         self.drawing = None;
         self.drawing_intent = DrawIntent::Path;
+        self.cutout_depth = None;
     }
 }

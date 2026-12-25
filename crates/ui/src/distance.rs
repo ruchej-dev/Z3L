@@ -107,7 +107,8 @@ impl Side {
             | ToolParam::ArrayCountZ
             | ToolParam::ArraySpacingX
             | ToolParam::ArraySpacingY
-            | ToolParam::ArraySpacingZ => None,
+            | ToolParam::ArraySpacingZ
+            | ToolParam::CutoutDepth => None,
         }
     }
 }
