@@ -330,6 +330,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
+- `[ ]` **Y93** Simple flat view: Shadows off must render the viewport in flat base colours with no lighting, AO or tone effects; add simple view mode
+  Why: Owner report 2026-12-25: the viewport Shadows button does not turn off all shadows — the
+   scene is still shaded by the key/point/area lighting, specular, SSAO/AO and the viewport's
+   tone curve instead of flat colours. Turning shadows off should draw the scene in flat base
+   colours, and a simple view mode is needed for plain viewing (possibly changed by the
+   viewport render work Y80).
+  Shape: Trace and separate the viewport's lighting terms: Shadow map occlusion and ground
+   shadow are already zeroed when ContactShadows.visible=false, but scene.wgsl shade_surface
+   still applies key/point/area diffuse, ambient, specular and display tone curves, and the
+   AO/SSAO passes still run. Make the simple/flat view draw every lit face in its flat base
+   colour (albedo, keeping decor/material colour where intended) with no key/point/area/ambient
+   shading, no specular, no shadow map, no ground shadow, no SSAO/AO and no tone-map
+   distortion; emit one clear flag/uniform per view so the shader and renderer agree. The
+   Shadows toggle off must select this simple flat view per view leaf (split views independent,
+   view state only, no document revision/undo, final render untouched). Add or expose an
+   explicit Simple view mode control in the View tab/display group if the style list is the
+   right home, with EN/RU label, inventory/icon/audit as required, persistence in workspace
+   view state. Verify with shader/render/UI tests and both-theme screenshots (render stream may
+   run render tests and ui_shots).
+  Done: With Shadows off (and in Simple view mode), the viewport draws flat base-coloured
+   faces: a rotated/normal-different face keeps the same colour, no shadow-map darkening, no
+   ground shadow, no SSAO/AO, no specular, and tone changes do not alter it; toggling Shadows
+   on/off or switching Simple view is per-view and view-state only; split views can differ;
+   final render is unchanged; UI control/labels EN/RU and inventory/audit are present; render
+   tests and both-theme screenshots pass; cargo xtask ci --changed is green.
+  `files: crates/render/src/scene.wgsl,crates/render/src/lib.rs,crates/render/src/ao.rs,crates/scene/src/lib.rs,crates/ui/src/display.rs,crates/ui/src/toolbars/spec.rs,app/src/view_cluster.rs`
 
 ## Bugs
 
