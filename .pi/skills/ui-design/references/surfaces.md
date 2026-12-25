@@ -86,7 +86,7 @@ error/notices before its own result lands (U224)
 ## Settings window and the workspace file
 
 **Owner:** `crates/ui/src/settings.rs` (`SettingsSection`, `SettingsOutcome::rect` , `SETTINGS_WIDTH` , `SETTINGS_HEIGHT` , `show` , `appearance_ui` , `viewport_ui` ,
-`scene_ui` , `assistant_ui` , `icon_action` , `SceneMaterialDefaults` ), `app/src/settings_store.rs` , `app/src/model_list.rs` (the *Assistant* page's model
+`scene_ui` , `workshop_ui` , `assistant_ui` , `icon_action` , `SceneMaterialDefaults` , `WorkshopView` ), `app/src/settings_store.rs` , `app/src/model_list.rs` (the *Assistant* page's model
 listing, asked off the frame), `app/src/document.rs` (`scene_settings`, `set_scene_settings` , `settings_saved` )
 
 **Decisions:** ADR 0068 (workspace lives outside the document), 0089 (palettes are data), 0235 (a provider preset is one address written into a field the person still
@@ -94,7 +94,7 @@ owns, and the endpoint's model list is view state of the page), 0391 (the *Scene
 the tab dirty and saves with the scene, never in `settings.json` ); U231 fixes the modal to one 860 x 620 rectangle clamped to the screen with a 170 pt nav,
 reserved scrollbar gutter and one bounded page scroll so no section, language or scrollbar moves it, groups the nav pages (Appearance, Viewport, Scene,
 Shortcuts, Assistant) into collapsible frequent-open and rare-collapsed groups (Panels merged into Appearance, Files into Scene, Gizmo/Work
-cursor/Display/Selection/Additional folded in Viewport, consent list folded in Assistant; J47 adds the Saved chats section with retention controls, inline-confirmed prune, result sentence and store path), and uses existing `CONFIRM` /`RESTORE`/`REMOVE` icon buttons with
+cursor/Display/Selection/Additional folded in Viewport, consent list folded in Assistant; J47 adds the Saved chats section with retention controls, inline-confirmed prune, result sentence and store path; J60 adds the Workshop page (`workshop_ui`, `WorkshopView`) editing `model::WorkshopProfile` millimetre fields with model ranges, read/write errors and read-only drilling presets), and uses existing `CONFIRM` /`RESTORE`/`REMOVE` icon buttons with
 accessible labels for Done, resets and consent actions; U234 adds the About page (`about_ui`), showing the full `build_info::line()` passed in by the shell
 
 ## Home surface
