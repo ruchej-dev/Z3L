@@ -3562,42 +3562,82 @@ fn the_fitting_arm_is_its_own_hand_and_commits_the_fitting_door() {
 }
 
 #[test]
-fn the_container_row_arms_the_tool_inside_the_container_it_names() {
-    // O14: the menu row is the door. It arms the container first — the instance lands in the node the
-    // menu was opened on — and then the tool, whose card offers the records. A node that cannot own
-    // children, and the root, still arm the tool: only the container is refused, and the instance
-    // lands at the scene root as every creation does when nothing is armed (ADR 0056).
+fn the_add_accessory_row_arms_the_generic_insert_inside_the_container_it_names() {
+    // U262: the menu row is the door. It arms the container first — the instance lands in the node
+    // the menu was opened on — and then the generic insertion tool, whose card offers every
+    // catalogue record and interior asset. A node that cannot own children, and the root, still arm
+    // the tool: only the container is refused, and the instance lands at the scene root as every
+    // creation does when nothing is armed (ADR 0056).
     let mut session = Session::with_directory(sample_project(), sample_catalog());
     let root = session.project().root().id();
     let drawer = Id::new(3).expect("the sample drawer");
     let panel = Id::new(2).expect("the sample shelf");
     let mut editor = Editor::new();
+    let revision = session.project().revision();
 
     editor
-        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: drawer }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::AddAccessory { parent: drawer }, crate::Lang::En)
         .expect("the row arms nothing that writes");
-    assert!(editor.insert_arm().is_some(), "the tool is in the hand");
+    assert!(editor.insert_arm().is_some_and(|arm| !arm.fitting), "the generic insert is in the hand");
     assert_eq!(editor.creation_parent(), Some(drawer), "the instance lands in the container it was opened on");
 
     editor
-        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: panel }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::AddAccessory { parent: panel }, crate::Lang::En)
         .expect("the row arms nothing that writes");
     assert!(editor.insert_arm().is_some(), "a panel still arms the tool");
     assert_eq!(editor.creation_parent(), Some(drawer), "a panel owns no children, so no container was armed");
 
     editor.clear_creation_parent();
     editor
-        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: drawer }, crate::Lang::En)
-        .expect("the fitting row arms the fitting hand");
-    assert!(editor.insert_arm().is_some_and(|arm| arm.fitting), "and keeps the mode");
-    assert_eq!(editor.creation_parent(), Some(drawer), "the fitting lands in the container it was opened on");
-    editor.clear_creation_parent();
-    editor
-        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: root }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::AddAccessory { parent: root }, crate::Lang::En)
         .expect("the root takes no arm either");
     assert!(editor.insert_arm().is_some(), "the tool is still in the hand");
     assert_eq!(editor.creation_parent(), None, "the root is never armed");
     assert_eq!(editor.creation_target(session.project()), root, "so the instance lands at the scene root");
+    assert_eq!(session.project().revision(), revision, "arming writes no document");
+    assert!(!session.can_undo(), "and leaves no undo entry");
+}
+
+#[test]
+fn the_add_panel_row_arms_the_panel_fill_inside_the_open_frame_or_group() {
+    // U262: Add panel arms the existing Panel tool (the empty-space fill) with the container the
+    // menu named as its creation parent. Arming writes nothing; the following click is the one
+    // `panel.create` and one undo entry.
+    let (mut project, product) = testkit::sample_product_project();
+    let size = PanelNominalSize::new(millimetres(400), millimetres(300)).expect("a panel size");
+    let first = project
+        .add_panel(product, "First", size, None, millimetres(18), Placement::IDENTITY)
+        .expect("a panel inside the product");
+    let second = project
+        .add_panel(product, "Second", size, None, millimetres(18), Placement::IDENTITY)
+        .expect("a second panel inside the product");
+    let group = project.group_nodes(&[first, second], "Group").expect("a group inside the product");
+    let mut session = Session::with_directory(project, sample_catalog());
+    assert!(session.open_product(product), "the frame opens");
+    let mut editor = Editor::new();
+    let revision = session.project().revision();
+
+    editor
+        .apply_node_action(&mut session, NodeAction::AddPanel { parent: group }, crate::Lang::En)
+        .expect("the row arms the panel fill");
+    assert!(editor.fill_arm().is_some(), "the Panel tool is in the hand");
+    assert_eq!(editor.creation_parent(), Some(group), "the panel lands in the group the menu named");
+    assert_eq!(session.project().revision(), revision, "arming writes no document");
+    assert!(!session.can_undo(), "and leaves no undo entry");
+
+    // Without an open frame the fill has no void to belong to, so the row refuses and leaves no arm.
+    let mut closed = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let refusal = editor
+        .apply_node_action(
+            &mut closed,
+            NodeAction::AddPanel { parent: Id::new(3).expect("the sample drawer") },
+            crate::Lang::En,
+        )
+        .expect_err("no open frame, no panel fill");
+    assert!(refusal.contains("product") || refusal.contains("изделие"), "{refusal}");
+    assert!(editor.fill_arm().is_none(), "a refused arm leaves no tool in the hand");
+    assert_eq!(editor.creation_parent(), None, "and no parent armed");
 }
 
 #[test]

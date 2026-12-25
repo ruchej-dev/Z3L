@@ -322,6 +322,14 @@ impl Editor {
         self.arm_insert_mode(true);
     }
 
+    /// Arms the generic insertion tool in `parent` for the open frame/group menu's Add accessory
+    /// row (U262): the card offers catalogue records and interior assets and the next click writes
+    /// one `catalogue.insert` into that container.
+    pub fn arm_accessory_creation(&mut self, project: &model::Project, parent: Id) {
+        self.arm_creation(project, parent);
+        self.arm_insertion();
+    }
+
     /// Arms one insertion mode, keeping the hand only when the same mode was already armed.
     fn arm_insert_mode(&mut self, fitting: bool) {
         let (item, attach, class, plane, missing_model, on_missing_model) = match self.insert.as_ref() {

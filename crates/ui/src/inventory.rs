@@ -1588,9 +1588,9 @@ pub const ROWS: &[Row] = &[
     },
     // Inserting is the door a catalogue record reaches the scene by (O14): one node that names the
     // record and stores nothing the record owns, so a change to the item reaches every door at once
-    // (ADR 0149). The container's own menu arms the tool and the card that opens with it offers the
-    // records, so this command has no button of its own — the click on the scene writes it, exactly
-    // as `panel.fill` is written by the click of the empty-space tool (N37).
+    // (ADR 0149). The open frame/group menu's Add accessory row arms this tool (U262) and the card
+    // that opens with it offers the records, so this command has no button of its own — the click on
+    // the scene writes it, exactly as `panel.fill` is written by the click of the empty-space tool.
     Row {
         id: "catalogue.insert",
         label: Message::CmdInsertRecord,
@@ -1598,13 +1598,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
-    // The fitting door is the container's menu arm, the insertion card that commits it and the
-    // palette's default record: one command, three surfaces that create the same instance from a
-    // fitting catalogue record (U251). It acts on a container, so the menu offers it on one.
+    // The fitting door is the insertion card that commits it and the palette's default record:
+    // one command, two surfaces that create the same instance from a fitting catalogue record
+    // (U251). U262 removed the container context-menu row so fittings are created by their card,
+    // palette or insertion path, while the container menu offers Add accessory through the generic
+    // insertion tool instead.
     Row {
         id: "catalogue.fitting.create",
         label: Message::CmdCreateFitting,
-        places: &[Place::Palette, Place::ContextMenu, Place::ToolCard],
+        places: &[Place::Palette, Place::ToolCard],
         applies: Applies::Context(ActsOn::Container),
         icon: None,
     },
