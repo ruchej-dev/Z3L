@@ -1,6 +1,6 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::{Catalogue, InteriorLibrary};
+use catalog::{Catalogue, InteriorLibrary, PrototypeLibrary};
 use geom::Contact;
 use materials::Catalog as RenderCatalog;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError};
@@ -24,6 +24,7 @@ use crate::panel_cmds;
 use crate::plinth_cmds;
 use crate::product_cmds;
 use crate::profile_cmds;
+use crate::prototype_cmds;
 use crate::scene_cmds;
 use crate::session::Session;
 use crate::sweep_cmds;
@@ -123,6 +124,8 @@ pub struct Deps<'a> {
     pub catalogue: &'a Catalogue,
     /// The workspace's interior asset library the session holds (N45).
     pub interior: &'a InteriorLibrary,
+    /// The workshop's prototype library, built-ins and the user's versioned records (Q3).
+    pub prototypes: &'a PrototypeLibrary,
     /// What the session resolved its instances to, and `None` for a command that declares nothing.
     ///
     /// The resolve walks the whole document, so the session runs it for the commands that read the
@@ -488,6 +491,7 @@ static COMMANDS: &[CommandSpec] = &[
     catalogue_cmds::DETACH,
     catalogue_cmds::RELINK,
     catalogue_cmds::INSTANCE_DRILL_SET,
+    prototype_cmds::INSTANTIATE,
 ];
 
 /// A worked minimal example of one command's parameters, with the units its fields carry.

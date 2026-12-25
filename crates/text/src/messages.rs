@@ -4157,6 +4157,7 @@ messages! {
     CmdSetLightIes = ["Set light photometry", "Задать фотометрию света"],
     CmdSetSceneEnvironment = ["Set scene environment", "Задать окружение сцены"],
     CmdCreateAssembly = ["Create assembly", "Создать сборку"],
+    CmdInstantiatePrototype = ["Create from prototype", "Создать по прототипу"],
     CmdCreateProduct = ["Create product frame", "Создать каркас изделия"],
     CreationNeedsProduct = ["Create a product first.", "Сначала создайте изделие."],
     CreationProductClosed = [

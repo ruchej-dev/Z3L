@@ -538,8 +538,16 @@ impl App {
             },
             None => (Arc::new(catalog::InteriorLibrary::empty()), None),
         };
+        let (prototypes, prototype_refusal) = match settings_store.prototypes() {
+            Some(store) => match store.read() {
+                Ok(library) => (Arc::new(library), None),
+                Err(error) => (Arc::new(catalog::PrototypeLibrary::built_in()), Some(error.to_string())),
+            },
+            None => (Arc::new(catalog::PrototypeLibrary::built_in()), None),
+        };
         let session = empty_session_with(start.catalogue)?
             .with_interior(interior)
+            .with_prototypes(prototypes)
             .with_materials(materials.library)
             .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
@@ -563,6 +571,10 @@ impl App {
         }
         if let Some(refusal) = interior_refusal {
             log::warn!("the interior asset library could not be read; it opens empty: {refusal}");
+            app.failed(refusal);
+        }
+        if let Some(refusal) = prototype_refusal {
+            log::warn!("the prototype library could not be read; the built-ins are in use: {refusal}");
             app.failed(refusal);
         }
         Ok(app)
@@ -639,6 +651,13 @@ impl App {
             None => Arc::new(catalog::InteriorLibrary::empty()),
         };
         let session = if session.interior().is_empty() { session.with_interior(interior) } else { session };
+        let prototypes = match settings_store.prototypes() {
+            Some(store) => {
+                store.read().map(Arc::new).unwrap_or_else(|_| Arc::new(catalog::PrototypeLibrary::built_in()))
+            }
+            None => Arc::new(catalog::PrototypeLibrary::built_in()),
+        };
+        let session = session.with_prototypes(prototypes);
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -2103,6 +2122,7 @@ impl App {
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
             interior: self.tabs.active().session.interior_shared(),
+            prototypes: self.tabs.active().session.prototypes_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
             camera_size_mm: self.settings.viewport.camera_size_mm,
@@ -2182,6 +2202,7 @@ impl App {
     fn new_tab(&mut self) -> Result<(), String> {
         let library = self.tabs.active().session.materials_shared();
         let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
+            .with_prototypes(self.tabs.active().session.prototypes_shared())
             .with_materials(library)
             .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
@@ -2300,12 +2321,18 @@ impl App {
     fn empty_tab(&mut self, id: TabId) {
         let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
+        let prototypes = self.tabs.active().session.prototypes_shared();
         let built = empty_session_with(directory).and_then(|session| {
             Document::new(
                 self.render_state.as_ref(),
                 &self.settings,
                 &self.shell,
-                plan_mode(session.with_materials(library).with_profile(self.standards.profile.clone())),
+                plan_mode(
+                    session
+                        .with_prototypes(prototypes)
+                        .with_materials(library)
+                        .with_profile(self.standards.profile.clone()),
+                ),
                 PreservedSections::new(),
                 self.settings_store.parts(),
             )

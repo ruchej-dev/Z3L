@@ -489,10 +489,11 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             }),
         },
         SYSTEM_PROTOTYPE_ID => match value {
-            PropertyValue::Reference { .. } => Ok(()),
-            _ => {
-                Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a prototype reference".to_owned() })
-            }
+            PropertyValue::Text { value } if !value.trim().is_empty() => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the prototype's non-empty id as text".to_owned(),
+            }),
         },
         SYSTEM_PROTOTYPE_VERSION => match value {
             PropertyValue::Integer { .. } => Ok(()),
@@ -644,9 +645,7 @@ mod tests {
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");
         properties.insert(SYSTEM_CLASS, PropertyValue::class(class("10.11"))).expect("class");
-        properties
-            .insert(SYSTEM_PROTOTYPE_ID, PropertyValue::reference(Id::new(5).expect("id")))
-            .expect("prototype id");
+        properties.insert(SYSTEM_PROTOTYPE_ID, PropertyValue::text("drawer-box")).expect("prototype id");
         properties.insert(SYSTEM_PROTOTYPE_VERSION, PropertyValue::integer(1)).expect("prototype version");
         properties
             .insert(SYSTEM_PROTOTYPE_PARAMETERS, PropertyValue::structured(serde_json::json!({})))

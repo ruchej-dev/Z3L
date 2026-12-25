@@ -33,6 +33,8 @@ const STANDARDS_FILE: &str = "standards.json";
 
 /// The folder beside the settings file that holds the interior asset library (N45).
 pub(crate) const INTERIOR_DIR: &str = "interior";
+/// The folder beside the settings file that holds the workshop's prototype records (Q3).
+pub(crate) const PROTOTYPES_DIR: &str = catalog::PROTOTYPES_DIR;
 
 /// A settings location, resolved once when the application starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +135,15 @@ impl SettingsStore {
     /// The workspace's interior asset library store.
     pub(crate) fn interior(&self) -> Option<catalog::InteriorStore> {
         self.interior_root().map(catalog::InteriorStore::at)
+    }
+    /// The folder the workshop's prototype library lives in, beside the settings file (Q3).
+    pub(crate) fn prototypes_root(&self) -> Option<PathBuf> {
+        self.folder().map(|folder| folder.join(PROTOTYPES_DIR))
+    }
+
+    /// The workshop's prototype library store: built-ins plus `prototypes/<id>.json`.
+    pub(crate) fn prototypes(&self) -> Option<catalog::PrototypeStore> {
+        self.prototypes_root().map(catalog::PrototypeStore::at)
     }
 
     /// The reader that opens the part documents the directory's records and the workspace's

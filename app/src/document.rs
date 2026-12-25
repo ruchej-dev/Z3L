@@ -102,6 +102,8 @@ pub(crate) struct Workspace {
     pub(crate) directory: Arc<catalog::Catalogue>,
     /// The workspace's interior asset library every tab shares (N45).
     pub(crate) interior: Arc<catalog::InteriorLibrary>,
+    /// The workshop's prototype library every tab shares (Q3).
+    pub(crate) prototypes: Arc<catalog::PrototypeLibrary>,
     /// The render's material libraries every tab shares.
     pub(crate) library: Arc<materials::Catalog>,
     /// The reader for the part documents the directory's records and interior assets carry (O13).
@@ -1087,6 +1089,7 @@ impl Document {
         let project = scene.into_document();
         let session = Session::with_directory(project, workspace.directory)
             .with_interior(workspace.interior)
+            .with_prototypes(workspace.prototypes)
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
             .with_shapes(crate::contact_shapes::contact_shapes_engine())
@@ -3536,6 +3539,15 @@ impl Document {
     /// The workspace's interior asset library snapshot this tab shares.
     pub(crate) fn interior_shared(&self) -> Arc<catalog::InteriorLibrary> {
         self.session.interior_shared()
+    }
+    /// The workshop's prototype library snapshot this tab shares (Q3).
+    pub(crate) fn prototypes_shared(&self) -> Arc<catalog::PrototypeLibrary> {
+        self.session.prototypes_shared()
+    }
+
+    /// Installs a newer snapshot of the workshop's prototype library in this tab's session.
+    pub(crate) fn set_prototypes(&mut self, library: Arc<catalog::PrototypeLibrary>) {
+        self.session.set_prototypes(library);
     }
 
     /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).

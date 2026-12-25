@@ -48,6 +48,7 @@ mod part;
 mod plain;
 mod price;
 mod property;
+mod prototype;
 mod rule;
 mod select;
 mod set;
@@ -84,6 +85,10 @@ pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
 pub use property::{
     Asset, Date, MAX_ASSET_PATH_CHARS, MAX_SET_VALUES, Property, PropertyCode, PropertyMode, PropertyRegistry,
     PropertyType, PropertyValue, Rgb,
+};
+pub use prototype::{
+    DOOR_PROTOTYPE_ID, DRAWER_PROTOTYPE_ID, PROTOTYPES_DIR, PrototypeLibrary, PrototypeLibraryError, PrototypeStore,
+    built_in_prototypes, drawer_box, hinged_door, mechanism_numeric, validate_built_ins,
 };
 pub use rule::{
     AxisDomain, AxisKey, AxisType, AxisValue, FieldType, MAX_AXES, MAX_AXIS_POSITIONS, MAX_AXIS_VALUES, MAX_CELLS,
