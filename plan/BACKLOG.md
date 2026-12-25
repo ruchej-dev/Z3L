@@ -181,23 +181,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U256** Unified ItemPicker foundation: one configurable popup browser for boards, bandings, fasteners and tools
-  Why: MaterialPicker already provides one Area(Order::Middle) browser with search, sheet
-   families, list and preview, but it is bound to BoardView/Trait::Sheet; edge banding,
-   fasteners and cutters fall back to flat ComboBoxes without search, filters or preview, and
-   duplicating popup windows would violate the one-host rule.
-  Shape: Extract a generalized ItemPicker (in crates/ui/src/item_picker.rs or a parameterized
-   material_picker.rs) with configurable rows, family/kind/trait filters, text search, property
-   predicates, preview region and click/Enter selection, Escape reset then close, with state
-   held in PanelCard (not the document). Keep one Order::Middle popup host and re-base
-   MaterialPicker on it without changing U141/O36/U252 behaviour; prepare configurations for
-   BoardView, BandingView, ToolView and fastener NomenclatureItem. Owner answer Q4 sets the
-   module boundary.
-  Done: Unit/UI tests prove search and family filter rows, Enter selects preview or first row,
-   Escape closes with no revision change, one Order::Middle host is drawn, and existing
-   material_picker tests pass after the refactor; ui-rules green; cargo xtask ci --changed
-   green; committed in stream/core.
-  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/text/src/messages.rs,crates/catalog/src/view.rs`
 - `[ ]` **J60** Workshop standards section in Settings: edit the workshop profile and apply it live
   Why: O2 завёл `StandardsStore` (`standards.json`), загрузку `WorkshopProfile` и передачу в
    сессию при старте/новом документе, но секции «Мастерская» в настройках нет,
@@ -383,6 +366,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
+
+- `[x]` **U256** Unified ItemPicker foundation: one configurable popup browser for boards, bandings, fasteners and tools
+  Why: MaterialPicker already provides one Area(Order::Middle) browser with search, sheet
+   families, list and preview, but it is bound to BoardView/Trait::Sheet; edge banding,
+   fasteners and cutters fall back to flat ComboBoxes without search, filters or preview, and
+   duplicating popup windows would violate the one-host rule.
+  Shape: Extract a generalized ItemPicker (in crates/ui/src/item_picker.rs or a parameterized
+   material_picker.rs) with configurable rows, family/kind/trait filters, text search, property
+   predicates, preview region and click/Enter selection, Escape reset then close, with state
+   held in PanelCard (not the document). Keep one Order::Middle popup host and re-base
+   MaterialPicker on it without changing U141/O36/U252 behaviour; prepare configurations for
+   BoardView, BandingView, ToolView and fastener NomenclatureItem. Owner answer Q4 sets the
+   module boundary.
+  Done: Unit/UI tests prove search and family filter rows, Enter selects preview or first row,
+   Escape closes with no revision change, one Order::Middle host is drawn, and existing
+   material_picker tests pass after the refactor; ui-rules green; cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/text/src/messages.rs,crates/catalog/src/view.rs` — `62cd3fa`
 
 - `[x]` **Y84** RT scene builder: BLAS на template, TLAS на instances, mapping primitive→face
   Why: для ray query нужна геометрия в BLAS/TLAS; текущий `Bvh` — CPU-структура и программный

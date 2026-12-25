@@ -432,6 +432,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:semantic-classes` | map | Semantic classes | `plan/map.md` |
 | `map:session-preview` | map | Session preview | `plan/map.md` |
 | `map:shadow-map` | map | Shadow map | `plan/map.md` |
+| `map:shared-item-picker` | map | Shared item picker | `plan/map.md` |
 | `map:side-of-a-piece` | map | Side of a piece | `plan/map.md` |
 | `map:sight` | map | Sight | `plan/map.md` |
 | `map:sketch-guides` | map | Sketch guides | `plan/map.md` |
