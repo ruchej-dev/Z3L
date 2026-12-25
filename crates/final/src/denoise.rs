@@ -91,10 +91,13 @@ pub const DEMODULATED_SIGNAL_SIGMA: f32 = 3.0;
 ///
 /// The blend target is a twentieth of a code value, which almost no pixel reaches at the sample
 /// counts a person waits for, so using it as the retirement gate meant no pixel ever retired and
-/// every run paid for the whole image on every sample. Retirement asks for one percent: a surface
-/// that has converged that far has nothing left a screen shows, and it stops costing samples that
-/// the glossy spheres and the glass need (`plan/notes/U165.md`).
-pub const RETIRE_RELATIVE_ERROR: f32 = 0.01;
+/// every run paid for the whole image on every sample. An earlier one-percent retirement gate (Y39)
+/// was unreachable on the Y82 kitchen at 512 samples: the median pixel's relative standard error is
+/// about 22 % at 32 samples, 13.5 % at 128 and 9.9 % at 256, so not one pixel retired in a 64- or
+/// 128-sample run. Retirement now asks for twelve percent (Y89): the bright, well-lit surfaces stop
+/// costing samples once their error bar is under that bound, while the noisy indirect pixels keep
+/// tracing. The 1.5-sigma confidence bound still applies, so the standard-error bar is eight percent.
+pub const RETIRE_RELATIVE_ERROR: f32 = 0.12;
 
 /// How many standard errors wide the retirement bound is (Y39).
 ///
@@ -1111,11 +1114,11 @@ mod tests {
         assert!((relative_error(converged, at_target) - RETIRE_RELATIVE_ERROR).abs() < 1.0e-6);
         assert!(!retires(31.0, converged, at_target), "a pixel cannot judge its own error below thirty-two samples");
         assert!(!retires(32.0, converged, at_target), "the target itself is not yet under the target");
-        // One percent is now wider than the 1.5-sigma bound allows: the old gate would have stopped
+        // The target is wider than the 1.5-sigma bound allows: a one-sigma gate would have stopped
         // here, and the revised one waits for a smaller error bar (Y39).
         let old_gate = [width * 0.9 * width * 0.9; 3];
         assert!(relative_error(converged, old_gate) < RETIRE_RELATIVE_ERROR);
-        assert!(!retires(32.0, converged, old_gate), "one percent error is not a 1.5-sigma 1 percent bound");
+        assert!(!retires(32.0, converged, old_gate), "ninety percent of the target is not a 1.5-sigma bound");
         // Just above the bar is not under the bar; half the target is.
         let edge = width / RETIRE_CONFIDENCE * 1.001;
         let at_bar = [edge * edge; 3];
@@ -1159,14 +1162,14 @@ mod tests {
     #[test]
     fn a_heavy_tail_pixel_retires_later_under_the_wider_bound_and_a_smooth_one_not_earlier() {
         // The synthetic heavy-tail pixel: thirty-two samples alternating around 0.5 give a misleading
-        // error bar of 0.79 % (under the old one-sigma gate), then three rare spikes arrive at
-        // samples 33, 70 and 120. The old rule retires at 32 and never sees them; the revised rule
-        // keeps tracing until the spikes are diluted into a sub-0.67 % error bar.
+        // one-sigma error bar of about 10.6 % (under the twelve-percent retirement target), then
+        // three rare spikes arrive at samples 33, 70 and 120. The old one-sigma gate retires at 32
+        // and never sees them; the revised 1.5-sigma bound keeps tracing until the spikes are diluted.
         let mut heavy = vec![0.5f32; 1000];
         for (index, slot) in heavy.iter_mut().take(32).enumerate() {
-            *slot = if index % 2 == 0 { 0.522 } else { 0.478 };
+            *slot = if index % 2 == 0 { 0.8 } else { 0.2 };
         }
-        for (at, value) in [(33usize, 2.0f32), (70, 1.5), (120, 1.5)] {
+        for (at, value) in [(33usize, 4.0f32), (70, 3.0), (120, 3.0)] {
             if let Some(slot) = heavy.get_mut(at - 1) {
                 *slot = value;
             }
