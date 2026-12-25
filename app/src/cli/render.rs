@@ -1464,16 +1464,7 @@ mod tests {
     #[test]
     fn an_unbuildable_panel_fails_render_instead_of_writing_a_blank_picture() {
         let directory = testkit::scratch_dir("cli-render-bad");
-        let mut project = testkit::sample_project();
-        let panel = model::Id::new(2).expect("panel id");
-        let mm = |value: i64| Length::from_millimetres(value).expect("length");
-        let rect = model::PanelRect::new(mm(20), mm(20), mm(50), mm(40)).expect("rect");
-        let machining = project
-            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
-            .expect("cutout");
-        let kind = model::EdgeProfileKind::Roundover { top_radius: mm(3), bottom_radius: Length::ZERO };
-        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
-        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let (project, panel) = testkit::sample_project_with_cutout_profile();
         let scene = directory.join("bad.z3l");
         SceneFile::new(project).write(&scene).expect("the scene writes");
         for only in [None, Some(panel)] {
@@ -2595,16 +2586,7 @@ mod tests {
     #[test]
     fn a_batch_fails_nonzero_and_names_the_variant_when_geometry_fails() {
         let directory = testkit::scratch_dir("cli-render-batch-bad");
-        let mut project = testkit::sample_project();
-        let panel = model::Id::new(2).expect("panel id");
-        let mm = |value: i64| Length::from_millimetres(value).expect("length");
-        let rect = model::PanelRect::new(mm(20), mm(20), mm(50), mm(40)).expect("rect");
-        let machining = project
-            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
-            .expect("cutout");
-        let kind = model::EdgeProfileKind::Roundover { top_radius: mm(3), bottom_radius: Length::ZERO };
-        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
-        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let (project, _panel) = testkit::sample_project_with_cutout_profile();
         let scene = directory.join("bad.z3l");
         SceneFile::new(project).write(&scene).expect("the scene writes");
         let batch = RenderBatchArgs {

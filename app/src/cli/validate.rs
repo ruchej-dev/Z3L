@@ -79,24 +79,16 @@ pub(super) fn ensure_geometry(session: &Session) -> Result<(), CliError> {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use model::{CutoutDepth, CutoutShape, EdgeProfile, EdgeProfileKind, FaceSide, Id, PanelRect, ProfileTarget};
+    use model::Id;
     use project::SceneFile;
-    use testkit::{millimetres, sample_project, scratch_dir};
-    use units::Length;
+    use testkit::{sample_project, sample_project_with_cutout_profile, scratch_dir};
 
     use super::*;
 
-    /// A saved scene whose panel 2 carries a cutout profile: the document accepts it, the kernel
-    /// refuses to cut a profile on a cutout contour (U190's unbuildable panel).
+    /// A saved legacy scene whose panel 2 carries a cutout profile: loading keeps it, and the kernel
+    /// refuses to cut a profile on a cutout contour (U190's unbuildable panel, X177).
     pub(super) fn unbuildable_scene(directory: &std::path::Path) -> (std::path::PathBuf, Id) {
-        let mut project = sample_project();
-        let panel = Id::new(2).expect("panel id");
-        let rect = PanelRect::new(millimetres(20), millimetres(20), millimetres(50), millimetres(40)).expect("rect");
-        let machining =
-            project.add_cutout(panel, CutoutShape::Rectangle(rect), CutoutDepth::Through, FaceSide::A).expect("cutout");
-        let kind = EdgeProfileKind::Roundover { top_radius: millimetres(3), bottom_radius: Length::ZERO };
-        let profile = EdgeProfile::new(ProfileTarget::Cutout { machining }, kind).expect("a cutout profile");
-        project.set_panel_profile(panel, profile).expect("the document accepts the cutout profile");
+        let (project, panel) = sample_project_with_cutout_profile();
         let path = directory.join("bad.z3l");
         SceneFile::new(project).write(&path).expect("the scene writes");
         (path, panel)

@@ -1696,6 +1696,60 @@ mod tests {
     }
 
     #[test]
+    fn a_cutout_profile_command_is_refused_before_the_document_changes() {
+        // X177, owner Q5: a cutout end profile cannot be built yet, so the command reports it
+        // disabled and its run refuses with a readable error, leaving revision and profiles alone.
+        let mut session = session();
+        let panel = panel_id();
+        let rect = model::PanelRect::new(
+            Length::from_millimetres(20).expect("x"),
+            Length::from_millimetres(15).expect("y"),
+            Length::from_millimetres(30).expect("width"),
+            Length::from_millimetres(10).expect("height"),
+        )
+        .expect("rect");
+        let add = crate::panel_cmds::PanelMachiningAdd {
+            panel,
+            anchor: model::MachiningAnchor::face(model::FaceSide::A),
+            params: model::MachiningParams::Cutout(model::Cutout::new(
+                model::CutoutShape::Rectangle(rect),
+                model::CutoutDepth::Through,
+            )),
+        };
+        let machining = session
+            .dispatch(crate::panel_cmds::MACHINING_ADD_ID, &params(&add))
+            .expect("the cutout lands")
+            .created_machining_id()
+            .expect("a machining id");
+        let target = ProfileTarget::Cutout { machining };
+        let request = PanelEdgeProfileSet {
+            panel,
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        let asked = params(&request);
+        let spec = CommandRegistry::new().get(EDGE_PROFILE_SET_ID).expect("registered");
+        assert!(!spec.enabled(&session, &asked), "the command is disabled for a cutout target");
+        let revision = session.project().revision();
+        let error = session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect_err("the cutout profile is refused");
+        assert_eq!(error, CommandError::Model(ProjectError::ProfileCutoutUnsupported { panel, on: target }));
+        let sentence = error.to_string();
+        assert!(sentence.contains("cutout") && sentence.contains("not supported"), "{sentence}");
+        assert_eq!(session.project().revision(), revision, "a refusal writes no revision");
+        assert!(
+            session.project().panel(panel).expect("panel").edge_profiles().is_empty(),
+            "no cutout profile was stored"
+        );
+    }
+
+    #[test]
     fn a_bottom_only_profile_command_normalizes_its_shift_to_face_b() {
         let mut session = session();
         let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
