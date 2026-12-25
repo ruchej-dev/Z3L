@@ -10057,11 +10057,13 @@ impl Document {
         open_product_card
     }
 
-    /// Turns the ground shadow of the active view on or off (U107).
+    /// Turns the ground shadow and flat view of the active view on or off (U107, Y93).
     ///
     /// The switch is the view's, so the neighbour keeps drawing what it drew; the frame's fallback
     /// follows the active leaf and the per-view specs are built from each leaf at draw time, so the
-    /// change costs no upload.
+    /// change costs no upload. With the switch off the view draws flat base colours (no lighting,
+    /// shadow, ambient occlusion or tone curve), as [`render::ViewSpec::flat`] derives; the leaf
+    /// keeps its chosen display style for when the switch returns on.
     pub(crate) fn toggle_shadows(&mut self) {
         self.layout.toggle_active_shadows();
         self.layout.apply_frame_display(&mut self.scene);
@@ -10111,6 +10113,8 @@ impl Document {
                     region: view_region(area, *view_rect, points_per_pixel),
                     shading: leaf.style(),
                     shadows: ui::display::contact_shadows(shadow_strength, leaf.shadows()),
+                    // The style and the shadow switch travel whole; the renderer derives the flat
+                    // view from `Simple` or an off shadow switch (Y93).
                     decor_grid: leaf.decor_grid().then(|| {
                         render::DecorGrid::new(
                             ui::theme::DECOR_GRID_STROKE * points_per_pixel,
@@ -11567,13 +11571,34 @@ mod tests {
         document.toggle_shadows();
         assert!(!document.layout.leaf(first).expect("first").shadows(), "the active view lost its shadow");
         assert!(document.layout.leaf(second).expect("second").shadows(), "its neighbour still draws one");
+        assert_eq!(
+            document.layout.leaf(first).expect("first").style(),
+            ui::display::ShadingStyle::default(),
+            "Shadows off never rewrites the display style"
+        );
         assert!(!document.frame().contact_shadows.visible, "the frame's fallback follows the active view");
         assert!(document.frame().contact_shadows.strength > 0.0, "the switch never rewrites the intensity");
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert_eq!(specs.len(), 2);
+        assert!(specs[0].flat(), "Shadows off makes the active view flat (Y93)");
+        assert!(!specs[1].flat(), "the neighbour with its shadow switch on stays lit");
 
         document.layout.set_active(second);
         document.toggle_shadows();
         assert!(!document.layout.leaf(second).expect("second").shadows());
         assert_eq!(document.session.project().revision(), revision, "a view switch is never an edit");
+
+        // The Simple view mode is its own per-view style and makes the view flat with the shadow
+        // switch still on, while another leaf keeps the lit style.
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert!(specs.iter().all(|spec| spec.flat()), "both leaves lost their shadows");
+        document.toggle_shadows();
+        document.layout.set_active(first);
+        document.layout.set_active_style(ui::display::ShadingStyle::Simple);
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert!(specs[0].flat(), "the Simple style is flat with its shadow switch on");
+        assert!(!specs[1].flat(), "the neighbour keeps its lit view");
+        assert_eq!(document.session.project().revision(), revision, "a style change is never an edit");
     }
 
     #[test]
@@ -11773,6 +11798,100 @@ mod tests {
             .expect("pinhole params");
         document.session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &pinhole_params).expect("a pinhole");
         assert_eq!(document.view_specs(area, &single, 1.0, 0, &[])[0].dof, None, "a pinhole draws sharp");
+    }
+
+    #[test]
+    fn shadows_off_and_the_simple_style_change_only_the_viewport_not_the_final_render() {
+        // Y93 constraint: the flat view is viewport view state only. Turning Shadows off, choosing
+        // the Simple style, and rebuilding the final frame under those view fields leaves the CPU
+        // final render picture, its metadata PNG and its render metadata byte-for-byte unchanged,
+        // while the viewport specs do become flat and the document revision and undo stay put.
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+        let workspace_before = settings.to_json().expect("the workspace serialises");
+        let revision = document.session.project().revision();
+        let undo_before = document.session.can_undo();
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let regions = document.layout.regions(area);
+        let strength = settings.viewport.shadow_strength;
+        let lit = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert_eq!(lit[0].shading, ui::display::ShadingStyle::ShadedWithEdges, "the default style is unchanged");
+        assert!(!lit[0].flat(), "with the default Shadows on the viewport stays lit");
+        assert!(document.drawn_frame().contact_shadows.visible, "the default shadows switch is on");
+
+        let final_render = |document: &mut Document| {
+            let frame = document.render_frame().expect("the final frame");
+            let camera = frame.camera;
+            let request = r#final::Request::new(32, 24, 1).expect("a tiny final request");
+            let render_settings = r#final::Settings::new(request, 1.0).expect("a render setting").without_denoise();
+            let progress = r#final::Progress::new(request.samples());
+            let snapshots = r#final::Snapshots::new();
+            let light_ids = r#final::LightIds::default();
+            let pictures = r#final::run_cpu(
+                r#final::Input {
+                    frame: &frame,
+                    camera,
+                    revisions: r#final::Revisions::at(revision.get()),
+                    light_ids: &light_ids,
+                },
+                &render_settings,
+                &progress,
+                &snapshots,
+            )
+            .expect("the CPU final render runs");
+            let image = pictures.finished(&render_settings).expect("the finished image");
+            let png = r#final::encode_png(&image, 1.0).expect("the image encodes");
+            let mut metadata = r#final::RenderMetadata::from_settings(
+                &render_settings,
+                request.samples(),
+                r#final::Format::Png8,
+                &r#final::Look::new(),
+            );
+            metadata.scene_revision = revision.get();
+            let with_metadata =
+                r#final::encode_png_with_metadata(&image, 1.0, &r#final::Look::new(), &metadata).expect("metadata png");
+            (png, with_metadata, metadata, document.render_stamp())
+        };
+
+        let before = final_render(&mut document);
+
+        // Shadows off: the viewport spec and fallback frame become flat, nothing else does.
+        document.toggle_shadows();
+        let off = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert!(off[0].flat(), "Shadows off selects the flat viewport view");
+        assert!(!document.drawn_frame().contact_shadows.visible, "the viewport frame carries the switch");
+        assert_eq!(
+            document.layout.active_style(),
+            ui::display::ShadingStyle::ShadedWithEdges,
+            "Shadows off keeps the chosen display style"
+        );
+        assert_eq!(document.session.project().revision(), revision, "Shadows off writes no document revision");
+        assert_eq!(document.session.can_undo(), undo_before, "and no undo entry");
+        assert_eq!(settings.to_json().expect("the workspace serialises"), workspace_before);
+        // Force the final frame to rebuild with the flat viewport display fields, so the check is
+        // not a cache identity: final soup and lighting must still read the same picture.
+        document.forget_render_frame();
+        let rebuilt = document.render_frame().expect("the final frame");
+        assert!(!rebuilt.contact_shadows.visible, "the rebuilt frame carries the viewport fallback switch");
+        let after_off = final_render(&mut document);
+        assert_eq!(after_off, before, "Shadows off changes no final render byte or metadata");
+
+        // The Simple style is also viewport-only, even with Shadows switched back on.
+        document.toggle_shadows();
+        document.layout.set_active_style(ui::display::ShadingStyle::Simple);
+        let simple = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert!(simple[0].flat(), "the Simple style is the flat viewport view with Shadows on");
+        assert!(document.drawn_frame().contact_shadows.visible, "the Shadows switch is back on");
+        assert_eq!(document.session.project().revision(), revision, "a style choice writes no revision");
+        document.forget_render_frame();
+        let rebuilt = document.render_frame().expect("the final frame");
+        assert_eq!(rebuilt.shading, ui::display::ShadingStyle::Simple, "the final frame carries the style fallback");
+        let after_simple = final_render(&mut document);
+        assert_eq!(after_simple, before, "the Simple style changes no final render byte or metadata");
+        assert_eq!(settings.to_json().expect("the workspace serialises"), workspace_before);
     }
 
     #[test]

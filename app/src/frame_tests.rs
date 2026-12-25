@@ -2739,7 +2739,7 @@ fn each_cell_of_the_bottom_bar_arms_its_gesture() {
 #[test]
 fn the_shading_cell_opens_the_list_and_a_row_changes_the_views_style() {
     // U155: a fill is one setting with a chosen value, so the bottom bar draws one cell that names
-    // the style in force and the five styles wait behind it. A press on the cell opens the list and
+    // the style in force and the display styles wait behind it. A press on the cell opens the list and
     // changes nothing; a press on a row changes the active leaf's style, closes the list and is no
     // pick — a style is frame data, so the document's revision never moves.
     let mut harness = Harness::new("frame-shading-cell");
@@ -2833,6 +2833,51 @@ fn the_shading_cell_opens_the_list_and_a_row_changes_the_views_style() {
     assert!(!harness.app.shell.cluster.style_open, "a press on the model closes the list");
     assert_eq!(harness.selected(), selected, "and picks nothing: the dismissal owns the press");
     assert_eq!(harness.app.tabs.active().layout().active_style(), chosen, "no style changed on the way out");
+}
+
+#[test]
+fn the_simple_view_mode_is_named_in_both_languages_and_selected_from_the_style_list() {
+    // Y93: the explicit simple view mode is a named style in the existing list, in both languages,
+    // with its own icon; choosing it changes the active leaf's style as view state and no revision.
+    use ui::display::{ShadingStyle, shading_caption, shading_icon, shading_label, shading_message};
+    assert_eq!(shading_label(ShadingStyle::Simple, Lang::En), "Simple view");
+    assert_eq!(shading_label(ShadingStyle::Simple, Lang::Ru), "Простой вид");
+    assert_eq!(shading_caption(ShadingStyle::Simple, Lang::En), "Simple");
+    assert_eq!(shading_caption(ShadingStyle::Simple, Lang::Ru), "Простой");
+    assert_ne!(shading_message(ShadingStyle::Simple), shading_message(ShadingStyle::Shaded));
+    assert_eq!(shading_icon(ShadingStyle::Simple), ui::icons::view::SIMPLE);
+
+    let mut harness = Harness::new("frame-simple-style");
+    harness.settle();
+    let lang = Lang::En;
+    let revision = harness.revision();
+    let selected = harness.selected();
+    let style = harness.app.tabs.active().layout().active_style();
+    let cell = harness
+        .face(shading_label(style, lang))
+        .unwrap_or_else(|| panic!("the cluster draws no cell for {style:?}: {:?}", harness.faces));
+    harness.click(cell, egui::PointerButton::Primary);
+    let label = shading_label(ShadingStyle::Simple, lang);
+    let row = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == label)
+        .min_by(|left, right| left.0.top().total_cmp(&right.0.top()))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the style list draws the Simple row: {:?}", harness.drawn));
+    harness.click(row, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().layout().active_style(), ShadingStyle::Simple, "the row selects Simple");
+    assert_eq!(harness.revision(), revision, "choosing a display style is view state, never an edit");
+    assert_eq!(harness.selected(), selected, "the row press is the list's, never a pick through it");
+    assert!(!harness.app.shell.cluster.style_open, "the choice closes the list");
+    assert!(
+        harness.drew(shading_caption(ShadingStyle::Simple, lang)),
+        "the cell prints the Simple caption: {:?}",
+        harness.drawn
+    );
+    let cell =
+        harness.face(label).unwrap_or_else(|| panic!("the cell names Simple after the choice: {:?}", harness.faces));
+    assert!(harness.scene().contains(cell), "and stays the cluster's own cell: {cell:?}");
 }
 
 #[test]

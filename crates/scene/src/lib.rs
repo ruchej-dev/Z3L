@@ -89,6 +89,12 @@ pub enum ShadingStyle {
     ShadedWithEdges,
     /// Shaded faces with no edge pass.
     Shaded,
+    /// Flat base colours with no lighting, shadow, ambient occlusion or tone curve (Y93).
+    ///
+    /// The plain view: every face is its albedo with its decor and emission, drawn through the
+    /// sRGB transfer alone. The renderer also selects this flat drawing for any face style while
+    /// the view's shadow switch is off.
+    Simple,
     /// The edge pass alone, with no faces.
     Wireframe,
     /// Edges drawn through the faces, so hidden geometry stays visible.
@@ -99,8 +105,14 @@ pub enum ShadingStyle {
 
 impl ShadingStyle {
     /// Every style, in the order the viewport cluster draws its buttons.
-    pub const ALL: [Self; 5] =
-        [Self::ShadedWithEdges, Self::Shaded, Self::Wireframe, Self::ShadedWithHiddenEdges, Self::Translucent];
+    pub const ALL: [Self; 6] = [
+        Self::ShadedWithEdges,
+        Self::Shaded,
+        Self::Simple,
+        Self::Wireframe,
+        Self::ShadedWithHiddenEdges,
+        Self::Translucent,
+    ];
 
     /// Whether the style draws filled faces.
     pub const fn draws_faces(self) -> bool {
@@ -109,7 +121,12 @@ impl ShadingStyle {
 
     /// Whether the style draws the mesh edge pass.
     pub const fn draws_edges(self) -> bool {
-        !matches!(self, Self::Shaded | Self::Translucent)
+        !matches!(self, Self::Shaded | Self::Simple | Self::Translucent)
+    }
+
+    /// Whether this style asks for the simple flat drawing on its own (Y93).
+    pub const fn is_simple(self) -> bool {
+        matches!(self, Self::Simple)
     }
 
     /// Whether the edge pass ignores the depth test, drawing edges through the faces.
@@ -2197,10 +2214,13 @@ mod tests {
     #[test]
     fn a_display_style_is_frame_data_with_a_default() {
         assert_eq!(SceneFrame::default().shading, ShadingStyle::ShadedWithEdges);
-        assert_eq!(ShadingStyle::ALL.len(), 5, "the cluster offers every style the renderer interprets");
+        assert_eq!(ShadingStyle::ALL.len(), 6, "the cluster offers every style the renderer interprets");
         assert!(ShadingStyle::Wireframe.draws_edges() && !ShadingStyle::Wireframe.draws_faces());
         assert!(!ShadingStyle::Translucent.draws_edges() && ShadingStyle::Translucent.is_translucent());
         assert!(!ShadingStyle::Shaded.draws_edges() && ShadingStyle::Shaded.draws_faces());
+        assert!(!ShadingStyle::Simple.draws_edges() && ShadingStyle::Simple.draws_faces());
+        assert!(ShadingStyle::Simple.is_simple(), "the simple style is the flat view's own name (Y93)");
+        assert!(!ShadingStyle::Shaded.is_simple(), "the lit shaded style is not the flat view");
         assert!(ShadingStyle::ShadedWithHiddenEdges.edges_through_faces());
         assert!(!ShadingStyle::ShadedWithEdges.edges_through_faces());
     }

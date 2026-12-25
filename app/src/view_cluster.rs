@@ -108,7 +108,7 @@ pub(crate) struct ViewCluster {
     /// The rectangle the open popover covered on the frame it last drew, or an empty rect.
     ///
     /// The shell dismisses a popover a press lands outside of, and keeps that press from picking, so
-    /// a person who clicks away from the five styles does not also select the cabinet behind them
+    /// a person who clicks away from the display styles does not also select the cabinet behind them
     /// (U155). A frame that draws no popover leaves an empty rect, so a stale one is never trusted:
     /// an empty rectangle contains no point.
     popup_rect: egui::Rect,
@@ -662,7 +662,7 @@ fn style_cell(ui: &mut egui::Ui, current: ShadingStyle, open: bool, lang: text::
     )
 }
 
-/// The five styles in a list above the cluster, the one in force ticked.
+/// The display styles in a list above the cluster, the one in force ticked.
 ///
 /// The list is drawn by [`menu::show`], the same rows the node menus use, so a tick in the margin and
 /// the row's whole width as the press target read the same here as everywhere else; each row pairs

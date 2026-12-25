@@ -244,6 +244,9 @@ struct CameraUniform {
     decor_grid_ink: [f32; 4],
     /// `x` = 0 for the ACES `Filmic` curve, 1 for the AgX-like curve (`Y80`); the rest is unused.
     tone: [f32; 4],
+    /// `x` = 1 for the simple flat view (no lighting, shadow, AO or tone curve), 0 for the lit view
+    /// (`Y93`); the rest is unused.
+    flat: [f32; 4],
 }
 
 pub(crate) struct RenderTargets {
@@ -492,6 +495,16 @@ impl ViewSpec {
     /// mapping without a device.
     pub const fn passes(self) -> StylePasses {
         StylePasses::new(self.shading)
+    }
+
+    /// Whether this view draws the simple flat scene (Y93).
+    ///
+    /// The explicit [`ShadingStyle::Simple`] asks for it, and so does the view's own shadow switch
+    /// being off: *Shadows off* is the plain view, while turning it back on restores the style the
+    /// view had. Both are view state and are resolved here so the renderer and the shader agree
+    /// through one camera-uniform flag.
+    pub const fn flat(self) -> bool {
+        self.shading.is_simple() || !self.shadows.visible
     }
 }
 
@@ -1156,6 +1169,8 @@ impl ViewportRenderer {
         };
 
         let views = &views[..views.len().min(MAX_VIEWS)];
+        // A frame whose every view is flat draws no shadow map and no ground mask (Y93).
+        let needs_shadows = views.iter().any(|view| !view.flat());
         let mut offsets = Vec::with_capacity(views.len());
         let mut uniforms = Vec::with_capacity(views.len());
         for (index, view) in views.iter().enumerate() {
@@ -1171,6 +1186,7 @@ impl ViewportRenderer {
                     floor_opacity: frame.floor_opacity,
                     grid: DecorGridSlot::of(view.decor_grid),
                     tone: view.tone,
+                    flat: view.flat(),
                 },
             ));
             offsets.push((index as u64 * self.camera_stride) as u32);
@@ -1182,7 +1198,7 @@ impl ViewportRenderer {
         }
 
         let ground = GroundKey::of(self.generation, lighting.key_direction, frame.grid.extent_mm);
-        if self.ground.is_stale(&ground) {
+        if needs_shadows && self.ground.is_stale(&ground) {
             let ground_offset = (GROUND_SLOT * self.camera_stride) as u32;
             queue.write_buffer(
                 &self.camera_buffer,
@@ -1197,6 +1213,7 @@ impl ViewportRenderer {
                         floor_opacity: frame.floor_opacity,
                         grid: DecorGridSlot::of(None),
                         tone: ToneCurve::Filmic,
+                        flat: false,
                     },
                 )),
             );
@@ -1214,7 +1231,7 @@ impl ViewportRenderer {
         // nothing at all while the camera orbits (ADR 0143).
         let light_space = self.scene_bounds.and_then(|bounds| LightSpace::of(bounds, lighting.key_direction));
         let shadow = ShadowKey::of(self.generation, lighting.key_direction);
-        if self.shadow.is_stale(&shadow) {
+        if needs_shadows && self.shadow.is_stale(&shadow) {
             self.shadow.update(device, queue, &shadow, light_space, (&self.camera_bind_group, 0), &self.drawables);
         }
 
@@ -1274,7 +1291,7 @@ impl ViewportRenderer {
             let frustum = Frustum::of_camera(camera, aspect);
             frustum.visible(self.drawables.iter().map(|drawn| drawn.bounds), &mut self.visible);
             partition_visible(&self.visible, &self.drawables, &mut self.solid, &mut self.sources);
-            if passes.opaque_faces && !self.solid.is_empty() {
+            if passes.opaque_faces && !self.solid.is_empty() && !view.flat() {
                 ao_views.push(view_index);
             }
 
@@ -1631,6 +1648,7 @@ struct CameraSlot<'a> {
     floor_opacity: f32,
     grid: DecorGridSlot,
     tone: ToneCurve,
+    flat: bool,
 }
 
 /// The uniform one view shades with.
@@ -1639,11 +1657,17 @@ struct CameraSlot<'a> {
 /// shadow it carries are all read when the fragment runs, so a slider of any of them costs one
 /// uniform write and no buffer (U109). The tiling grid travels the same way (Y16).
 fn camera_uniform(lighting: &Lighting, slot: CameraSlot<'_>) -> CameraUniform {
-    let CameraSlot { camera, aspect, shadows, extent_mm, floor_opacity, grid, tone } = slot;
+    let CameraSlot { camera, aspect, shadows, extent_mm, floor_opacity, grid, tone, flat } = slot;
     let eye = camera.eye();
     let light = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
     let (point_count, point_position, point_color) = point_uniforms(lighting);
     let (area_count, area_position, area_normal, area_color) = area_uniforms(lighting);
+    // A flat view never shows the shadow map or the ground shadow, even when its style is Simple
+    // and the workspace's switch is still on (Y93).
+    let mut shadow = shadow_uniform(shadows, light);
+    if flat {
+        shadow[3] = 0.0;
+    }
     CameraUniform {
         view_projection: camera.view_projection(aspect).as_mat4().to_cols_array_2d(),
         camera_position: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
@@ -1661,7 +1685,7 @@ fn camera_uniform(lighting: &Lighting, slot: CameraSlot<'_>) -> CameraUniform {
         area_position,
         area_normal,
         area_color,
-        shadow: shadow_uniform(shadows, light),
+        shadow,
         shadow_plane: [
             extent_mm as f32,
             1.0 / ground::MASK_SIZE as f32,
@@ -1672,6 +1696,7 @@ fn camera_uniform(lighting: &Lighting, slot: CameraSlot<'_>) -> CameraUniform {
         decor_grid: grid.grid,
         decor_grid_ink: grid.ink,
         tone: tone.uniform(),
+        flat: if flat { [1.0, 0.0, 0.0, 0.0] } else { [0.0; 4] },
     }
 }
 
@@ -2297,6 +2322,7 @@ mod tests {
                     floor_opacity: opacity,
                     grid: DecorGridSlot::of(None),
                     tone: ToneCurve::Filmic,
+                    flat: false,
                 },
             )
             .floor_opacity[0]
@@ -2319,6 +2345,7 @@ mod tests {
                     floor_opacity: frame.floor_opacity,
                     grid: DecorGridSlot::of(None),
                     tone: ToneCurve::Filmic,
+                    flat: false,
                 },
             )
             .floor_opacity[0],
@@ -2452,6 +2479,10 @@ mod tests {
             StylePasses::new(ShadingStyle::Shaded),
             StylePasses { opaque_faces: true, translucent_faces: false, visible_edges: false, through_edges: false }
         );
+        let simple = StylePasses::new(ShadingStyle::Simple);
+        assert!(simple.opaque_faces, "the simple view draws filled faces");
+        assert!(!simple.translucent_faces);
+        assert!(!simple.visible_edges && !simple.through_edges, "and draws no edge pass");
         let wireframe = StylePasses::new(ShadingStyle::Wireframe);
         assert!(!wireframe.opaque_faces, "wireframe draws no triangle");
         assert!(!wireframe.translucent_faces);
@@ -2506,6 +2537,75 @@ mod tests {
         let off = ContactShadows { visible: false, ..workspace };
         assert_eq!(shadow_uniform(&on, DVec3::Z)[3], 0.55, "the workspace strength reaches the plate");
         assert_eq!(shadow_uniform(&off, DVec3::Z)[3], 0.0, "the other view keeps its own floor");
+    }
+
+    #[test]
+    fn a_flat_view_sets_the_uniform_flag_and_zeroes_the_shadow() {
+        // Y93: the flat view is one per-view flag in the camera uniform and the renderer's pass
+        // decisions agree with it. Simple style asks for it on its own; turning Shadows off asks
+        // for it for any face style, and the workspace's strength is not rewritten.
+        let region = ViewRegion { x: 0, y: 0, width: 100, height: 100 };
+        let workspace = ContactShadows { visible: true, strength: 0.6, ..ContactShadows::default() };
+        let view = |shading, shadows| ViewSpec {
+            camera: Camera::default(),
+            region,
+            shading,
+            shadows,
+            decor_grid: None,
+            dof: None,
+            tone: ToneCurve::Agx,
+        };
+        let uniform = |view: ViewSpec| {
+            camera_uniform(
+                &Lighting::default(),
+                CameraSlot {
+                    camera: view.camera,
+                    aspect: 1.0,
+                    shadows: &view.shadows,
+                    extent_mm: 5000.0,
+                    floor_opacity: 1.0,
+                    grid: DecorGridSlot::of(None),
+                    tone: view.tone,
+                    flat: view.flat(),
+                },
+            )
+        };
+
+        let lit = view(ShadingStyle::Shaded, workspace);
+        assert!(!lit.flat(), "a shaded face style with the shadow switch on stays lit");
+        let lit_uniform = uniform(lit);
+        assert_eq!(lit_uniform.flat, [0.0; 4], "the lit view sends no flat flag");
+        assert!(lit_uniform.shadow[3] > 0.0, "and keeps the workspace shadow strength");
+
+        let shadows_off = view(ShadingStyle::ShadedWithEdges, ContactShadows { visible: false, ..workspace });
+        assert!(shadows_off.flat(), "Shadows off is the simple flat view for any face style");
+        let off_uniform = uniform(shadows_off);
+        assert_eq!(off_uniform.flat, [1.0, 0.0, 0.0, 0.0], "the flat flag reaches the shader");
+        assert_eq!(off_uniform.shadow[3], 0.0, "and a flat view draws no ground shadow");
+
+        let simple = view(ShadingStyle::Simple, workspace);
+        assert!(simple.flat(), "the Simple style is flat even with the shadow switch on");
+        let simple_uniform = uniform(simple);
+        assert_eq!(simple_uniform.flat, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(simple_uniform.shadow[3], 0.0, "and zeroes the ground shadow too");
+    }
+
+    #[test]
+    fn the_shader_has_the_flat_branch_without_tone_or_lighting() {
+        // Y93: the flat flag is the one switch the shader reads; its branch writes the base albedo
+        // through the sRGB transfer alone and never reaches the lighting, shadow map or tone curves.
+        let source = include_str!("scene.wgsl");
+        assert!(source.contains("flat: vec4<f32>"), "the camera uniform carries the per-view flag");
+        assert!(source.contains("if (camera.flat.x > 0.5)"), "the face shader branches on the flat flag");
+        assert!(
+            source.contains("rgb = flat_encode(color.rgb + emission_of(emission))"),
+            "the flat face is its base colour plus emission, with no shading terms"
+        );
+        let start = source.find("fn flat_encode").expect("the flat encoder exists");
+        let body = &source[start..start.saturating_add(260)];
+        assert!(!body.contains("aces") && !body.contains("agx"), "the flat output ignores the tone curves");
+        assert!(!body.contains("shade_surface"), "and never calls the lit shading path");
+        assert!(source.contains("camera.flat.x > 0.5"), "the source panes follow the same flag in flat mode");
     }
 
     #[test]
@@ -2759,7 +2859,7 @@ mod tests {
             camera,
             region,
             shading: ShadingStyle::Shaded,
-            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            shadows: ContactShadows { visible: true, strength: 0.0, ..ContactShadows::default() },
             decor_grid: None,
             dof,
             tone: ToneCurve::Filmic,
@@ -3009,7 +3109,7 @@ mod tests {
             camera,
             region,
             shading: ShadingStyle::Shaded,
-            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            shadows: ContactShadows { visible: true, strength: 0.0, ..ContactShadows::default() },
             decor_grid: None,
             dof: None,
             tone: ToneCurve::Filmic,
@@ -3229,7 +3329,7 @@ mod tests {
             camera,
             region,
             shading: ShadingStyle::Shaded,
-            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            shadows: ContactShadows { visible: true, strength: 0.0, ..ContactShadows::default() },
             decor_grid: grid,
             dof: None,
             tone: ToneCurve::Filmic,
@@ -3449,7 +3549,7 @@ mod tests {
         let camera = Camera::default().looked_from(DVec3::new(0.0, 2000.0, 350.0), -DVec3::X, DVec3::Z, -DVec3::Y);
         let light = DVec3::new(0.0, 0.8, 0.6);
         let on = ContactShadows { visible: true, strength: 0.65, color: [0.0, 0.0, 0.0] };
-        let off = ContactShadows { visible: false, ..on };
+        let off = ContactShadows { visible: true, strength: 0.0, ..on };
         let panel = (1, DVec3::new(-300.0, -18.0, 0.0), DVec3::new(300.0, 0.0, 700.0));
         let shelf = (2, DVec3::new(-250.0, 0.0, 300.0), DVec3::new(250.0, 300.0, 318.0));
         let size = [SIDE, SIDE];
@@ -3504,7 +3604,7 @@ mod tests {
         const SIDE: u32 = 512;
         let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
         let light = DVec3::new(-0.3, 0.4, 0.87);
-        let shadows = ContactShadows { visible: false, ..ContactShadows::default() };
+        let shadows = ContactShadows { visible: true, strength: 0.0, ..ContactShadows::default() };
         let back = (1, DVec3::new(-300.0, -300.0, 0.0), DVec3::new(300.0, 300.0, 20.0));
         let side = (2, DVec3::new(160.0, -300.0, 20.0), DVec3::new(400.0, 300.0, 600.0));
         let size = [SIDE, SIDE];
@@ -3554,6 +3654,120 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU adapter; the flat view keeps one base colour across normals and ignores tone and shadow"]
+    fn the_flat_view_draws_flat_base_colours_with_no_ao_shadow_or_tone() {
+        let Some((device, queue, _guard)) = gpu_device() else {
+            println!("this machine has no GPU adapter to draw the flat view with");
+            return;
+        };
+        const SIDE: u32 = 256;
+        let eye = DVec3::new(1200.0, -1900.0, 2100.0);
+        let forward = (DVec3::new(0.0, 0.0, 1200.0) - eye).try_normalize().expect("a view direction");
+        let right = forward.cross(DVec3::Z).try_normalize().expect("a right vector");
+        let up = right.cross(forward);
+        let camera = Camera::default().looked_from(eye, right, up, forward);
+        let light = DVec3::new(-0.3, 0.4, 0.87);
+        let body = (1, DVec3::new(-200.0, -200.0, 1000.0), DVec3::new(200.0, 200.0, 1400.0));
+        let on = ContactShadows { visible: true, strength: 0.65, color: [0.0, 0.0, 0.0] };
+        let off = ContactShadows { visible: false, ..on };
+        let frame = shaded_scene(camera, light, &[body], on);
+        let region = ViewRegion { x: 0, y: 0, width: SIDE, height: SIDE };
+        let view =
+            |shading, shadows, tone| ViewSpec { camera, region, shading, shadows, decor_grid: None, dof: None, tone };
+        // One small screen patch at the middle of each visible face: the top and the `+X` side have
+        // different normals, so a lit view gives them different tones; the camera looks from above
+        // and from `-Y`, so both faces are squarely in view.
+        let aspect = f64::from(SIDE) / f64::from(SIDE);
+        let view_projection = camera.view_projection(aspect);
+        let pixel_at = |point: DVec3| -> (u32, u32) {
+            let clip = view_projection * point.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            let extent = f64::from(SIDE.saturating_sub(1));
+            let x = ((ndc.x * 0.5 + 0.5) * f64::from(SIDE)).round().clamp(0.0, extent) as u32;
+            let y = ((-ndc.y * 0.5 + 0.5) * f64::from(SIDE)).round().clamp(0.0, extent) as u32;
+            (x, y)
+        };
+        let patch_mean = |pixels: &[u8], (cx, cy): (u32, u32)| -> f64 {
+            let (mut total, mut count) = (0.0, 0.0);
+            for y in cy.saturating_sub(3)..=(cy + 3).min(SIDE - 1) {
+                for x in cx.saturating_sub(3)..=(cx + 3).min(SIDE - 1) {
+                    let start = ((y * SIDE + x) * 4) as usize;
+                    if let Some(pixel) = pixels.get(start..start + 4) {
+                        total += f64::from(pixel[0]) + f64::from(pixel[1]) + f64::from(pixel[2]);
+                        count += 3.0;
+                    }
+                }
+            }
+            if count == 0.0 { 0.0 } else { total / count }
+        };
+        let top = pixel_at(DVec3::new(0.0, 0.0, 1400.0));
+        let side = pixel_at(DVec3::new(200.0, 0.0, 1220.0));
+        assert_ne!(top, side, "the two face centres are different pixels: {top:?} {side:?}");
+
+        let mut renderer = ViewportRenderer::new(&device, SIDE, SIDE);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        renderer.render_views(
+            &device,
+            &queue,
+            &frame,
+            &frame.lighting,
+            &[view(ShadingStyle::Simple, on, ToneCurve::Agx)],
+        );
+        let simple = read_pixels(&renderer, &device, &queue);
+        assert_eq!(renderer.ao_passes(), 0, "a flat view adds no ambient-occlusion pass");
+        assert_eq!(renderer.shadow_rebuilds(), 0, "a frame of only flat views rebuilds no shadow map");
+
+        // The base colour is one albedo on both faces whatever their normal; the ACES/AgX curve is
+        // ignored (the AgX view equals the AgX one would be identical to the Filmic one below).
+        let top_luma = patch_mean(&simple, top);
+        let side_luma = patch_mean(&simple, side);
+        assert!(top_luma > 150.0, "the flat face is its bright base colour: {top_luma:.1}");
+        assert!(
+            (top_luma - side_luma).abs() < 3.0,
+            "two faces with different normals keep one flat colour: {top_luma:.1} against {side_luma:.1}"
+        );
+
+        // Shadows off is the same flat picture as the Simple style, and the tone curve is ignored.
+        renderer.render_views(
+            &device,
+            &queue,
+            &frame,
+            &frame.lighting,
+            &[view(ShadingStyle::Shaded, off, ToneCurve::Filmic)],
+        );
+        let shadows_off = read_pixels(&renderer, &device, &queue);
+        assert_eq!(shadows_off, simple, "Shadows off and Simple draw the same flat base colours");
+        renderer.render_views(
+            &device,
+            &queue,
+            &frame,
+            &frame.lighting,
+            &[view(ShadingStyle::Simple, on, ToneCurve::Filmic)],
+        );
+        let filmic = read_pixels(&renderer, &device, &queue);
+        assert_eq!(filmic, simple, "switching the tone curve changes no flat pixel");
+
+        // The lit view of the same frame is different and darker on the side face: the flat picture
+        // really removed the lighting, not the geometry.
+        renderer.render_views(
+            &device,
+            &queue,
+            &frame,
+            &frame.lighting,
+            &[view(ShadingStyle::Shaded, on, ToneCurve::Filmic)],
+        );
+        let lit = read_pixels(&renderer, &device, &queue);
+        assert_ne!(lit, simple, "the lit shaded view keeps its illumination");
+        assert_eq!(renderer.shadow_rebuilds(), 1, "the first lit view rebuilds the shadow map once");
+        let lit_top = patch_mean(&lit, top);
+        let lit_side = patch_mean(&lit, side);
+        assert!(
+            (lit_top - lit_side).abs() > 3.0,
+            "the lit faces differ with their normals: {lit_top:.1} against {lit_side:.1}"
+        );
+    }
+
+    #[test]
     #[ignore = "needs a GPU adapter; the AgX curve darkens a lit face relative to the ACES fit"]
     fn the_agx_curve_is_selectable_and_matches_the_final_look_curve_shape() {
         let Some((device, queue, _guard)) = gpu_device() else {
@@ -3564,7 +3778,7 @@ mod tests {
         let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
         let light = DVec3::new(0.0, 0.2, 0.98);
         let box_ = (1, DVec3::new(-200.0, -200.0, 0.0), DVec3::new(200.0, 200.0, 20.0));
-        let shadows = ContactShadows { visible: false, ..ContactShadows::default() };
+        let shadows = ContactShadows { visible: true, strength: 0.0, ..ContactShadows::default() };
         let frame = shaded_scene(camera, light, &[box_], shadows);
         let region = ViewRegion { x: 0, y: 0, width: SIDE, height: SIDE };
         let view = |tone| ViewSpec {
@@ -3706,7 +3920,7 @@ mod tests {
         let camera = Camera::default().looked_from(eye, right, up, forward);
         let light = DVec3::new(-0.3, 0.4, 0.87);
         let on = ContactShadows { visible: true, strength: 0.65, color: [0.0, 0.0, 0.0] };
-        let off = ContactShadows { visible: false, ..on };
+        let off = ContactShadows { visible: true, strength: 0.0, ..on };
         let body = (1, DVec3::new(-200.0, -200.0, 1000.0), DVec3::new(200.0, 200.0, 1400.0));
         let band = (2, DVec3::new(-120.0, -120.0, 1400.0), DVec3::new(120.0, 120.0, 1400.0));
         // A ground of no size draws no plate at all, so the whole picture is the box: with the plate
@@ -3760,7 +3974,7 @@ mod tests {
         let camera = Camera::default().looked_from(eye, right, up, forward);
         let light = DVec3::new(-0.45, 0.3, 0.84);
         let on = ContactShadows { visible: true, strength: 0.65, color: [0.0, 0.0, 0.0] };
-        let off = ContactShadows { visible: false, ..on };
+        let off = ContactShadows { visible: true, strength: 0.0, ..on };
         let side = (1, DVec3::new(200.0, -250.0, 0.0), DVec3::new(218.0, 250.0, 700.0));
         let shelf = (2, DVec3::new(-200.0, -250.0, 300.0), DVec3::new(200.0, 250.0, 318.0));
         let size = [SIDE, SIDE];
@@ -3852,6 +4066,7 @@ mod tests {
                 floor_opacity: frame.floor_opacity,
                 grid: DecorGridSlot::of(None),
                 tone: ToneCurve::Filmic,
+                flat: false,
             },
         );
         assert_eq!(baseline.tone, [0.0; 4], "the default curve is the ACES fit final writes by default");
@@ -3865,6 +4080,7 @@ mod tests {
                 floor_opacity: frame.floor_opacity,
                 grid: DecorGridSlot::of(None),
                 tone: ToneCurve::Agx,
+                flat: false,
             },
         );
         assert_eq!(agx.tone, [1.0, 0.0, 0.0, 0.0], "the AgX-like curve has its own slot value");

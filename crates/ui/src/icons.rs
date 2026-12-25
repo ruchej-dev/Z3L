@@ -456,6 +456,7 @@ icons!(View, "view", View, view {
     LAYOUT_QUAD => "layout-quad",
     SHADED => "shaded",
     SHADED_EDGES => "shaded-edges",
+    SIMPLE => "simple",
     WIREFRAME => "wireframe",
     XRAY => "xray",
     TRANSLUCENT => "translucent",
@@ -1426,7 +1427,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 167);
+        assert_eq!(seen.len(), 168);
     }
 
     #[test]
