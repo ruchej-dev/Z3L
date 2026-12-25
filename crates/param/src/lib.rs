@@ -1322,6 +1322,18 @@ fn triangulate_profile_loop(points: &[DVec2]) -> Result<Vec<[u32; 3]>, ParamErro
     Ok(triangles)
 }
 
+/// Checks that a panel's end profiles compile into a body, without a kernel or a machining plan.
+///
+/// Diagnostics call this so a refused profile is reported beside the panel instead of making the
+/// panel disappear from the scene (X176, X177).
+pub fn validate_profile_body(panel: &Panel, geometry: &PanelGeometry) -> Result<(), ParamError> {
+    let profiles = panel.edge_profiles();
+    if profiles.is_empty() {
+        return Ok(());
+    }
+    build_profile_body(panel, profiles, geometry).map(|_| ())
+}
+
 /// Builds the panel body with sampled roundovers on its profiled main-contour pieces.
 ///
 /// The body is a stacked cross-section mesh: each height offsets every boundary piece by the inset

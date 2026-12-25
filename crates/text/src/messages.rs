@@ -765,6 +765,8 @@ messages! {
     ProfileCutout = ["Cutout {}", "Вырез {}"],
     ProfileRadiiSummary = ["Top {} mm · bottom {} mm", "Верх {} мм · низ {} мм"],
     ProfileShift = ["Shift", "Сдвиг"],
+    ProfileShiftFaceA = ["Face A (top radius only)", "Грань A (только верхний радиус)"],
+    ProfileShiftFaceB = ["Face B (bottom radius only)", "Грань B (только нижний радиус)"],
     ProfileOffset = ["Offset", "Смещение"],
     ProfileLength = ["Length", "Длина"],
     ProfileFinish = ["Section", "Секция"],
@@ -858,6 +860,10 @@ messages! {
     DiagMillingMissesOutline = [
         "Machining {} runs {} inside the outline, further than the cutter reaches ({}), so the band outside it would come free.",
         "Обработка {} идёт на {} внутрь контура, дальше вылета фрезы ({}), поэтому наружная полоса отделится."
+    ],
+    DiagProfileNotBuildable = [
+        "The panel's end profile cannot be built; check its radii, shift and target.",
+        "Профиль торца панели не может быть построен; проверьте радиусы, сдвиг и цель."
     ],
     DiagCutterMissing = [
         "Machining {} names cutter {}, which the catalogue no longer carries; the {} offset it was to run at is not cut.",

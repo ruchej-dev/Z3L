@@ -1285,6 +1285,7 @@ fn issue(diagnostic: &PanelDiagnostic) -> Value {
         | PanelDiagnostic::CoreRemoved
         | PanelDiagnostic::CoreDisconnected => None,
         PanelDiagnostic::MissingMaterial { material } => Some(material.to_string()),
+        PanelDiagnostic::ProfileNotBuildable { target } => Some(target.to_string()),
         PanelDiagnostic::MissingBandingMaterial { edge, .. } => Some(edge.get().to_string()),
         PanelDiagnostic::MissingCornerBandingMaterial { corner, .. } => Some(corner.get().to_string()),
         PanelDiagnostic::MissingRingBandingMaterial { segment, .. } => Some(segment.get().to_string()),
@@ -1330,6 +1331,7 @@ const fn diagnostic_code(diagnostic: &PanelDiagnostic) -> &'static str {
         PanelDiagnostic::BlindDepthNotLessThanThickness { .. } => "blind_depth_not_less_than_thickness",
         PanelDiagnostic::MissingCutter { .. } => "missing_cutter",
         PanelDiagnostic::MillingMissesOutline { .. } => "milling_misses_outline",
+        PanelDiagnostic::ProfileNotBuildable { .. } => "profile_not_buildable",
     }
 }
 
