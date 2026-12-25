@@ -15,11 +15,13 @@
 //! commits that same distance, so a drag is one undo entry and the preview is not a promise the
 //! command breaks.
 //!
-//! The two tools are held differently (N22, N24, ADR 0147, ADR 0151). The free `Move` keeps its three
-//! arrows: a press on a handle and the release are one drag, and the pointer's own micrometre
-//! distance is snapped to nothing at all. Handles keep a constant screen length, and an axis
-//! within about ten degrees of the view direction is not drawn, because its projected direction is
-//! unstable and a pointer drag would move it by metres.
+//! The two tools are held differently (N22, N24, ADR 0147, ADR 0151). The free `Move` draws three
+//! arrows, a round centre handle and a square between each pair of axes (U263): a press on a handle
+//! and the release are one drag, the arrows travel along one axis, each square in its two-axis
+//! plane and the centre in the camera-facing plane through the pivot, with the pointer's own
+//! distance rounded only by the workspace's move step. Handles keep a constant screen length, and
+//! an axis within about ten degrees of the view direction is not drawn, because its projected
+//! direction is unstable and a pointer drag would move it by metres.
 //!
 //! Both tools stop at a neighbour, and both stop for one reason: contact is the document's rule, and
 //! the write refuses what a drag would have crossed, so a piece stops at a face instead of reaching a
@@ -52,9 +54,9 @@ use crate::contact_gizmo::{PlaneOverlaySpec, PlaneOverlayStyle};
 use crate::contact_mate::{self, MateCandidate, MateKey};
 
 use crate::gizmo_math::{
-    Axis, AxisFrame, CarryPlane, ContactPlaceCommit, HandleSpec, MoveKind, MoveTarget, PlacementChange,
-    PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, hit_axis, named_axis, on_step,
-    paint_axis_handles, planar, ray_to, screen_point, stop_text, travel_frame,
+    Axis, AxisFrame, CarryPlane, ContactPlaceCommit, HandleSpec, MoveHandle, MoveKind, MoveTarget, PlacementChange,
+    PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, hit_move_handle, named_axis,
+    on_step, paint_move_handles, planar, plane_point, ray_to, screen_point, stop_text, travel_frame,
 };
 
 /// The smallest travel, in points, that names an axis.
@@ -66,9 +68,9 @@ const NAMING_TRAVEL: f32 = 4.0;
 /// How a hand holds the piece a drag moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
-    /// The free move holds one arrow with the primary button: the axis is known at the press and the
-    /// release commits the distance under the pointer.
-    Handle(Axis),
+    /// The free move holds one handle with the primary button: which arrow, plane square or the
+    /// centre is known at the press and the release commits the delta under the pointer.
+    Handle(MoveHandle),
     /// The object move holds nothing: a click took the piece, the pointer carries it, and the
     /// next click puts it down (ADR 0151).
     Following {
@@ -161,8 +163,16 @@ impl Hold {
     /// The axis this hold moves along, while it has one.
     fn axis(self) -> Option<Axis> {
         match self {
-            Self::Handle(axis) => Some(axis),
+            Self::Handle(handle) => handle.axis(),
             Self::Following { axis, .. } => axis,
+        }
+    }
+
+    /// The free-move handle this hold grabbed, when it holds one.
+    fn handle(self) -> Option<MoveHandle> {
+        match self {
+            Self::Handle(handle) => Some(handle),
+            Self::Following { .. } => None,
         }
     }
 
@@ -200,6 +210,10 @@ struct Drag {
     /// the piece keeps the distance it already has and the camera never drags it along (N25). A
     /// multi-axis carry reads the hand's bond from [`Hand::offset`] instead, on its own plane.
     start_parameter: f64,
+    /// The world point where the press met the plane of a centre or plane handle (U263).
+    start_hit: DVec3,
+    /// The normal of the plane a centre or plane handle drags on, captured at the press (U263).
+    plane_normal: DVec3,
     delta: DVec3,
     /// A jump the hand is asking for, and how long it has been asking.
     ///
@@ -281,7 +295,7 @@ struct Rehost {
 #[derive(Debug, Default)]
 pub(crate) struct TranslateGizmo {
     drag: Option<Drag>,
-    hover: Option<Axis>,
+    hover: Option<MoveHandle>,
     consumed_click: bool,
     /// Where a click took a piece, until the next frame builds the hold from it.
     ///
@@ -501,6 +515,18 @@ impl TranslateGizmo {
         ]
     }
 
+    /// The free-move handle under the pointer this frame, for tests (U263).
+    #[cfg(test)]
+    pub(crate) fn hover_handle(&self) -> Option<MoveHandle> {
+        self.hover
+    }
+
+    /// The free-move handle being dragged this frame, for tests (U263).
+    #[cfg(test)]
+    pub(crate) fn active_handle(&self) -> Option<MoveHandle> {
+        self.drag.as_ref().and_then(|drag| drag.hold.handle())
+    }
+
     /// The world axis of the drag in progress, if any.
     ///
     /// A one-axis carry has none until the hand's travel names one, which is why the exact-distance
@@ -597,7 +623,7 @@ impl TranslateGizmo {
         self.consumed_click = false;
         let outcome = if let Some(drag) = self.drag.take() {
             match drag.hold {
-                Hold::Handle(axis) => self.continue_handle(ui, viewport, target, drag, axis, pinned),
+                Hold::Handle(handle) => self.continue_handle(ui, viewport, target, drag, handle, pinned),
                 Hold::Following { .. } => {
                     self.continue_follow(ui, response, viewport, target, drag, pinned, lang, place_on_enter)
                 }
@@ -611,8 +637,8 @@ impl TranslateGizmo {
         outcome
     }
 
-    /// Carries on a held handle: the pointer's distance along the axis, cut by the rule, and the
-    /// release is the commit.
+    /// Carries on a held handle: the pointer's distance along the axis, or its point on the plane
+    /// of a centre/plane handle, cut by the rule, and the release is the commit.
     #[allow(clippy::too_many_arguments)]
     fn continue_handle(
         &mut self,
@@ -620,7 +646,7 @@ impl TranslateGizmo {
         viewport: egui::Rect,
         target: Target<'_>,
         mut drag: Drag,
-        axis: Axis,
+        handle: MoveHandle,
         pinned: Option<f64>,
     ) -> Result<Option<PlacementCommit>, String> {
         let (pointer, down, escape) = ui.input(|input| {
@@ -632,48 +658,108 @@ impl TranslateGizmo {
             self.consumed_click = true;
             return Ok(None);
         }
-        let (distance, capture) = match pinned {
-            // A typed distance is the maker's own number, so no snap moves it.
-            Some(pinned) => (pinned.is_finite().then_some(pinned), None),
-            None => pointer
-                .and_then(|pointer| {
-                    ray_to(pointer, viewport, target.camera)
-                        .closest_parameter_on_line(drag.start_origin, drag.frame.axis(axis))
-                })
-                .map(|parameter| {
-                    let scalar = (parameter - drag.start_parameter).clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM);
-                    constrained_distance(drag.rule.as_ref(), axis, scalar, target.step)
-                })
-                .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
-        };
-        if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            let raw = drag.frame.axis(axis) * distance;
-            if let Some(bound) = drag.bound {
-                let normal_part = raw.dot(bound.face_world);
-                let projected = project_onto_plane(raw, bound.face_world);
-                drag.lift_attempt =
-                    projected.length() <= 1.0e-6 && normal_part.abs() > model::CONTACT_PLANE_TOLERANCE_MM;
-                drag.delta = projected;
-                drag.capture = None;
-            } else {
-                drag.delta = raw;
-                drag.capture = capture;
-                drag.lift_attempt = false;
+        match handle {
+            MoveHandle::Axis(axis) => {
+                let (distance, capture) = match pinned {
+                    // A typed distance is the maker's own number, so no snap moves it.
+                    Some(pinned) => (pinned.is_finite().then_some(pinned), None),
+                    None => pointer
+                        .and_then(|pointer| {
+                            ray_to(pointer, viewport, target.camera)
+                                .closest_parameter_on_line(drag.start_origin, drag.frame.axis(axis))
+                        })
+                        .map(|parameter| {
+                            let scalar = (parameter - drag.start_parameter).clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM);
+                            constrained_distance(drag.rule.as_ref(), axis, scalar, target.step)
+                        })
+                        .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
+                };
+                if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
+                    let raw = drag.frame.axis(axis) * distance;
+                    if let Some(bound) = drag.bound {
+                        let normal_part = raw.dot(bound.face_world);
+                        let projected = project_onto_plane(raw, bound.face_world);
+                        drag.lift_attempt =
+                            projected.length() <= 1.0e-6 && normal_part.abs() > model::CONTACT_PLANE_TOLERANCE_MM;
+                        drag.delta = projected;
+                        drag.capture = None;
+                    } else {
+                        drag.delta = raw;
+                        drag.capture = capture;
+                        drag.lift_attempt = false;
+                    }
+                    // The held drag's one-axis line: the piece, the cursor, the distance the rule
+                    // allowed and the surface a snap landed it on (ADR 0168).
+                    log::debug!(
+                        target: "z3l::move",
+                        "drag node={:?} axis={:?} piece=({:.3},{:.3},{:.3}) cursor={} distance={:.3} capture={:?}",
+                        drag.node,
+                        axis,
+                        drag.start_origin.x + drag.delta.x,
+                        drag.start_origin.y + drag.delta.y,
+                        drag.start_origin.z + drag.delta.z,
+                        pointer.map_or_else(|| "none".to_owned(), |at| format!("({:.1},{:.1})", at.x, at.y)),
+                        distance,
+                        capture.map(|capture| (capture.surface, capture.at_mm)),
+                    );
+                }
             }
-            // The held drag's one-axis line: the piece, the cursor, the distance the rule allowed
-            // and the surface a snap landed it on (ADR 0168).
-            log::debug!(
-                target: "z3l::move",
-                "drag node={:?} axis={:?} piece=({:.3},{:.3},{:.3}) cursor={} distance={:.3} capture={:?}",
-                drag.node,
-                axis,
-                drag.start_origin.x + drag.delta.x,
-                drag.start_origin.y + drag.delta.y,
-                drag.start_origin.z + drag.delta.z,
-                pointer.map_or_else(|| "none".to_owned(), |at| format!("({:.1},{:.1})", at.x, at.y)),
-                distance,
-                capture.map(|capture| (capture.surface, capture.at_mm)),
-            );
+            other => {
+                if let Some(pointer) = pointer
+                    && let Some(hit) =
+                        plane_point(pointer, viewport, target.camera, drag.start_origin, drag.plane_normal)
+                {
+                    let raw = bounded(hit - drag.start_hit);
+                    let axes = match other {
+                        MoveHandle::Plane(normal) => {
+                            let (first, second) = normal.plane_pair();
+                            let mut axes = [false; 3];
+                            if let Some(slot) = axes.get_mut(first.index()) {
+                                *slot = true;
+                            }
+                            if let Some(slot) = axes.get_mut(second.index()) {
+                                *slot = true;
+                            }
+                            axes
+                        }
+                        _ => target.move_kind.axes(target.project, target.selection),
+                    };
+                    let snapped = snap_axes(drag.frame, raw, axes, target.step);
+                    let proposed = if let Some(bound) = drag.bound {
+                        let normal_part = snapped.dot(bound.face_world);
+                        let projected = project_onto_plane(snapped, bound.face_world);
+                        drag.lift_attempt =
+                            projected.length() <= 1.0e-6 && normal_part.abs() > model::CONTACT_PLANE_TOLERANCE_MM;
+                        projected
+                    } else {
+                        drag.lift_attempt = false;
+                        snapped
+                    };
+                    let delta = match drag.rule.as_ref() {
+                        Some(rule) => {
+                            let limits = rule.limits_from(drag.delta, proposed);
+                            DVec3::new(limits[0].distance_mm, limits[1].distance_mm, limits[2].distance_mm)
+                        }
+                        None => proposed,
+                    };
+                    drag.delta = delta;
+                    drag.capture = None;
+                    log::debug!(
+                        target: "z3l::move",
+                        "drag node={:?} handle={:?} piece=({:.3},{:.3},{:.3}) cursor=({:.1},{:.1}) delta=({:.3},{:.3},{:.3})",
+                        drag.node,
+                        other,
+                        drag.start_origin.x + drag.delta.x,
+                        drag.start_origin.y + drag.delta.y,
+                        drag.start_origin.z + drag.delta.z,
+                        pointer.x,
+                        pointer.y,
+                        drag.delta.x,
+                        drag.delta.y,
+                        drag.delta.z,
+                    );
+                }
+            }
         }
         if !down {
             self.consumed_click = true;
@@ -1248,6 +1334,8 @@ impl TranslateGizmo {
                 targets: targets.to_vec(),
                 start_origin: origin_world,
                 start_parameter: 0.0,
+                start_hit: origin_world,
+                plane_normal: DVec3::ZERO,
                 delta: DVec3::ZERO,
                 jump: None,
                 asked: DVec3::ZERO,
@@ -1271,18 +1359,37 @@ impl TranslateGizmo {
         let frame = target.move_frame();
         let spec =
             HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame };
-        let Some(axis) = hit_axis(target.camera, viewport, origin_world, pointer, spec) else {
+        let Some(handle) = hit_move_handle(target.camera, viewport, origin_world, pointer, spec) else {
             return Ok(None);
         };
-        self.hover = Some(axis);
+        self.hover = Some(handle);
         if !ui.input(|input| input.pointer.primary_pressed()) {
             return Ok(None);
         }
 
-        let Some(parameter) =
-            ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, frame.axis(axis))
-        else {
-            return Ok(None);
+        let (parameter, start_hit, plane_normal) = match handle {
+            MoveHandle::Axis(axis) => {
+                let Some(parameter) =
+                    ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, frame.axis(axis))
+                else {
+                    return Ok(None);
+                };
+                (parameter, origin_world, frame.axis(axis))
+            }
+            MoveHandle::Centre => {
+                let normal = target.camera.forward();
+                let Some(hit) = plane_point(pointer, viewport, target.camera, origin_world, normal) else {
+                    return Ok(None);
+                };
+                (0.0, hit, normal)
+            }
+            MoveHandle::Plane(normal_axis) => {
+                let normal = frame.axis(normal_axis);
+                let Some(hit) = plane_point(pointer, viewport, target.camera, origin_world, normal) else {
+                    return Ok(None);
+                };
+                (0.0, hit, normal)
+            }
         };
 
         let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
@@ -1324,7 +1431,7 @@ impl TranslateGizmo {
         };
         self.drag = Some(Drag {
             node: anchor.node,
-            hold: Hold::Handle(axis),
+            hold: Hold::Handle(handle),
             frame,
             rule,
             measured,
@@ -1333,6 +1440,8 @@ impl TranslateGizmo {
             targets: targets.to_vec(),
             start_origin: origin_world,
             start_parameter: parameter,
+            start_hit,
+            plane_normal,
             delta: DVec3::ZERO,
             jump: None,
             asked: DVec3::ZERO,
@@ -1373,13 +1482,13 @@ impl TranslateGizmo {
         // A drag keeps the frame it was taken in, so the arrow under the hand does not jump when the
         // window's switch is pressed mid-gesture.
         let frame = self.drag.as_ref().map_or_else(|| target.move_frame(), |drag| drag.frame);
-        paint_axis_handles(
+        paint_move_handles(
             ui,
             viewport,
             target.camera,
             origin_world,
             self.hover,
-            self.drag.as_ref().and_then(|drag| drag.hold.axis()),
+            self.drag.as_ref().and_then(|drag| drag.hold.handle()),
             HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame },
         );
     }
@@ -1619,6 +1728,20 @@ fn settled_carry(
     let (held, age) = pending.unwrap_or((previous, 0.0));
     let age = if age.is_finite() { age + dt } else { dt };
     if age >= JUMP_HOLD { (asked, None) } else { (held, Some((held, age))) }
+}
+
+/// The carried delta rounded on each allowed frame axis to the workspace's move step (U263).
+fn snap_axes(frame: AxisFrame, delta: DVec3, axes: [bool; 3], step: Length) -> DVec3 {
+    let step_mm = step.millimetres_f64();
+    let mut out = DVec3::ZERO;
+    for axis in Axis::ALL {
+        if !axes.get(axis.index()).copied().unwrap_or(false) {
+            continue;
+        }
+        let component = frame.component(axis, delta);
+        out += frame.axis(axis) * on_step(component, step_mm);
+    }
+    out
 }
 
 /// The distance a drag may travel, and the surface it landed on: the pointer's own distance, cut by

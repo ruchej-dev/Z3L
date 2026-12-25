@@ -1949,6 +1949,19 @@ fn handle_point_in(
         .find(|(at, _)| rect.contains(*at))
 }
 
+/// The projected shape of one free-move handle on `node`, in the world frame.
+fn move_handle_shape(harness: &Harness, node: Id, handle: gizmo_math::MoveHandle) -> gizmo_math::MoveHandleShape {
+    let pivot = harness.app.tabs.active().session.project().pivot_world(node).expect("a pivot");
+    let rect = harness.scene();
+    let camera = harness.camera();
+    let length = harness.app.settings.gizmo.handle_length();
+    let spec = gizmo_math::HandleSpec { axes: gizmo_math::ALL_AXES, length, frame: gizmo_math::AxisFrame::WORLD };
+    gizmo_math::move_handle_shapes(camera, rect, pivot, spec)
+        .into_iter()
+        .find(|shape| shape.handle == handle)
+        .unwrap_or_else(|| panic!("the free move draws {handle:?}"))
+}
+
 /// A cube 300 mm on a side at the origin, turned about Z and X, in an empty scene.
 ///
 /// The turn is what makes the piece's axes differ from the world's: none of its three coincides
@@ -2515,6 +2528,186 @@ fn a_transform_drag_cancelled_with_escape_returns_to_select() {
     harness.settle();
     assert_eq!(harness.revision(), revision, "the cancelled drag wrote no document");
     assert_eq!(harness.app.tabs.active().can_undo(), undo, "and left no undo entry");
+}
+
+#[test]
+fn the_free_move_centre_handle_drags_on_the_view_plane_in_one_undo_entry() {
+    // U263: pressing the centre handle carries the piece in the camera-facing plane through the
+    // pivot, writes nothing before the release, and lands the previewed delta in one undo entry.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-free-centre", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    harness.app.settings.snaps.move_step_mm = 0;
+
+    let shape = move_handle_shape(&harness, panel, gizmo_math::MoveHandle::Centre);
+    let camera = harness.camera();
+    let rect = harness.scene();
+    let pivot = harness.app.tabs.active().session.project().pivot_world(panel).expect("a pivot");
+    let normal = camera.forward();
+    let start =
+        gizmo_math::plane_point(shape.point, rect, camera, pivot, normal).expect("the press meets the view plane");
+    let want = camera.right() * 42.0 + camera.up() * 28.0;
+    let target = gizmo_math::screen_point(camera, rect, start + want).expect("the target is on screen");
+    let before =
+        harness.app.tabs.active().session.project().world_placement(panel).expect("the panel placement").translation();
+    let revision = harness.revision();
+
+    harness.drag(shape.point, target - shape.point, egui::PointerButton::Primary);
+
+    assert_eq!(harness.revision().get(), revision.get() + 1, "the centre drag is one placement");
+    let after =
+        harness.app.tabs.active().session.project().world_placement(panel).expect("the moved panel").translation();
+    let delta = after - before;
+    assert!((delta - want).length() < 0.2, "the centre followed the view plane: {delta:?} vs {want:?}");
+    assert!(delta.dot(normal).abs() < 0.2, "the centre stayed on the screen plane: {}", delta.dot(normal));
+    let session = &mut harness.app.tabs.active_mut().session;
+    session.undo().expect("one undo reverses the drag");
+    assert_eq!(
+        session.project().world_placement(panel).expect("the restored panel").translation(),
+        before,
+        "one undo restores the placement"
+    );
+    assert!(!session.can_undo(), "the drag left exactly one undo entry");
+}
+
+#[test]
+fn each_free_move_plane_square_drags_on_its_two_axes_in_one_undo_entry() {
+    // U263: the square between each pair of axes constrains the drag to those two axes, keeps the
+    // normal component zero, and commits the same one placement in one undo entry.
+    for normal in gizmo_math::Axis::ALL {
+        let (session, panel) = one_wide_panel();
+        let mut harness = Harness::with_session(&format!("frame-free-plane-{normal:?}"), session);
+        harness.settle();
+        harness.app.tabs.active_mut().frame_all();
+        harness.settle();
+        harness.app.tabs.active_mut().editor.select_node(Some(panel));
+        harness.settle();
+        harness.press(egui::Key::W, egui::Modifiers::NONE);
+        harness.app.settings.snaps.move_step_mm = 0;
+
+        let shape = move_handle_shape(&harness, panel, gizmo_math::MoveHandle::Plane(normal));
+        let camera = harness.camera();
+        let rect = harness.scene();
+        let pivot = harness.app.tabs.active().session.project().pivot_world(panel).expect("a pivot");
+        let axis = normal.direction();
+        let (first, second) = normal.plane_pair();
+        let want = first.direction() * 38.0 + second.direction() * 24.0;
+        let start = gizmo_math::plane_point(shape.point, rect, camera, pivot, axis).expect("the press meets the plane");
+        let target = gizmo_math::screen_point(camera, rect, start + want).expect("the target is on screen");
+        let before = harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .world_placement(panel)
+            .expect("the panel placement")
+            .translation();
+        let revision = harness.revision();
+
+        harness.drag(shape.point, target - shape.point, egui::PointerButton::Primary);
+
+        assert_eq!(harness.revision().get(), revision.get() + 1, "the {normal:?} plane square is one placement");
+        let after =
+            harness.app.tabs.active().session.project().world_placement(panel).expect("the moved panel").translation();
+        let delta = after - before;
+        assert!((delta - want).length() < 0.2, "the {normal:?} square moved on its two axes: {delta:?} vs {want:?}");
+        assert!(
+            delta.dot(axis).abs() < 0.2,
+            "the {normal:?} square did not move along its normal: {}",
+            delta.dot(axis)
+        );
+        let session = &mut harness.app.tabs.active_mut().session;
+        session.undo().expect("one undo reverses the drag");
+        assert_eq!(
+            session.project().world_placement(panel).expect("the restored panel").translation(),
+            before,
+            "one undo restores the {normal:?} plane drag"
+        );
+        assert!(!session.can_undo(), "the {normal:?} plane drag left one undo entry");
+    }
+}
+
+#[test]
+fn the_free_move_plane_handle_hover_active_escape_and_step_snap_are_distinct() {
+    // U263: hover names the plane under the pointer without changing the document, a press makes
+    // the same handle active, Escape cancels that drag, and the workspace move step still rounds
+    // the two in-plane axes on a later drag.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-free-plane-states", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    let revision = harness.revision();
+    let shape = move_handle_shape(&harness, panel, gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Z));
+
+    harness.hover(shape.point);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(
+            document.translate_gizmo.hover_handle(),
+            Some(gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Z)),
+            "the pointer names the plane square under it"
+        );
+        assert_eq!(document.translate_gizmo.active_handle(), None, "hover is not a drag");
+    }
+    assert_eq!(harness.revision(), revision, "hover writes nothing");
+
+    harness.press_at(shape.point, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(shape.point + egui::vec2(18.0, -12.0))]);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(
+            document.translate_gizmo.active_handle(),
+            Some(gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Z)),
+            "the press makes the plane handle active"
+        );
+        assert!(document.translate_gizmo.is_dragging(), "the handle drag is in progress");
+    }
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Select, "Escape cancels the handle drag and the mode");
+    assert!(!harness.app.tabs.active().translate_gizmo.is_dragging(), "the handle drag ended");
+    harness.release_at(shape.point + egui::vec2(18.0, -12.0), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "the cancelled drag wrote nothing");
+    assert!(!harness.app.tabs.active().session.can_undo(), "and left no undo entry");
+
+    // A fresh drag with the workspace move step set lands both in-plane axes on whole steps.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-free-plane-snap", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    harness.app.settings.snaps.move_step_mm = 5;
+    let shape = move_handle_shape(&harness, panel, gizmo_math::MoveHandle::Plane(gizmo_math::Axis::Z));
+    let camera = harness.camera();
+    let rect = harness.scene();
+    let pivot = harness.app.tabs.active().session.project().pivot_world(panel).expect("a pivot");
+    let start = gizmo_math::plane_point(shape.point, rect, camera, pivot, geom::DVec3::Z)
+        .expect("the press meets the XY plane");
+    let want = geom::DVec3::new(43.0, 32.0, 0.0);
+    let target = gizmo_math::screen_point(camera, rect, start + want).expect("the target is on screen");
+    let before =
+        harness.app.tabs.active().session.project().world_placement(panel).expect("the panel placement").translation();
+    harness.drag(shape.point, target - shape.point, egui::PointerButton::Primary);
+    let after =
+        harness.app.tabs.active().session.project().world_placement(panel).expect("the moved panel").translation();
+    let delta = after - before;
+    assert!(
+        (delta.x - 45.0).abs() < 0.2 && (delta.y - 30.0).abs() < 0.2 && delta.z.abs() < 0.2,
+        "the 5 mm step rounds the two in-plane axes: {delta:?}"
+    );
 }
 
 #[test]

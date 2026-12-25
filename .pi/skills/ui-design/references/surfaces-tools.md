@@ -42,7 +42,11 @@ the document allows (ADR 0147); a single contact-bound item slides in its host f
 there as one `node.contact.place` , while a free-move lift is refused with the `OffPlane` sentence (H5, ADR 0369); Move/Rotate's `Consider contact planes`
 switch gates scored candidate pairs with 28 % hysteresis, Tab/Shift+Tab and marker cycling, depth-tested active/source/other-candidate outlines and a status
 sentence naming the chosen body and plane; a free body magnetically snaps to a nearby opposing target plane within the 15° cone, highlights both planes and
-names the target (U217, ADR 0385)
+names the target (U217, ADR 0385); since U263 the free move also draws a round centre handle at the pivot and
+one small square between each pair of axes (`MoveHandle::{Axis,Centre,Plane}`, `move_handle_shapes`, `hit_move_handle`, `paint_move_handles` in
+`app/src/gizmo_math.rs`): pressing the centre moves in the camera-facing plane through the pivot, each square moves on its two frame axes, arrows keep the
+single-axis drag and the exact-distance plates, both step-snap through `on_step` and commit one `node.placement.set_many`; hover lifts the handle ink
+toward `theme::text`, the active handle takes `theme::accent` and fades the others, and both themes keep distinct readable inks
 
 ## Scene icons (camera, light) and picking
 

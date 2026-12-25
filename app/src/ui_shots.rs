@@ -3693,6 +3693,63 @@ fn gizmo_picture(
     Ok(Picture { width: size[0], height: size[1], rgba })
 }
 
+/// Draws one selected sample panel in the free move, optionally hovering the XY plane square, in
+/// one theme variant. Used by the U263 both-theme shots of the centre and plane handles.
+fn gizmo_move_handles_picture(
+    render_state: &egui_wgpu::RenderState,
+    variant: ThemeChoice,
+    hover: bool,
+    path: &Path,
+) -> Result<Picture, String> {
+    let theme_name = match variant {
+        ThemeChoice::Light => "light",
+        ThemeChoice::Dark | ThemeChoice::System => "dark",
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots")
+        .join(format!("gizmo-move-handles-{theme_name}-{}.json", if hover { "hover" } else { "rest" }));
+    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let mut settings = Settings::default();
+    settings.appearance.theme = variant;
+    let handle_length = settings.gizmo.handle_length();
+    let mut app =
+        App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the application builds");
+    app.shell.mode = crate::TransformMode::Move;
+    let node = model::Id::new(2).ok_or_else(|| "the sample shelf has no id".to_owned())?;
+    app.tabs.active_mut().editor.select_node(Some(node));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, render_state, screen);
+    if hover {
+        let document = app.tabs.active();
+        let rect = document.scene_rect().ok_or_else(|| "the frame has no scene rectangle".to_owned())?;
+        let camera = document.camera();
+        let pivot = document
+            .session
+            .project()
+            .pivot_world(node)
+            .ok_or_else(|| "the selected sample shelf has no pivot".to_owned())?;
+        let spec = crate::gizmo_math::HandleSpec {
+            axes: crate::gizmo_math::ALL_AXES,
+            length: handle_length,
+            frame: crate::gizmo_math::AxisFrame::WORLD,
+        };
+        let at = crate::gizmo_math::move_handle_shapes(camera, rect, pivot, spec)
+            .into_iter()
+            .find(|shape| shape.handle == crate::gizmo_math::MoveHandle::Plane(crate::gizmo_math::Axis::Z))
+            .map(|shape| shape.point)
+            .ok_or_else(|| "the XY plane square is not drawn".to_owned())?;
+        let _ = run_frame(&mut app, &ctx, render_state, screen, vec![egui::Event::PointerMoved(at)]);
+    }
+    let jobs = settle(&mut app, &ctx, render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(render_state, &jobs, size, pixels_per_point)?;
+    app.tabs.active_mut().release_target();
+    testkit::write_png(path, size[0], size[1], &rgba).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Picture { width: size[0], height: size[1], rgba })
+}
+
 /// Draws the smallest and the largest transform gizmo into four pictures.
 ///
 /// The handles are shot in Move mode and the rings in Rotate mode, at both ends of each range, so a
@@ -3753,6 +3810,44 @@ fn the_gizmo_sizes_are_painted_offscreen() {
         large_ring.differing_pixels(&small_ring)
     );
     println!("the small and the large gizmo are in {}", directory.display());
+}
+
+/// Draws the U263 free-move centre and plane-square handles in both themes, at rest and with the
+/// XY plane square hovered, into four pictures.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/gizmo-move-handles-{dark,light}{,-hover}.png"]
+fn the_free_move_centre_and_plane_handles_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let rest = gizmo_move_handles_picture(
+            &render_state,
+            variant,
+            false,
+            &directory.join(format!("gizmo-move-handles-{name}.png")),
+        )
+        .expect("the resting handles render");
+        let hover = gizmo_move_handles_picture(
+            &render_state,
+            variant,
+            true,
+            &directory.join(format!("gizmo-move-handles-{name}-hover.png")),
+        )
+        .expect("the hovered handles render");
+        assert!(!rest.is_flat() && !hover.is_flat(), "{name}: the handles draw more than one colour");
+        assert!(
+            hover.differing_pixels(&rest) > 100,
+            "{name}: the hover reaches the pixels: {} differ",
+            hover.differing_pixels(&rest)
+        );
+    }
+    println!("the free-move handles are in {}", directory.display());
 }
 
 /// A root and one empty product of `600 x 560 x 720` millimetres, the void a fill needs.
