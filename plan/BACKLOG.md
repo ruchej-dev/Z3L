@@ -47,18 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y91** Pipeline/pipeline cache против холодного старта 143 с CPU
-  Why: первый прогон Z3L на холодном кэше показал 143.5 с CPU на компиляцию шейдера/пайплайна —
-   это заметная часть времени и плохой UX.
-  Shape: включить `Features::PIPELINE_CACHE` (Vulkan), создать `PipelineCache` через
-   `create_pipeline_cache` (unsafe, `fallback=true`), передать в compute pipelines, сохранять
-   `get_data()` blob в настройках с ключом (adapter/vendor/device, backend, driver, wgpu
-   версия, build id шейдера); игнорировать несовместимый/битый cache; замерить
-   Naga/валидацию/драйвер/ первый submit; тесты fallback без cache и инвалидации при смене
-   ключа; не хранить секреты.
-  Done: повторный запуск не тратит холодные 143 с CPU (насколько позволяет драйвер),
-   несовместимый кэш безопасно игнорируется; тесты зелёные; выигрыш измерен.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs`
 - `[ ]` **Y92** Самостоятельный CPU path tracer backend
   Why: требование владельца — сохранить CPU-рендеринг как отдельный вариант (это не software
    BVH в WGSL) и заложить работу без RT/GPU; сейчас `crates/final` — GPU-трассировщик.
@@ -94,6 +82,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y91** Pipeline/pipeline cache против холодного старта 143 с CPU
+  Why: первый прогон Z3L на холодном кэше показал 143.5 с CPU на компиляцию шейдера/пайплайна —
+   это заметная часть времени и плохой UX.
+  Shape: включить `Features::PIPELINE_CACHE` (Vulkan), создать `PipelineCache` через
+   `create_pipeline_cache` (unsafe, `fallback=true`), передать в compute pipelines, сохранять
+   `get_data()` blob в настройках с ключом (adapter/vendor/device, backend, driver, wgpu
+   версия, build id шейдера); игнорировать несовместимый/битый cache; замерить
+   Naga/валидацию/драйвер/ первый submit; тесты fallback без cache и инвалидации при смене
+   ключа; не хранить секреты.
+  Done: повторный запуск не тратит холодные 143 с CPU (насколько позволяет драйвер),
+   несовместимый кэш безопасно игнорируется; тесты зелёные; выигрыш измерен.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/cli/render.rs,crates/final/src/device_tests.rs` — `a47f7e8`
 
 - `[x]` **Y90** Light Tree / один источник на вершину вместо обхода всех классов
   Why: на каждой вершине сейчас считаются key + point + area + portal + emissive + env (3–4+
