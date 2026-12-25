@@ -156,10 +156,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: CPU backend рендерит ту же сцену/материалы/свет без GPU, результат сопоставим с GPU в
    заданном допуске, есть тесты и замер; выбор backend работает.
   `files: crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs,crates/final/src/ray.rs,crates/final/src/bvh.rs,app/src/cli/render.rs`
-
-## Bugs
-
-## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
    becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
@@ -173,7 +169,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
    refused with the material named; the document carries the card reference, not the card.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
-
 - `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
    by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
@@ -229,6 +224,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    material_picker tests pass after the refactor; ui-rules green; cargo xtask ci --changed
    green; committed in stream/core.
   `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/text/src/messages.rs,crates/catalog/src/view.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
   Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
    cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
