@@ -28,7 +28,7 @@
 //! carry the measurements and the reasoning behind each choice.
 //!
 //! Changes when: what one image costs, how a sample is taken, or what the frame hands over changes.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -60,8 +60,9 @@ pub mod volume;
 pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{
-    Accumulation, BatchReport, DEFAULT_BATCH_TARGET, FINAL_BATCH_TARGET, Freshness, INTERACTIVE_BATCH_TARGET,
-    PROGRESSIVE_BATCH_TARGET, Progress, Snapshot, Snapshots, Tracer, Watch,
+    Accumulation, BatchReport, DEFAULT_BATCH_TARGET, DeviceProbe, FINAL_BATCH_TARGET, Freshness,
+    INTERACTIVE_BATCH_TARGET, OpenedDevice, PROGRESSIVE_BATCH_TARGET, Progress, SmokeHit, Snapshot, Snapshots,
+    TraceBackend, Tracer, Watch, open_device, open_device_with, ray_query_supported, smoke_ray_query,
 };
 pub use image::{
     AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,

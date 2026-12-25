@@ -1233,6 +1233,10 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
 }
 
 /// A device and a queue with no surface behind them, or a sentence that says why there is none.
+///
+/// The adapter is probed for `EXPERIMENTAL_RAY_QUERY`: the device requests it only when offered,
+/// verifies it with a one-triangle ray-query probe, and falls back to a plain software-BVH device
+/// when the feature, the request, or the probe fails (Y83, ADR 0418).
 fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
     // Only a test process takes the inter-process test lock; the product command never waits on it (I11).
     #[cfg(test)]
@@ -1242,8 +1246,10 @@ fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .map_err(|error| CliError::Render(format!("this machine has no device to render with: {error}")))?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(|error| CliError::Render(format!("this machine's device cannot render: {error}")))
+    let opened = r#final::open_device(&adapter)
+        .map_err(|error| CliError::Render(format!("this machine's device cannot render: {error}")))?;
+    log::info!(target: "z3l::render", "final render device: {}", opened.probe.sentence());
+    Ok((opened.device, opened.queue))
 }
 
 /// The sentence a refusal from `final` carries, which is already written for a person.

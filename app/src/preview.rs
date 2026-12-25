@@ -34,12 +34,37 @@ use ui::settings::DEFAULT_CAMERA_SIZE_MM;
 
 use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camera};
 
+/// Configures an egui-wgpu setup to request hardware ray query when the adapter offers it (Y83).
+///
+/// The callback keeps egui's own label, limits and memory hints and only adds
+/// `EXPERIMENTAL_RAY_QUERY` plus the acceleration-structure limits the adapter supports, so a
+/// window device is opened with the same capability probe as a headless render device.
+pub(crate) fn with_ray_query(mut configuration: egui_wgpu::WgpuConfiguration) -> egui_wgpu::WgpuConfiguration {
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+        let base = std::sync::Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let info = adapter.get_info();
+            log::info!(
+                target: "z3l::render",
+                "window device: {} [{:?}, driver {} {}], EXPERIMENTAL_RAY_QUERY supported={}",
+                info.name,
+                info.backend,
+                info.driver,
+                info.driver_info,
+                r#final::ray_query_supported(adapter.features())
+            );
+            r#final::gpu::with_ray_query(adapter, base(adapter))
+        });
+    }
+    configuration
+}
+
 /// A device and a queue with no surface behind them, or the sentence that says why there is none.
 ///
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
 fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
-    let configuration = egui_wgpu::WgpuConfiguration::default();
+    let configuration = with_ray_query(egui_wgpu::WgpuConfiguration::default());
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
         &configuration,

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Final render device creation now probes each GPU for hardware ray-query capability and enables the experimental wgpu feature only where the adapter offers it, behind one audited unsafe block and a one-triangle BLAS/TLAS smoke check; a refusal or failure logs the reason and falls back to a plain software-BVH device, while the software integrator and existing pictures remain unchanged until the RT integrator lands (Y83, ADR 0418).
+
 - The panel card now shows geometry limits and inline mistakes before Apply: profile radii are capped by the panel thickness and a radius sum over it is named in place, corner radius and chamfer limits are derived from the adjacent sides, and cutout, groove, milling and fastener fields state their core, thickness, end and cutter bounds, mark invalid inputs and dispatch nothing until the value is valid (U255).
 
 - The final render reports wall, GPU and CPU time plus build, trace and denoise phases in `z3l render` and per variant in `render-batch` metadata, and a checked-in parity baseline fixes the same 1920x1080, 512-sample, 12-bounce, clamp-10 scene and settings for reproducible Z3L-to-Blender comparison; measured throughput runs 734k to 950k samples/s across 8 to 64 samples (Y82).
