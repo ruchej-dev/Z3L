@@ -24,7 +24,7 @@ use egui::{
     Align, Align2, Button, Context, CursorIcon, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
-use model::ItemId;
+use model::{Bounds, ItemId};
 use text::{Lang, Message};
 use units::Length;
 
@@ -67,6 +67,10 @@ const GRIP_SIZE: f32 = 14.0;
 const GRIP_TARGET: f32 = 24.0;
 /// How far the resize target sits inside the window frame, in points.
 const GRIP_INSET: f32 = 2.0;
+/// The height of the dedicated visual preview block, in points.
+const VISUAL_HEIGHT: f32 = 72.0;
+/// The height the footer row with the Choose button reserves, in points.
+const FOOTER_HEIGHT: f32 = 42.0;
 
 /// The body columns of the picker window: what fits at its inner width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +141,29 @@ pub(crate) struct PickerSwatch {
     pub initial: Option<String>,
 }
 
+/// A hardware part's preview: the box its part document was measured at, when recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HardwarePreview {
+    /// The box the linked part document occupies, when the record states one.
+    pub bounds: Option<Bounds>,
+}
+
+/// The dedicated visual of one record in the preview column: a material sample for a board or
+/// band, a hardware model schematic for a fastener. Tools carry none and show facts alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PickerVisual {
+    /// A board or band material sample: the decor colour, or an initial when it is unknown.
+    Material {
+        /// The fill colour or initial chip to draw large in the sample block.
+        swatch: PickerSwatch,
+    },
+    /// A hardware model preview; `None` when the record names no part document.
+    Hardware {
+        /// The linked part's preview data, or `None` when the record carries no model.
+        model: Option<HardwarePreview>,
+    },
+}
+
 /// One caption and value in the preview column, already in the person's language.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PickerLine {
@@ -151,8 +178,10 @@ pub(crate) struct PickerLine {
 pub(crate) struct PickerPreview {
     /// The record's name, drawn strong at the top.
     pub name: String,
-    /// The colour chip drawn beside the name.
+    /// The colour chip drawn beside the name when the source has no dedicated visual.
     pub swatch: Option<PickerSwatch>,
+    /// The dedicated visual block above the name, when the source has one.
+    pub visual: Option<PickerVisual>,
     /// The facts under the name, in the source's order.
     pub lines: Vec<PickerLine>,
     /// A closing note, such as a plain board or a temporary band.
@@ -469,7 +498,7 @@ impl ItemPicker {
                         }
                         ui.separator();
                     }
-                    let body_height = ui.available_height().max(0.0);
+                    let body_height = (ui.available_height() - FOOTER_HEIGHT).max(0.0);
                     let has_families = !families.is_empty();
                     let layout = columns(inner_width, has_families);
                     let mut rebuild = false;
@@ -551,9 +580,7 @@ impl ItemPicker {
                                 );
                                 ui.separator();
                                 if entered && !rows.is_empty() {
-                                    chosen = preview
-                                        .filter(|id| rows.iter().any(|row| row.id == *id))
-                                        .or_else(|| rows.first().map(|row| row.id));
+                                    chosen = highlighted(preview, self.current, &rows);
                                 }
                                 if rows.is_empty() {
                                     ui.add(
@@ -561,10 +588,7 @@ impl ItemPicker {
                                             .wrap(),
                                     );
                                 } else {
-                                    let highlighted = preview
-                                        .filter(|id| rows.iter().any(|row| row.id == *id))
-                                        .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
-                                        .or_else(|| rows.first().map(|row| row.id));
+                                    let highlighted = highlighted(preview, self.current, &rows);
                                     let remaining = ui.available_height().max(0.0);
                                     ScrollArea::vertical()
                                         .id_salt((words.id, "rows"))
@@ -589,8 +613,11 @@ impl ItemPicker {
                                                 if response.hovered() {
                                                     preview = Some(row.id);
                                                 }
-                                                if response.clicked() {
+                                                if response.double_clicked() {
+                                                    preview = Some(row.id);
                                                     chosen = Some(row.id);
+                                                } else if response.clicked() {
+                                                    preview = Some(row.id);
                                                 }
                                             }
                                         });
@@ -604,20 +631,26 @@ impl ItemPicker {
                                 Layout::top_down(Align::LEFT),
                                 |ui| {
                                     ui.set_width(layout.preview);
-                                    let shown = preview
-                                        .filter(|id| rows.iter().any(|row| row.id == *id))
-                                        .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
-                                        .or_else(|| rows.first().map(|row| row.id));
+                                    let shown = highlighted(preview, self.current, &rows);
                                     let content = shown.and_then(|id| source.preview(catalogue, id, lang));
                                     ScrollArea::vertical()
                                         .id_salt((words.id, "preview"))
                                         .auto_shrink([false, false])
                                         .max_height(body_height)
                                         .show(ui, |ui| {
-                                            show_preview(ui, content.as_ref(), words.preview_empty.text(lang));
+                                            show_preview(ui, content.as_ref(), words.preview_empty.text(lang), lang);
                                         });
                                 },
                             );
+                        }
+                    });
+                    let footer = highlighted(preview, self.current, &rows);
+                    ui.separator();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let button = Button::new(RichText::new(Message::PickerChoose.text(lang)).strong())
+                            .min_size(Vec2::new(90.0, ROW_HEIGHT));
+                        if ui.add_enabled(footer.is_some(), button).clicked() {
+                            chosen = footer;
                         }
                     });
                 });
@@ -673,13 +706,27 @@ impl ItemPicker {
     }
 }
 
-/// Draws the preview column: the highlighted record's own facts, or its empty caption.
-pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: &str) {
+/// The record the view highlights: the chosen preview when still visible, else the current record
+/// when still visible, else the first visible row.
+fn highlighted(preview: Option<ItemId>, current: Option<ItemId>, rows: &[PickerRow]) -> Option<ItemId> {
+    preview
+        .filter(|id| rows.iter().any(|row| row.id == *id))
+        .or_else(|| current.filter(|id| rows.iter().any(|row| row.id == *id)))
+        .or_else(|| rows.first().map(|row| row.id))
+}
+
+/// Draws the preview column: the dedicated visual, then the highlighted record's own facts, or the
+/// column's empty caption.
+pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: &str, lang: Lang) {
     let Some(preview) = preview else {
         ui.add(Label::new(RichText::new(empty).color(theme::text_dim(ui))).wrap());
         return;
     };
-    if let Some(swatch) = &preview.swatch {
+    if let Some(visual) = &preview.visual {
+        show_visual(ui, visual, lang);
+        ui.add_space(6.0);
+    }
+    if let Some(swatch) = preview.swatch.as_ref().filter(|_| preview.visual.is_none()) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             draw_swatch(ui, swatch);
@@ -699,6 +746,103 @@ pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: 
     if let Some(note) = &preview.note {
         ui.add_space(4.0);
         ui.add(Label::new(RichText::new(note.clone()).color(theme::text_dim(ui))).wrap());
+    }
+}
+
+/// Draws the dedicated visual block of a record: a material sample or a hardware model schematic.
+fn show_visual(ui: &mut Ui, visual: &PickerVisual, lang: Lang) {
+    let width = ui.available_width().max(0.0);
+    if width <= 0.0 {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, VISUAL_HEIGHT), Sense::hover());
+    let radius = egui::CornerRadius::same(theme::RADIUS);
+    let painter = ui.painter_at(rect);
+    match visual {
+        PickerVisual::Material { swatch } => {
+            let fill = swatch
+                .fill
+                .map(|[red, green, blue]| egui::Color32::from_rgb(red, green, blue))
+                .unwrap_or_else(|| theme::control(ui));
+            painter.rect_filled(rect, radius, fill);
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::line(ui)), egui::StrokeKind::Inside);
+            if let Some(initial) = &swatch.initial {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    initial,
+                    egui::FontId::proportional(22.0),
+                    theme::text_dim(ui),
+                );
+            }
+        }
+        PickerVisual::Hardware { model } => {
+            painter.rect_filled(rect, radius, theme::control(ui));
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::line(ui)), egui::StrokeKind::Inside);
+            match model {
+                Some(preview) => draw_model_box(&painter, rect.shrink(10.0), preview.bounds, theme::text_dim(ui)),
+                None => {
+                    let inner = rect.shrink(6.0);
+                    painter.rect_stroke(inner, radius, Stroke::new(1.0, theme::line(ui)), egui::StrokeKind::Inside);
+                    let ink = theme::text_dim(ui);
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let galley = painter.layout(
+                        Message::CatalogueNoModel.text(lang).to_owned(),
+                        font,
+                        ink,
+                        inner.width().max(1.0),
+                    );
+                    let pos = inner.center() - galley.size() * 0.5;
+                    painter.galley(pos, galley, ink);
+                }
+            }
+        }
+    }
+}
+
+/// Draws an isometric box schematic of a linked hardware model scaled to fit `rect`; a model file
+/// without recorded bounds is drawn as a unit cube, a truthful placeholder rather than a fake shape.
+fn draw_model_box(painter: &egui::Painter, rect: Rect, bounds: Option<Bounds>, ink: egui::Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let raw = bounds.map(|bounds| bounds.size().map(units::Length::millimetres_f64)).unwrap_or([1.0; 3]);
+    let largest = raw.iter().copied().filter(|value| value.is_finite() && *value > 0.0).fold(0.0, f64::max);
+    let dims =
+        if largest > 0.0 { raw.map(|value| if value.is_finite() { value / largest } else { 1.0 }) } else { [1.0; 3] };
+    let cos30 = 0.866_025_4_f64;
+    let project = |x: f64, z: f64, y: f64| -> (f64, f64) { ((x - z) * cos30, (x + z) * 0.5 - y) };
+    let mut projected = [(0.0_f64, 0.0_f64); 8];
+    for (index, slot) in projected.iter_mut().enumerate() {
+        let x = if index & 1 == 0 { 0.0 } else { dims[0] };
+        let y = if index & 2 == 0 { 0.0 } else { dims[1] };
+        let z = if index & 4 == 0 { 0.0 } else { dims[2] };
+        *slot = project(x, z, y);
+    }
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for (x, y) in projected {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let width = (max_x - min_x).max(1.0e-6);
+    let height = (max_y - min_y).max(1.0e-6);
+    let scale = (f64::from(rect.width()) / width).min(f64::from(rect.height()) / height);
+    let centre = rect.center();
+    let map = |(x, y): (f64, f64)| -> egui::Pos2 {
+        egui::pos2(
+            centre.x + ((x - (min_x + max_x) * 0.5) * scale) as f32,
+            centre.y + ((y - (min_y + max_y) * 0.5) * scale) as f32,
+        )
+    };
+    for first in 0..8usize {
+        for second in (first + 1)..8usize {
+            if (first ^ second).count_ones() != 1 {
+                continue;
+            }
+            painter.line_segment([map(projected[first]), map(projected[second])], Stroke::new(1.0, ink));
+        }
     }
 }
 
@@ -757,6 +901,20 @@ fn draw_swatch(ui: &mut Ui, swatch: &PickerSwatch) -> Response {
         );
     }
     response
+}
+
+/// The colour or initial chip of a decor name: a known decor colour, otherwise the decor's or
+/// record name's first alphanumeric letter. No picture assets.
+pub(crate) fn decor_swatch(decor: Option<&str>, fallback: &str) -> PickerSwatch {
+    if let Some(fill) = decor.and_then(crate::catalogue::decor_colour) {
+        return PickerSwatch { fill: Some(fill), initial: None };
+    }
+    let source = decor.unwrap_or(fallback);
+    let initial = source.chars().find(|letter| letter.is_alphanumeric()).map(|letter| {
+        let mut upper = letter.to_uppercase();
+        upper.next().map_or_else(String::new, |letter| letter.to_string())
+    });
+    PickerSwatch { fill: None, initial }
 }
 
 /// The gap between a caption, its field and a unit, in points.
@@ -1198,7 +1356,14 @@ impl BandingSource {
             lines.push(PickerLine { caption: Message::Colour.text(lang).to_owned(), value: color.clone() });
         }
         let note = band.temporary.then(|| Message::BandingPickerTemporary.text(lang).to_owned());
-        Some(PickerPreview { name: band.name, swatch: None, lines, note })
+        let swatch = decor_swatch(band.color.as_deref(), &band.name);
+        Some(PickerPreview {
+            name: band.name,
+            swatch: Some(swatch.clone()),
+            visual: Some(PickerVisual::Material { swatch }),
+            lines,
+            note,
+        })
     }
 }
 
@@ -1357,7 +1522,7 @@ impl ToolSource {
                 value: angle.to_string(),
             });
         }
-        Some(PickerPreview { name: tool.name, swatch: None, lines, note: None })
+        Some(PickerPreview { name: tool.name, swatch: None, visual: None, lines, note: None })
     }
 }
 
@@ -1468,6 +1633,14 @@ impl FastenerSource {
             },
             PickerLine { caption: Message::PickerRecordId.text(lang).to_owned(), value: id.to_string() },
         ];
+        let model = item.part().map(|part| HardwarePreview { bounds: part.bounds() });
+        lines.push(PickerLine {
+            caption: Message::PickerModel.text(lang).to_owned(),
+            value: match item.part() {
+                Some(part) => part.path().as_str().to_owned(),
+                None => Message::CatalogueNoModel.text(lang).to_owned(),
+            },
+        });
         for (code, value) in item.props() {
             let Some(row) = catalogue.properties().get(*code) else {
                 continue;
@@ -1477,7 +1650,13 @@ impl FastenerSource {
                 value: property_value_text(catalogue, value, lang),
             });
         }
-        Some(PickerPreview { name: item.name().to_owned(), swatch: None, lines, note: None })
+        Some(PickerPreview {
+            name: item.name().to_owned(),
+            swatch: None,
+            visual: Some(PickerVisual::Hardware { model }),
+            lines,
+            note: None,
+        })
     }
 }
 
@@ -1600,6 +1779,68 @@ mod tests {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
     }
 
+    fn role_center(output: &egui::FullOutput, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.role() != role || node.label() != Some(label) || node.is_disabled() {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+        })
+    }
+
+    fn role_disabled(output: &egui::FullOutput, role: egui::accesskit::Role, label: &str) -> bool {
+        output.platform_output.accesskit_update.as_ref().is_some_and(|update| {
+            update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == role && node.label() == Some(label) && node.is_disabled())
+        })
+    }
+
+    fn picker_frame(
+        picker: &mut ItemPicker,
+        source: &mut impl PickerSource,
+        context: &Context,
+        catalogue: &Catalogue,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> (Option<ItemId>, egui::FullOutput) {
+        let mut chosen = None;
+        let mut output = context.run_ui(
+            egui::RawInput { screen_rect: Some(screen()), time: Some(time), events, ..Default::default() },
+            |ui| {
+                chosen = picker.show(ui.ctx(), catalogue, screen(), source);
+            },
+        );
+        output.textures_delta.clear();
+        (chosen, output)
+    }
+
+    fn click_picker_at(
+        picker: &mut ItemPicker,
+        source: &mut impl PickerSource,
+        context: &Context,
+        catalogue: &Catalogue,
+        time: &mut f64,
+        at: egui::Pos2,
+    ) -> Option<ItemId> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut chosen = None;
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            *time += 0.04;
+            chosen = chosen.or(picker_frame(picker, source, context, catalogue, *time, vec![event]).0);
+        }
+        *time += 0.04;
+        chosen.or(picker_frame(picker, source, context, catalogue, *time, Vec::new()).0)
+    }
+
     #[test]
     fn banding_tool_and_fastener_sources_filter_their_own_kinds() {
         let catalogue = directory();
@@ -1618,6 +1859,10 @@ mod tests {
         assert!(preview.lines.iter().any(|line| line.caption == "Thickness"), "{preview:?}");
         assert!(preview.lines.iter().any(|line| line.caption == "Width"), "{preview:?}");
         assert!(preview.lines.iter().any(|line| line.caption == "Colour"), "{preview:?}");
+        assert!(
+            matches!(preview.visual, Some(PickerVisual::Material { .. })),
+            "a banding preview carries a material sample: {preview:?}"
+        );
         assert!(!preview.name.is_empty());
 
         let tool = ToolSource::all();
@@ -1644,6 +1889,10 @@ mod tests {
         assert!(fastener.visible(&catalogue, None, "nothing").is_empty(), "no match is no row");
         let fastener_preview = fastener.preview(&catalogue, fasteners[0].id, Lang::En).expect("a preview");
         assert!(fastener_preview.lines.iter().any(|line| line.caption == "Record"), "{fastener_preview:?}");
+        assert!(
+            matches!(fastener_preview.visual, Some(PickerVisual::Hardware { .. })),
+            "a fastener preview carries a hardware model visual: {fastener_preview:?}"
+        );
     }
 
     #[test]
@@ -2255,8 +2504,8 @@ mod tests {
                 .iter()
                 .filter(|(text, _)| text == "Oak")
                 .map(|(_, rect)| *rect)
-                .find(|rect| rect.min.x > kind.min.x)
-                .expect("the preview names the highlighted board beside its swatch");
+                .find(|rect| rect.min.x >= kind.min.x - 0.75)
+                .expect("the preview names the highlighted board");
             let value = preview("Chipboard").expect("the preview value sits beside its caption");
             assert!(
                 (kind.min.x - value.min.x).abs() <= 0.75,
@@ -2265,8 +2514,8 @@ mod tests {
                 value.min
             );
             assert!(
-                name.min.x > kind.min.x && name.min.x <= kind.min.x + 30.0,
-                "the preview name sits at the left of its swatch row in {preference:?}: {:?} vs {:?}",
+                (name.min.x - kind.min.x).abs() <= 0.75,
+                "the preview name shares the preview column's left edge in {preference:?}: {:?} vs {:?}",
                 name.min,
                 kind.min
             );
@@ -2559,5 +2808,197 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_single_click_only_previews_and_choose_confirms_the_highlighted_record() {
+        let catalogue = directory();
+        let three = ItemId::new(1, 203).expect("the 3 mm bit");
+        let context = Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut source = ToolSource::of_class(ToolClass::Router);
+        let mut picker = ItemPicker::default();
+        let mut time = 0.0_f64;
+
+        picker.open(None);
+        picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        let (_, probe) = picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        let row = role_center(&probe, egui::accesskit::Role::Button, "3 mm straight bit")
+            .expect("the 3 mm row is an enabled button");
+        let chosen = click_picker_at(&mut picker, &mut source, &context, &catalogue, &mut time, row);
+        assert!(chosen.is_none(), "a single click only previews the row, never confirms it");
+        assert!(picker.is_open(), "the browser stays open after a single click");
+        assert_eq!(picker.preview, Some(three), "the clicked row becomes the highlighted preview");
+
+        time += 0.05;
+        let (_, probe) = picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        let choose = role_center(&probe, egui::accesskit::Role::Button, Message::PickerChoose.text(Lang::En))
+            .expect("the footer offers an enabled Choose button for the highlighted row");
+        let chosen = click_picker_at(&mut picker, &mut source, &context, &catalogue, &mut time, choose);
+        assert_eq!(chosen, Some(three), "Choose confirms the highlighted record");
+        assert!(!picker.is_open(), "Choose closes the browser");
+    }
+
+    #[test]
+    fn a_double_click_confirms_the_row_and_a_no_match_disables_choose() {
+        let catalogue = directory();
+        let three = ItemId::new(1, 203).expect("the 3 mm bit");
+        let context = Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut source = ToolSource::of_class(ToolClass::Router);
+        let mut picker = ItemPicker::default();
+        let mut time = 0.0_f64;
+
+        picker.open(None);
+        picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        let (_, probe) = picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        let row = role_center(&probe, egui::accesskit::Role::Button, "3 mm straight bit")
+            .expect("the 3 mm row is an enabled button");
+        let first = click_picker_at(&mut picker, &mut source, &context, &catalogue, &mut time, row);
+        assert!(first.is_none(), "the first click only previews");
+        assert!(picker.is_open(), "the first click keeps the browser open");
+        let second = click_picker_at(&mut picker, &mut source, &context, &catalogue, &mut time, row);
+        assert_eq!(second, Some(three), "a double click confirms the row");
+        assert!(!picker.is_open(), "the double click closes the browser");
+
+        picker.open(None);
+        picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new());
+        time += 0.05;
+        let (_, typed) = picker_frame(
+            &mut picker,
+            &mut source,
+            &context,
+            &catalogue,
+            time,
+            vec![egui::Event::Text("nothing".to_owned())],
+        );
+        assert!(picker.rows().is_empty(), "no row matches the search");
+        assert!(
+            role_disabled(&typed, egui::accesskit::Role::Button, Message::PickerChoose.text(Lang::En)),
+            "Choose is disabled when no record is highlighted"
+        );
+        let chosen = picker_frame(&mut picker, &mut source, &context, &catalogue, time, Vec::new()).0;
+        assert!(chosen.is_none(), "nothing can be confirmed without a highlighted record");
+    }
+
+    #[test]
+    fn a_board_preview_draws_its_material_colour_and_a_fastener_preview_shows_model_or_no_model() {
+        let catalogue = directory();
+        let oak = catalogue.boards().find(|board| board.color.as_deref() == Some("oak")).map(|board| board.id);
+        let oak = oak.unwrap_or_else(|| {
+            catalogue.boards().find(|board| board.color.is_some()).map(|board| board.id).expect("a board with a decor")
+        });
+        let board =
+            crate::material_picker::BoardSource::default().preview(&catalogue, oak, Lang::En).expect("board preview");
+        let visual = board.visual.as_ref().expect("the board carries a material visual");
+        let PickerVisual::Material { swatch } = visual else {
+            panic!("a board preview is a material sample: {visual:?}")
+        };
+        assert!(swatch.fill.is_some(), "a known decor colour gives the sample a fill");
+        let context = Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, Lang::En);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 320.0))),
+                ..Default::default()
+            },
+            |ui| show_preview(ui, Some(&board), "Preview", Lang::En),
+        );
+        output.textures_delta.clear();
+        let colour = swatch.fill.map(|[r, g, b]| egui::Color32::from_rgb(r, g, b)).expect("a fill colour");
+        assert!(
+            painted_boxes(&output.shapes)
+                .iter()
+                .any(|(rect, fill, _)| *fill == colour && rect.height() >= VISUAL_HEIGHT - 1.0),
+            "the board preview paints its material colour as a large sample"
+        );
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("millimetres");
+        let bounds = model::Bounds::of_micrometres([0, 0, 0], [8_000, 50_000, 8_000]).expect("a box");
+        let part = catalog::PartRef::new(
+            catalog::PartPath::new("parts/confirmat.z3l").expect("a part path"),
+            catalog::ContentHash::of_bytes(b"confirmat"),
+            Some(bounds),
+        );
+        let hardware = catalog::Starter::new()
+            .fastener(302, "Dowel 8 x 30", mm(30), mm(8), "side-panel-pattern")
+            .fastener(303, "Confirmat 7 x 50", mm(50), mm(7), "side-panel-pattern")
+            .part(part)
+            .catalogue()
+            .expect("fasteners with and without a model");
+        let dowel = ItemId::new(1, 302).expect("the dowel");
+        let confirmat = ItemId::new(1, 303).expect("the confirmat");
+        let source = FastenerSource::default();
+        let missing = source.preview(&hardware, dowel, Lang::En).expect("dowel preview");
+        let PickerVisual::Hardware { model: missing_model } =
+            missing.visual.as_ref().expect("the fastener carries a hardware visual")
+        else {
+            panic!("a fastener preview is a hardware preview");
+        };
+        assert!(missing_model.is_none(), "a fastener without a part has no model to draw");
+        assert!(
+            missing
+                .lines
+                .iter()
+                .any(|line| line.caption == "Model" && line.value == Message::CatalogueNoModel.text(Lang::En)),
+            "and its properties name the missing model: {missing:?}"
+        );
+        let mut no_model = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| show_preview(ui, Some(&missing), "Preview", Lang::En),
+        );
+        no_model.textures_delta.clear();
+        assert!(
+            painted(&no_model.shapes).iter().any(|text| text == Message::CatalogueNoModel.text(Lang::En)),
+            "the preview shows the readable no-model placeholder"
+        );
+
+        let linked = source.preview(&hardware, confirmat, Lang::En).expect("confirmat preview");
+        let PickerVisual::Hardware { model: linked_model } =
+            linked.visual.as_ref().expect("the fastener carries a hardware visual")
+        else {
+            panic!("a fastener preview is a hardware preview");
+        };
+        assert_eq!(
+            linked_model.as_ref().and_then(|model| model.bounds),
+            Some(bounds),
+            "a linked part carries its recorded box into the hardware preview"
+        );
+        assert!(
+            linked.lines.iter().any(|line| line.caption == "Model" && line.value == "parts/confirmat.z3l"),
+            "the properties name the linked model file: {linked:?}"
+        );
+        let mut drawn = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| show_preview(ui, Some(&linked), "Preview", Lang::En),
+        );
+        drawn.textures_delta.clear();
+        fn line_segments(shape: &Shape, count: &mut usize) {
+            match shape {
+                Shape::LineSegment { .. } => *count += 1,
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        line_segments(shape, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut segments = 0;
+        for clipped in &drawn.shapes {
+            line_segments(&clipped.shape, &mut segments);
+        }
+        assert!(segments >= 12, "the linked hardware model preview draws its box schematic: {segments} segments");
     }
 }

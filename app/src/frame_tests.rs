@@ -18358,12 +18358,19 @@ fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
         .expect("the filtered row is a button in the browser");
     harness.click(row, egui::PointerButton::Primary);
     harness.settle();
-    assert!(!harness.app.tabs.active().material_picker_is_open(), "choosing a row closes the browser");
+    assert!(harness.app.tabs.active().material_picker_is_open(), "a single click only previews the row");
+    assert_eq!(harness.revision(), before, "previewing a board writes nothing");
+    let choose = harness
+        .control(egui::accesskit::Role::Button, Message::PickerChoose.text(Lang::En))
+        .expect("the picker footer offers the Choose button");
+    harness.click(choose, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "Choose closes the browser");
     let project = harness.app.tabs.active().session.project();
     assert_eq!(
         project.panel(panel).expect("the shelf").material(),
         Some(model::ItemId::new(1, 1).expect("the oak board")),
-        "the row wrote the board it names"
+        "Choose wrote the board it names"
     );
     assert!(harness.drew("Oak veneered chipboard"), "the card names the new material: {:?}", harness.drawn);
     assert!(harness.app.tabs.active().can_undo(), "the pick is one undo entry");
