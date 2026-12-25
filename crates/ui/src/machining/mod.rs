@@ -38,6 +38,7 @@ use units::Length;
 
 use crate::command::{dispatch, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
+use crate::cutter_picker::CutterOpen;
 use crate::panel_card::diagnostic_message;
 use crate::theme;
 
@@ -88,6 +89,7 @@ fn row_button(ui: &mut Ui, label: &str, enabled: bool, hint: Message, lang: Lang
 pub(crate) struct MachiningSection {
     open: HashSet<MachiningId>,
     fastener_open: Option<FastenerOpen>,
+    cutter_open: Option<CutterOpen>,
 }
 
 /// What the section draws this frame: the panel, its resolved numbers and the directory behind them.
@@ -264,6 +266,11 @@ impl MachiningSection {
         self.fastener_open.take()
     }
 
+    /// Takes the cutter browser a milling body's cutter button asked to open this frame (U260).
+    pub(crate) fn take_cutter_open(&mut self) -> Option<CutterOpen> {
+        self.cutter_open.take()
+    }
+
     /// Draws one fastener line as one row: the end, the record's name button and the delete button.
     ///
     /// No numbers and no combos live here: the button opens the parameter card (U147). The row keeps
@@ -363,7 +370,7 @@ impl MachiningSection {
         });
 
         if open {
-            let contour_request = Self::show_body(ui, record, context, &messages, actions);
+            let contour_request = self.show_body(ui, record, context, &messages, actions);
             self.open.insert(id);
             contour_request
         } else {
@@ -376,6 +383,7 @@ impl MachiningSection {
     ///
     /// Returns whether the user pressed *Edit contour*.
     fn show_body(
+        &mut self,
         ui: &mut Ui,
         record: &Machining,
         context: &CardContext<'_>,
@@ -409,6 +417,12 @@ impl MachiningSection {
             }
             join = body.join;
             contour_request = body.edit_contour;
+            if body.open_cutter
+                && let MachiningParams::Milling(milling) = record.params()
+            {
+                self.cutter_open =
+                    Some(CutterOpen { panel: context.panel_id, machining: record.id(), current: milling.cutter() });
+            }
             for message in messages {
                 ui.colored_label(theme::danger(ui), message);
             }
@@ -694,6 +708,8 @@ struct BodyEdit {
     join: Option<Id>,
     /// Whether the user pressed *Edit contour*.
     edit_contour: bool,
+    /// Whether the milling cutter button asked to open the park browser (U260).
+    open_cutter: bool,
 }
 
 /// Draws the body one operation kind contributes.
@@ -706,6 +722,7 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
                 params: edited.params.map(MachiningParams::Cutout),
                 join: None,
                 edit_contour: edited.edit_contour,
+                open_cutter: false,
             }
         }
         MachiningParams::Groove(params) => {
@@ -722,11 +739,21 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
                     catalogue: context.catalogue,
                 },
             );
-            BodyEdit { params: edited.params.map(MachiningParams::Groove), join: None, edit_contour: false }
+            BodyEdit {
+                params: edited.params.map(MachiningParams::Groove),
+                join: None,
+                edit_contour: false,
+                open_cutter: false,
+            }
         }
         MachiningParams::Milling(params) => {
-            let edited = milling::show(ui, context.panel_id, record.id(), params, context.catalogue);
-            BodyEdit { params: edited.params.map(MachiningParams::Milling), join: None, edit_contour: false }
+            let edited = milling::show(ui, params, context.catalogue);
+            BodyEdit {
+                params: edited.params.map(MachiningParams::Milling),
+                join: None,
+                edit_contour: false,
+                open_cutter: edited.open_cutter,
+            }
         }
         // A fastener line has no inline body: its numbers live in the parameter card U147 opens.
         MachiningParams::Fasten(_) => BodyEdit::default(),
@@ -880,7 +907,18 @@ mod tests {
         let texts = frame_with_park(&session, &mut section);
         assert!(
             texts.iter().any(|text| text == "6 mm straight bit · ⌀6 mm"),
-            "the picker shows the cutter's name and diameter: {texts:?}"
+            "the cutter button shows the cutter's name and diameter: {texts:?}"
+        );
+
+        // A record whose cutter left the park keeps its id as the button's text, so the picker can
+        // replace it without the number disappearing from the card.
+        let missing = model::Milling::new(model::ItemId::new(1, 999).expect("an absent cutter"), mm(3));
+        let (session, mut section) =
+            park_session(MachiningParams::Milling(missing), MachiningAnchor::face(FaceSide::A));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "Cutter 1-999 is not in the park"),
+            "a missing cutter keeps its id in the button: {texts:?}"
         );
     }
 
@@ -893,13 +931,27 @@ mod tests {
         assert!(texts.iter().any(|text| text == "Cut by"), "the park answer is labelled: {texts:?}");
         assert!(texts.iter().any(|text| text == "1 pass"), "a 4 mm kerf is one sawn pass: {texts:?}");
         assert!(texts.iter().any(|text| text == "4 mm kerf blade"), "and names the blade: {texts:?}");
+        assert!(texts.iter().any(|text| text == "kerf 4 mm"), "and the kerf it cuts: {texts:?}");
 
-        // A width no blade and no bit reaches is the refusal, with the width in the sentence.
+        // A width no blade matches is cut by the widest bit that fits in passes, with its diameter.
+        let (session, mut section) = park_session(MachiningParams::Groove(groove(5)), MachiningAnchor::edge(edge));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(texts.iter().any(|text| text == "2 passes"), "a 5 mm slot is two passes of the 3 mm bit: {texts:?}");
+        assert!(texts.iter().any(|text| text == "3 mm straight bit"), "and names that bit: {texts:?}");
+        assert!(texts.iter().any(|text| text == "diameter ⌀3 mm"), "and its diameter: {texts:?}");
+
+        // A width no blade and no bit reaches is the refusal, with the width and the park tools.
         let (session, mut section) = park_session(MachiningParams::Groove(groove(2)), MachiningAnchor::edge(edge));
         let texts = frame_with_park(&session, &mut section);
         assert!(
             texts.iter().any(|text| text == "no blade or bit cuts 2 mm"),
             "the park refuses the width it cannot cut: {texts:?}"
+        );
+        let guidance = "The park has: 4 mm kerf blade (kerf 4 mm), 6 mm straight bit (diameter ⌀6 mm), \
+                        3 mm straight bit (diameter ⌀3 mm).";
+        assert!(
+            texts.iter().any(|text| text == guidance),
+            "the refusal lists the park's blades and bits with their widths: {texts:?}"
         );
     }
 

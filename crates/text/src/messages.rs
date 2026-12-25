@@ -453,6 +453,11 @@ messages! {
     GroovePassFew = ["{} passes", "{} прохода"],
     GroovePassMany = ["{} passes", "{} проходов"],
     GrooveNoTool = ["no blade or bit cuts {}", "ни диск, ни фреза не режут {}"],
+    GrooveToolKerf = ["kerf {}", "пропил {}"],
+    GrooveToolDiameter = ["diameter ⌀{}", "диаметр ⌀{}"],
+    GrooveParkTools = ["The park has: {}.", "В парке есть: {}."],
+    GrooveParkEmpty = ["The park holds no blade or bit.", "В парке нет ни диска, ни фрезы."],
+    MachiningRecordGone = ["The machining record is gone.", "Запись обработки не найдена."],
     GrooveBoundsHint = [
         "Width + offset ≤ {} mm thickness; depth < {} mm; run ≤ {} mm.",
         "Ширина + отступ ≤ {} мм толщины; глубина < {} мм; длина ≤ {} мм."
@@ -4872,6 +4877,7 @@ messages! {
     UiSurfaceOperationCard = ["Operation card", "Карточка операции"],
     UiSurfaceMaterialPicker = ["Material picker", "Выбор материала"],
     UiSurfaceBandingPicker = ["Banding picker", "Выбор кромки"],
+    UiSurfaceCutterPicker = ["Cutter picker", "Выбор фрезы"],
     UiSurfaceFastenerPicker = ["Fastener picker", "Выбор крепежа"],
     UiSurfaceProductCard = ["Product frame card", "Карточка корпуса изделия"],
     UiSurfaceStatusBar = ["Status bar", "Строка состояния"],

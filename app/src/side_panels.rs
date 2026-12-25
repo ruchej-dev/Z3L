@@ -311,6 +311,8 @@ pub(crate) struct Chrome {
     pub(crate) banding_picker: Option<egui::Rect>,
     /// The rectangle of the fastener picker the fastener card opened (U259).
     pub(crate) fasten_picker: Option<egui::Rect>,
+    /// The rectangle of the cutter picker a milling row opened (U260).
+    pub(crate) cutter_picker: Option<egui::Rect>,
     /// The rectangle of the product-frame card when it is open.
     pub(crate) product: Option<egui::Rect>,
     /// The rectangle of the fast render overlay strip inside an authored camera view (Y69).
@@ -335,6 +337,7 @@ impl Chrome {
             picker: None,
             banding_picker: None,
             fasten_picker: None,
+            cutter_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],
@@ -351,6 +354,7 @@ impl Chrome {
             || self.picker.is_some_and(|picker| picker.contains(point))
             || self.banding_picker.is_some_and(|picker| picker.contains(point))
             || self.fasten_picker.is_some_and(|picker| picker.contains(point))
+            || self.cutter_picker.is_some_and(|picker| picker.contains(point))
             || self.product.is_some_and(|card| card.contains(point))
             || self.overlay.is_some_and(|strip| strip.contains(point))
             || self.quick_render.iter().flatten().any(|badge| badge.contains(point))
@@ -692,6 +696,7 @@ mod tests {
             picker: None,
             banding_picker: None,
             fasten_picker: None,
+            cutter_picker: None,
             product: None,
             overlay: None,
             quick_render: [None; 8],

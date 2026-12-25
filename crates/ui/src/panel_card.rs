@@ -29,8 +29,9 @@ use engine::{
 use model::{
     BendAxis, BendKind, BentForm, ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection,
     EdgeBanding, EdgeId, EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor,
-    MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelGeometry, PanelNominalSize,
-    PanelType, ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
+    MachiningId, MachiningKind, MachiningParams, MaterialRef, Milling, Operation, Panel, PanelGeometry,
+    PanelNominalSize, PanelType, ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift,
+    VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -39,6 +40,7 @@ use units::{Degrees, Length};
 use crate::banding_picker::{BandingPicker, BandingTarget};
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
+use crate::cutter_picker::CutterPicker;
 use crate::decor_mapping::{self, DecorEdit};
 use crate::fasten_picker::FastenPicker;
 use crate::form::labeled;
@@ -162,6 +164,8 @@ pub(crate) struct PanelCard {
     banding_picker: BandingPicker,
     /// The catalogue fastener browser the fastener card's record button opens (U259).
     fasten_picker: FastenPicker,
+    /// The catalogue router-bit browser a milling body's cutter button opens (U260).
+    cutter_picker: CutterPicker,
     /// The banding record chosen for Add banding on one panel, until a segment is banded (view state).
     band_add: Option<(Id, ItemId)>,
     /// The active category of the card.
@@ -965,6 +969,7 @@ impl PanelCard {
             self.material_picker.close();
             self.banding_picker.close();
             self.fasten_picker.close();
+            self.cutter_picker.close();
             self.band_add = None;
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
@@ -978,6 +983,9 @@ impl PanelCard {
         }
         if self.fasten_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
             self.fasten_picker.close();
+        }
+        if self.cutter_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
+            self.cutter_picker.close();
         }
         if self.band_add.is_some_and(|(picker_panel, _)| picker_panel != panel_id) {
             self.band_add = None;
@@ -1172,6 +1180,9 @@ impl PanelCard {
             PanelCategory::Machining => {
                 if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
                     contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+                }
+                if let Some(open) = self.machining.take_cutter_open() {
+                    self.cutter_picker.open(open.panel, open.machining, open.current);
                 }
                 // Cutting by a drawn contour is a rare, separate drawing tool: it stays at the bottom
                 // of the family in a folded row instead of standing above the panel's own cuts.
@@ -1446,6 +1457,59 @@ impl PanelCard {
     /// Whether the fastener picker is up, so the window keeps the keys for it.
     pub(crate) fn fasten_picker_is_open(&self) -> bool {
         self.fasten_picker.is_open()
+    }
+
+    /// Draws the cutter browser over the scene and writes the picked router into the milling
+    /// record through `panel.machining.update`, keeping its depth and offset (U260).
+    pub(crate) fn show_cutter_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        if let Some(panel) = self.cutter_picker.panel()
+            && let Some(machining) = self.cutter_picker.machining()
+            && session
+                .project()
+                .panel(panel)
+                .and_then(|panel| panel.machining_by_id(machining))
+                .is_none_or(|record| !matches!(record.params(), MachiningParams::Milling(_)))
+        {
+            self.cutter_picker.close();
+            return;
+        }
+        if let Some(panel) = self.cutter_picker.panel() {
+            let target = session.project().node(panel).map(|node| node.name().to_owned());
+            self.cutter_picker.set_target(target);
+        }
+        if let Some((panel, machining, cutter)) = self.cutter_picker.show(ctx, session.catalogue(), scene) {
+            let result = (|| -> Result<(), String> {
+                let panel_ref = session
+                    .project()
+                    .panel(panel)
+                    .ok_or_else(|| Message::SelectNodeInTree.text(crate::language(ctx)).to_owned())?;
+                let record = panel_ref
+                    .machining_by_id(machining)
+                    .ok_or_else(|| Message::MachiningRecordGone.text(crate::language(ctx)).to_owned())?;
+                let MachiningParams::Milling(milling) = record.params() else {
+                    return Err(Message::MachiningRecordGone.text(crate::language(ctx)).to_owned());
+                };
+                let request = PanelMachiningUpdate {
+                    panel,
+                    machining,
+                    anchor: record.anchor(),
+                    params: MachiningParams::Milling(Milling::new(cutter, milling.offset())),
+                };
+                let params = json(&request)?;
+                dispatch_command(session, MACHINING_UPDATE_ID, &params).map(|_| ()).map_err(|error| error.to_string())
+            })();
+            self.error = result.err();
+        }
+    }
+
+    /// The rectangle the cutter browser covered last frame, for `Chrome::covers`.
+    pub(crate) fn cutter_picker_rect(&self) -> Option<egui::Rect> {
+        self.cutter_picker.rect()
+    }
+
+    /// Whether the cutter browser is up, so the window keeps the keys for it.
+    pub(crate) fn cutter_picker_is_open(&self) -> bool {
+        self.cutter_picker.is_open()
     }
 
     /// Mirrors the joint the selection names, so the row it belongs to answers the card.
@@ -5164,6 +5228,140 @@ mod tests {
         banding_frame(context, card, session, panel_id, vec![button(true)]);
         banding_frame(context, card, session, panel_id, vec![button(false)]);
         banding_frame(context, card, session, panel_id, Vec::new())
+    }
+
+    /// One frame of the panel card in the Machining category, then the cutter browser over it.
+    fn milling_frame(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1200.0));
+        let mut output =
+            context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let ctx = ui.ctx().clone();
+                let _ = card.show(ui, session, Some(panel_id), None, true, screen);
+                card.show_cutter_picker(&ctx, session, screen);
+            });
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Clicks one named button of the milling card or its cutter browser by accesskit label.
+    fn milling_click(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        panel_id: Id,
+        label: &str,
+    ) -> egui::FullOutput {
+        let _ = milling_frame(context, card, session, panel_id, Vec::new());
+        let probe = milling_frame(context, card, session, panel_id, Vec::new());
+        let at = role_center(&probe, egui::accesskit::Role::Button, label)
+            .unwrap_or_else(|| panic!("the milling card draws no button named {label:?}: {:?}", painted(&probe)));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        milling_frame(context, card, session, panel_id, vec![egui::Event::PointerMoved(at)]);
+        milling_frame(context, card, session, panel_id, vec![button(true)]);
+        milling_frame(context, card, session, panel_id, vec![button(false)]);
+        milling_frame(context, card, session, panel_id, Vec::new())
+    }
+
+    #[test]
+    fn a_milling_cutter_button_opens_the_picker_searches_and_writes_the_cutter_in_one_undo() {
+        // U260: the milling cutter is a button naming its record that opens the shared ItemPicker
+        // router configuration; search narrows the park's bits, the preview shows their diameter and
+        // cutting length, and a pick dispatches panel.machining.update keeping the offset in one undo.
+        let catalogue = catalog::default_catalogue().expect("the starter park");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel_id = Id::new(2).expect("panel id");
+        let six = ItemId::new(1, 202).expect("the 6 mm bit");
+        let three = ItemId::new(1, 203).expect("the 3 mm bit");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard { category: PanelCategory::Machining, ..Default::default() };
+        let line = card
+            .machining
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel: panel_id,
+                    anchor: MachiningAnchor::face(model::FaceSide::A),
+                    params: MachiningParams::Milling(model::Milling::new(six, mm(3))),
+                },
+            )
+            .expect("seed a milling")
+            .expect("a record id");
+
+        let shown = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        assert!(!card.cutter_picker_is_open(), "the cutter is a button, not a permanent combo");
+        assert!(
+            role_center(&shown, egui::accesskit::Role::Button, "6 mm straight bit · ⌀6 mm").is_some(),
+            "the cutter button names the current bit and its diameter"
+        );
+        let _ = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        milling_click(&context, &mut card, &mut session, panel_id, "6 mm straight bit · ⌀6 mm");
+        assert!(card.cutter_picker_is_open(), "the cutter button opens the park browser");
+        let _ = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let opened = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&opened);
+        let panel_name = session.project().node(panel_id).map(|node| node.name().to_owned()).expect("panel node");
+        let title = Message::ToolPickerFor.with(crate::Lang::En, [panel_name.as_str()]);
+        assert!(texts.contains(&title), "the browser names the panel: {texts:?}");
+        let rows: Vec<String> = card.cutter_picker.rows().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(
+            rows,
+            vec!["6 mm straight bit".to_owned(), "3 mm straight bit".to_owned()],
+            "only the park's router bits are offered"
+        );
+        assert!(texts.iter().any(|text| text == "Kind"), "the preview labels the class: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Router bit"), "the preview names the router class: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Diameter"), "the preview labels the diameter: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Cutting length"), "the preview labels the cutting length: {texts:?}");
+        assert!(texts.iter().any(|text| text == "18 mm"), "the preview shows the 6 mm bit's 18 mm reach: {texts:?}");
+
+        // The diameter filter narrows the router rows to the bits it admits and shows Clear.
+        card.cutter_picker.set_filters(|filters| filters.diameter_min = "4".to_owned());
+        let filtered = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let rows: Vec<String> = card.cutter_picker.rows().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(rows, vec!["6 mm straight bit".to_owned()], "the diameter filter keeps the 6 mm bit only");
+        let texts = painted(&filtered);
+        assert!(
+            texts.iter().any(|text| text == Message::MaterialFilterClear.text(crate::Lang::En)),
+            "Clear is shown while the tool filter is set: {texts:?}"
+        );
+        card.cutter_picker.set_filters(|filters| filters.diameter_min.clear());
+        let _ = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        assert_eq!(card.cutter_picker.rows().len(), 2, "clearing the bound restores both router bits");
+
+        // Typing in the focused search field narrows the router rows and updates the preview.
+        let _ = milling_frame(&context, &mut card, &mut session, panel_id, vec![egui::Event::Text("3 mm".to_owned())]);
+        let rows: Vec<String> = card.cutter_picker.rows().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(rows, vec!["3 mm straight bit".to_owned()], "search narrows the router rows");
+        let preview = milling_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&preview);
+        assert!(texts.iter().any(|text| text == "12 mm"), "the preview follows the 3 mm bit's reach: {texts:?}");
+
+        let before = session.project().revision();
+        milling_click(&context, &mut card, &mut session, panel_id, "3 mm straight bit");
+        assert!(!card.cutter_picker_is_open(), "choosing a row closes the browser");
+        let record = session.project().panel(panel_id).expect("panel").machining_by_id(line).expect("record").clone();
+        let MachiningParams::Milling(milling) = record.params() else { panic!("the record is a milling") };
+        assert_eq!(milling.cutter(), three, "the pick dispatched panel.machining.update with the chosen bit");
+        assert_eq!(milling.offset(), mm(3), "the pass offset survived the cutter change");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo entry");
+        let record = session.project().panel(panel_id).expect("panel").machining_by_id(line).expect("record").clone();
+        let MachiningParams::Milling(milling) = record.params() else { panic!("the record is a milling") };
+        assert_eq!(milling.cutter(), six, "one undo restores the previous cutter");
     }
 
     /// A session with the starter catalogue's two named edge bands, and their ids.

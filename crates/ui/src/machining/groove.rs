@@ -5,7 +5,7 @@
 //! and how much of the edge it runs along, and reports the four numbers as one replacement, so the
 //! command measures the whole slot against the panel before the document changes.
 
-use catalog::{Catalogue, GrooveCut};
+use catalog::{Catalogue, GrooveCut, ToolClass, ToolView};
 use egui::{ComboBox, RichText, Ui};
 use model::{
     EdgeRef, Groove, GrooveSpan, Id, MachiningAnchor, MachiningId, Panel, PanelGeometry, RectEdge, SegmentSource,
@@ -66,9 +66,10 @@ impl SpanMode {
 /// document changing (`docs/domain/technology.md` §4).
 fn show_park(ui: &mut Ui, width: Length, catalogue: &Catalogue) {
     let lang = crate::language(ui.ctx());
+    let answer = catalogue.groove_cut(width);
     ui.horizontal(|ui| {
         ui.label(Message::GrooveCutBy.text(lang));
-        match catalogue.groove_cut(width) {
+        match answer {
             Some(GrooveCut::Saw { tool }) => park_answer(ui, 1, tool, catalogue, lang),
             Some(GrooveCut::Router { tool, passes }) => {
                 park_answer(ui, usize::try_from(passes).unwrap_or(usize::MAX), tool, catalogue, lang);
@@ -78,16 +79,55 @@ fn show_park(ui: &mut Ui, width: Length, catalogue: &Catalogue) {
             }
         }
     });
+    if answer.is_none() {
+        let listed = park_tool_list(catalogue, lang);
+        let guidance = if listed.is_empty() {
+            Message::GrooveParkEmpty.text(lang).to_owned()
+        } else {
+            Message::GrooveParkTools.with(lang, [listed.as_str()])
+        };
+        ui.add(egui::Label::new(RichText::new(guidance).color(theme::text_dim(ui))).wrap());
+    }
 }
 
-/// One answer: how many passes, and the tool they are made with.
+/// One answer: how many passes, the tool they are made with and the width it cuts in one pass.
 fn park_answer(ui: &mut Ui, passes: usize, tool: model::ItemId, catalogue: &Catalogue, lang: crate::Lang) {
     let counted = Message::counted(passes, Message::GroovePassOne, Message::GroovePassFew, Message::GroovePassMany);
     ui.label(counted.text(lang));
     match catalogue.tool(tool) {
-        Some(view) => ui.label(view.name),
-        None => ui.label(Message::CutterMissing.with(lang, [tool.to_string()])),
-    };
+        Some(view) => {
+            let size = tool_size(&view, lang);
+            ui.label(view.name);
+            if let Some(size) = size {
+                ui.label(RichText::new(size).small().color(theme::text_dim(ui)));
+            }
+        }
+        None => {
+            ui.label(Message::CutterMissing.with(lang, [tool.to_string()]));
+        }
+    }
+}
+
+/// The width one pass of `tool` clears, worded for its class: a blade's kerf or a bit's diameter.
+fn tool_size(tool: &ToolView, lang: crate::Lang) -> Option<String> {
+    let width = tool.cut_width()?;
+    match tool.class {
+        ToolClass::Saw => Some(Message::GrooveToolKerf.with(lang, [width.to_string()])),
+        ToolClass::Router => Some(Message::GrooveToolDiameter.with(lang, [width.to_string()])),
+        ToolClass::Drill => None,
+    }
+}
+
+/// Every blade and bit the park carries with the width it cuts, for a refusal's guidance line.
+fn park_tool_list(catalogue: &Catalogue, lang: crate::Lang) -> String {
+    catalogue
+        .tools()
+        .filter_map(|tool| {
+            let size = tool_size(&tool, lang)?;
+            Some(format!("{} ({size})", tool.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Draws the groove body and reports edited parameters.
