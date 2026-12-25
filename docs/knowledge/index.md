@@ -455,6 +455,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:shared-item-picker` | map | Shared item picker | `plan/map.md` |
 | `map:side-of-a-piece` | map | Side of a piece | `plan/map.md` |
 | `map:sight` | map | Sight | `plan/map.md` |
+| `map:simple-flat-view` | map | Simple flat view | `plan/map.md` |
 | `map:sketch-guides` | map | Sketch guides | `plan/map.md` |
 | `map:skills-and-prompts` | map | Skills and prompts | `plan/map.md` |
 | `map:snaps` | map | Snaps | `plan/map.md` |
