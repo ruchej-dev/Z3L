@@ -21,6 +21,7 @@
 
 mod error;
 mod manifest;
+mod mesh;
 mod rows;
 mod table;
 mod write;
@@ -29,6 +30,7 @@ pub use error::ExportError;
 pub use manifest::{
     DocumentMeta, FORMAT, Manifest, MoneyUnit, OrderMeta, ROTATION_SCALE, RULES, Rules, UNITS, Units, VERSION,
 };
+pub use mesh::{MeshFormat, MeshMaterial, MeshPart, MeshScene, MeshSummary};
 pub use table::{
     BANDING_COLUMNS, CLASS_COLUMNS, CONTOUR_COLUMNS, Cell, Column, ColumnType, FACADE_COLUMNS, FITTING_COLUMNS,
     MACHINING_COLUMNS, MATERIAL_COLUMNS, NODE_COLUMNS, PART_COLUMNS, PRODUCT_COLUMNS, PROFILE_COLUMNS,
@@ -41,5 +43,7 @@ pub use write::{
 
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod mesh_tests;
 #[cfg(test)]
 mod tests;

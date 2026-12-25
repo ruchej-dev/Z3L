@@ -2565,6 +2565,36 @@ pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &Frame
     attach_portals(frame);
 }
 
+/// Turns an evaluated frame's solid drawables into the deterministic mesh export value.
+///
+/// Only triangle geometry is exported: a drawing's polyline, a light's panes and an empty mesh
+/// carry no triangles and are skipped. Node names come from the document, and when one node emits
+/// more than one drawable (a panel body and its bands) the later ones take a stable ordinal suffix.
+/// Materials carry the drawable's linear base colour and its roughness and metallic values — the
+/// basic PBR exchange fields, never a texture or a decor picture. The frame is read only, so an
+/// export changes neither the document nor its revision.
+#[allow(dead_code, reason = "K33 wires this collector into the export-mesh CLI and File menu")]
+pub fn export_mesh_scene(frame: &SceneFrame, project: &Project) -> export::MeshScene {
+    let mut scene = export::MeshScene::new();
+    let mut ordinals = std::collections::HashMap::<Id, usize>::new();
+    for drawable in &frame.drawables {
+        if !matches!(drawable.faces, FaceShading::Lit) || drawable.mesh.is_empty() {
+            continue;
+        }
+        let ordinal = ordinals.entry(drawable.id).or_insert(0);
+        let base = project.node(drawable.id).map(Node::name).unwrap_or("Node");
+        let name = if *ordinal == 0 { base.to_owned() } else { format!("{base} ({})", ordinal.saturating_add(1)) };
+        *ordinal = ordinal.saturating_add(1);
+        let material = export::MeshMaterial {
+            color: drawable.color,
+            roughness: drawable.surface.roughness,
+            metallic: drawable.surface.metallic,
+        };
+        scene.push(export::MeshPart::new(name, Arc::clone(&drawable.mesh), drawable.world_transform, Some(material)));
+    }
+    scene
+}
+
 /// The bounds a picture frames: the isolated node's world box when the selection names one, else
 /// the evaluated scene's own bounds (U179).
 ///
@@ -6749,5 +6779,72 @@ mod tests {
         relit.lighting.key_color = [0.1, 0.2, 0.3];
         assert!(!geometry_changed(&base, &relit) && !material_changed(&base, &relit));
         assert_ne!(base.lighting, relit.lighting, "a light edit is caught by the lighting comparison");
+    }
+    #[test]
+    fn mesh_export_of_evaluated_scene_round_trips_through_import() {
+        let session = demo_session().expect("the demo scene");
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("evaluate");
+        let scene = export_mesh_scene(&evaluated.frame, session.project());
+        assert!(!scene.is_empty(), "the demo scene has evaluated geometry");
+
+        let mut expected_min = DVec3::splat(f64::INFINITY);
+        let mut expected_max = DVec3::splat(f64::NEG_INFINITY);
+        for drawable in &evaluated.frame.drawables {
+            if !matches!(drawable.faces, FaceShading::Lit) || drawable.mesh.is_empty() {
+                continue;
+            }
+            for position in &drawable.mesh.positions {
+                let world = drawable.world_transform.transform_point3(DVec3::new(
+                    f64::from(position[0]),
+                    f64::from(position[1]),
+                    f64::from(position[2]),
+                ));
+                expected_min = expected_min.min(world);
+                expected_max = expected_max.max(world);
+            }
+        }
+
+        let directory = testkit::scratch_dir("app-mesh-export");
+        let glb_path = directory.join("scene.glb");
+        let stl_path = directory.join("scene.stl");
+        let glb = scene.write_glb(&glb_path, true).expect("glb writes");
+        let stl = scene.write_stl(&stl_path, true).expect("stl writes");
+        for (path, summary) in [(&glb_path, glb), (&stl_path, stl)] {
+            let bytes = std::fs::read(path).expect("read exported file");
+            let imported = import::read(&bytes).expect("the importer reads our export");
+            let faces: usize = imported.meshes().iter().map(|mesh| mesh.mesh().faces().len()).sum();
+            assert_eq!(faces, summary.triangles, "triangle count survives {}", path.display());
+            assert_eq!(summary.parts, scene.len());
+            let mut min = DVec3::splat(f64::INFINITY);
+            let mut max = DVec3::splat(f64::NEG_INFINITY);
+            for mesh in imported.meshes() {
+                for point in mesh.mesh().positions() {
+                    let mm = DVec3::new(
+                        point[0].micrometres() as f64 / 1_000.0,
+                        point[1].micrometres() as f64 / 1_000.0,
+                        point[2].micrometres() as f64 / 1_000.0,
+                    );
+                    min = min.min(mm);
+                    max = max.max(mm);
+                }
+            }
+            assert!(
+                (min - expected_min).abs().max_element() < 0.05,
+                "{} min {min:?} vs {expected_min:?}",
+                path.display()
+            );
+            assert!(
+                (max - expected_max).abs().max_element() < 0.05,
+                "{} max {max:?} vs {expected_max:?}",
+                path.display()
+            );
+        }
+        let imported = import::read(&std::fs::read(&glb_path).expect("glb bytes")).expect("glb reads");
+        assert!(
+            imported.meshes().iter().any(|mesh| mesh.name() == Some("Back panel")),
+            "GLB carries the document node name"
+        );
     }
 }
