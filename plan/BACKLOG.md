@@ -98,6 +98,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **X184** Panel disappears when an edge profile has both top and bottom radius
+  Why: Owner report 2026-12-25: if a panel gets edge profiles and one edge is given upper and
+   lower radius rounding (both top and bottom radii), the panel disappears from the scene
+   instead of showing the profiled board or a readable diagnostic.
+  Shape: Reproduce first with a panel that has an edge profile with both top_radius and
+   bottom_radius positive (for example top 3 mm and bottom 3 mm on one edge; also test several
+   profiled edges and a full-thickness sum edge case) and find where the derivation or mesh
+   build fails or produces an invalid body (profile_levels/profile_inset in
+   crates/param/src/lib.rs, profile canonical_shift, panel body construction in crates/mesh,
+   diagnostics). Fix the geometry/build path so the panel renders with the both-radii
+   roundover; if a particular combination is genuinely unbuildable, validate it before it can
+   leave the panel undrawn and report the named diagnostic in the panel card (never a silent
+   disappearing panel). Ensure single-radius profile behaviour from X176 is preserved.
+  Done: Regression tests cover a rectangle panel with both top and bottom radii on one edge
+   (and multiple profiled edges) and prove a valid body/mesh is produced and the panel stays
+   visible; an unbuildable combination yields the readable profile diagnostic instead of
+   disappearing; existing profile tests still pass; cargo xtask ci --changed is green.
+  `files: crates/param/src/lib.rs,crates/model/src/panel_features.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs`
 
 ## Bugs
 
