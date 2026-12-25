@@ -267,6 +267,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:contour-object-card-ui` | map | Contour object card UI | `plan/map.md` |
 | `map:contour-panel-card-ui` | map | Contour panel card UI | `plan/map.md` |
 | `map:contour-panel-outline` | map | Contour panel outline | `plan/map.md` |
+| `map:contour-re-parameterization` | map | Contour re-parameterization | `plan/map.md` |
 | `map:contour-ring-segment-ids` | map | Contour ring, segment ids | `plan/map.md` |
 | `map:contour-segment-value-type` | map | Contour segment value type | `plan/map.md` |
 | `map:contour-to-profile-conversion` | map | Contour to profile conversion | `plan/map.md` |
@@ -334,6 +335,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:live-camera-view-and-render-frame` | map | Live camera view and render frame | `plan/map.md` |
 | `map:live-render-pane-a-viewport-leaf-content-mode` | map | Live render pane (a viewport leaf content mode) | `plan/map.md` |
 | `map:local-control-channel` | map | Local control channel | `plan/map.md` |
+| `map:loft-surface-construction` | map | Loft surface construction | `plan/map.md` |
+| `map:loft-surfaces-port` | map | Loft surfaces (port) | `plan/map.md` |
 | `map:lofted-body-ordered-closed-planar-sections` | map | Lofted body (ordered closed planar sections) | `plan/map.md` |
 | `map:machining-descriptors` | map | Machining descriptors | `plan/map.md` |
 | `map:machining-pipeline` | map | Machining pipeline | `plan/map.md` |

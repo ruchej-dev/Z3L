@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Multi-section lofts and Coons patches now sample contours at uniform arc length, match closed-ring seams and open-contour directions, interpolate sections with C1 or C2 continuity (periodic cubic in u for closed sections, clamped or natural cubic in v for C2, quadratic for C1) and cap closed ends with outward normals; the kernel port exposes resample_contour, align_contour, loft_surfaces and coons_surface, and NURBS jets provide exact first and second derivatives and curvature (F6).
+
 - Final renders split across multiple bands no longer break at band boundaries, show black strips at the bottom or double the top: the GPU denoise combine now writes the whole padded band frame aligned with the caller's padded offset, covered by a multi-band regression test (Y81).
 
 - Trajectory sweeps now use double-reflection rotation-minimizing Bishop frames, with closed-loop holonomy spread evenly so no seam twists or flips, and expose tensor-product NURBS side surfaces through the kernel port with exact rational evaluation, analytic normals and bounded tessellation; existing sweep solids and param behaviour are preserved (F5).
