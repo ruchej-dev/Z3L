@@ -145,20 +145,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
-  Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
-   cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
-   swatch, and keyboard navigation lacks arrow keys.
-  Shape: Extend the ItemPicker MaterialPicker configuration for BoardView with property filters
-   (thickness equal/range, sheet width/length, colour/decor, built-in and supplier/group where
-   the record carries it), a colour/decor swatch without new assets, and ArrowUp/ArrowDown
-   movement through visible rows; keep catalogue Query search and plain boards under the same
-   filters. Depends on U256.
-  Done: Picker tests prove thickness and colour filters narrow visible_boards, filters combine
-   with text search, arrow keys move preview/selection, preview carries the record facts and
-   plain boards follow the same filters; catalog/ui tests green; cargo xtask ci --changed
-   green; committed in stream/core.
-  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/catalog/src/view.rs,crates/catalog/src/catalogue.rs,crates/text/src/messages.rs`
 - `[ ]` **U258** Panel edge banding picker instead of ComboBoxes and explicit material choice when adding banding
   Why: Edge, corner and ring banding rows use ComboBoxes over every catalogue banding, and Add
    banding silently takes bands.first() as the new material; the maker cannot search or filter
@@ -313,6 +299,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
 ## Done
+
+- `[x]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
+  Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
+   cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
+   swatch, and keyboard navigation lacks arrow keys.
+  Shape: Extend the ItemPicker MaterialPicker configuration for BoardView with property filters
+   (thickness equal/range, sheet width/length, colour/decor, built-in and supplier/group where
+   the record carries it), a colour/decor swatch without new assets, and ArrowUp/ArrowDown
+   movement through visible rows; keep catalogue Query search and plain boards under the same
+   filters. Depends on U256.
+  Done: Picker tests prove thickness and colour filters narrow visible_boards, filters combine
+   with text search, arrow keys move preview/selection, preview carries the record facts and
+   plain boards follow the same filters; catalog/ui tests green; cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/catalog/src/view.rs,crates/catalog/src/catalogue.rs,crates/text/src/messages.rs` — `c2ed905`
 
 - `[x]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The panel material picker now filters boards by thickness range, sheet length and width minimums, colour/decor, supplier or stock group and catalogue versus plain built-in kind, shows a decor colour or initial swatch in rows and preview, and moves the highlighted preview with ArrowUp/ArrowDown while Enter picks and Escape clears filters before closing; filters combine with search and plain boards obey the same rules (U257).
+
 - Drawers and doors are now data prototypes bound to their runner or hinge record: a prototype declares typed parameters, closed formula rules and command steps in a validated record, instantiates in one undo entry with its parts following the mechanism's numbers, and refuses a missing mechanism record naming both; a workshop can author, edit, copy and save user prototypes in a new Prototypes window beside settings and use them immediately without rebuilding, while built-ins stay read-only (Q3).
 
 - The final render now traces closest hits through hardware ray query when the device supports it, built from the shared WGSL integrator plus a spliced `trace_rt.wgsl` traversal block without duplicating the 6000-line shader, preserving the Hit contract, materials, NEE/MIS and analytic emitters; `Tracer` exposes RT/Software backend switching and keeps software BVH as fallback, with the parity probe showing zero difference on the small frame and a 2.33x speedup on the 320x180 A/B probe (Y85).
