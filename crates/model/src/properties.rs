@@ -593,14 +593,19 @@ mod tests {
             SYSTEM_COMPARTMENT,
             SYSTEM_MANUAL,
             SYSTEM_CLASS,
-            SYSTEM_PROTOTYPE_ID,
             SYSTEM_PROTOTYPE_KIND,
             SYSTEM_PROTOTYPE_VERSION,
             SYSTEM_PROTOTYPE_PARAMETERS,
         ] {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
-        // `prototype.kind` is the second reserved key whose value is text, and only three words fit.
+        // `prototype.id` is the prototype's own slug as non-empty text (ADR 0315, Q3).
+        assert!(Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::text("drawer-box")).is_ok());
+        assert!(
+            Properties::new().insert(SYSTEM_PROTOTYPE_ID, PropertyValue::integer(1)).is_err(),
+            "prototype.id refuses a non-text value"
+        );
+        // `prototype.kind` is a reserved key whose value is text, and only three words fit.
         for kind in PrototypeKind::ALL {
             let mut properties = Properties::new();
             properties.insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text(kind.key())).expect("a prototype kind");
