@@ -964,11 +964,9 @@ impl PickerSource for ToolSource {
 }
 
 /// The kind slug a workshop files its fasteners under.
-#[allow(dead_code)]
 const FASTENER_KIND: &str = "fastener";
 
 /// The words of the fastener configuration.
-#[allow(dead_code)]
 static FASTENER_WORDS: PickerWords = PickerWords {
     id: "fastener_picker",
     title: Message::FastenerPickerTitle,
@@ -982,8 +980,7 @@ static FASTENER_WORDS: PickerWords = PickerWords {
 };
 
 /// The fastener configuration: the catalogue's records of the fastener kind.
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct FastenerSource {
     /// An optional property predicate applied after the kind, family and text filters.
     pub predicate: Predicate,
@@ -995,9 +992,9 @@ impl Default for FastenerSource {
     }
 }
 
-#[allow(dead_code)]
 impl FastenerSource {
     /// A fastener source that also keeps only records satisfying `predicate`.
+    #[allow(dead_code)]
     pub(crate) fn with_predicate(predicate: Predicate) -> Self {
         Self { predicate }
     }
@@ -1052,7 +1049,6 @@ impl FastenerSource {
     }
 }
 
-#[allow(dead_code)]
 impl PickerSource for FastenerSource {
     fn words(&self) -> &'static PickerWords {
         &FASTENER_WORDS
@@ -1078,7 +1074,6 @@ impl PickerSource for FastenerSource {
 }
 
 /// One property value as the preview reads it, without a second property editor.
-#[allow(dead_code)]
 fn property_value_text(catalogue: &Catalogue, value: &PropertyValue, lang: Lang) -> String {
     match value {
         PropertyValue::Length(length) => length.to_string(),

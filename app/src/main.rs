@@ -5234,6 +5234,7 @@ impl App {
             operation: self.tabs.active().operation_card_rect(),
             picker: self.tabs.active().material_picker_rect(),
             banding_picker: self.tabs.active().banding_picker_rect(),
+            fasten_picker: self.tabs.active().fasten_picker_rect(),
             product: self.product_card.rect(),
             overlay: self.tabs.active().render_overlay_rect(),
             quick_render: {
@@ -5530,7 +5531,9 @@ impl App {
             // keys and Escape closes it without writing (U141).
             || self.tabs.active().material_picker_is_open()
             // The banding browser is the same kind of window (U258).
-            || self.tabs.active().banding_picker_is_open();
+            || self.tabs.active().banding_picker_is_open()
+            // The fastener browser belongs to the fastener card and owns its keys while open (U259).
+            || self.tabs.active().fasten_picker_is_open();
         let chat_open = self.assistant_open;
         {
             let Self { tabs, shell, .. } = self;
@@ -5737,6 +5740,17 @@ impl App {
                 ui::targets::register_at(
                     ui.ctx(),
                     ui::targets::ids::BANDING_PICKER,
+                    label,
+                    ui::TargetKind::Surface,
+                    rect,
+                );
+            }
+            self.tabs.active_mut().show_fasten_picker(ui.ctx());
+            if let Some(rect) = self.tabs.active().fasten_picker_rect() {
+                let label = text::Message::UiSurfaceFastenerPicker.text(ui::language(ui.ctx()));
+                ui::targets::register_at(
+                    ui.ctx(),
+                    ui::targets::ids::FASTENER_PICKER,
                     label,
                     ui::TargetKind::Surface,
                     rect,

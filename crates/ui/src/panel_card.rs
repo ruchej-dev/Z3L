@@ -40,6 +40,7 @@ use crate::banding_picker::{BandingPicker, BandingTarget};
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
 use crate::decor_mapping::{self, DecorEdit};
+use crate::fasten_picker::FastenPicker;
 use crate::form::labeled;
 use crate::machining::fasten::{self, FastenDraft};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
@@ -159,6 +160,8 @@ pub(crate) struct PanelCard {
     material_picker: MaterialPicker,
     /// The catalogue banding browser this card's band rows and Add banding open (U258).
     banding_picker: BandingPicker,
+    /// The catalogue fastener browser the fastener card's record button opens (U259).
+    fasten_picker: FastenPicker,
     /// The banding record chosen for Add banding on one panel, until a segment is banded (view state).
     band_add: Option<(Id, ItemId)>,
     /// The active category of the card.
@@ -556,6 +559,8 @@ struct FastenWindow {
     draft: FastenDraft,
     /// The shared host: title, close, confirm and Escape.
     card: OperationCard,
+    /// The join-board search text in the card (view state, never in the document).
+    join_query: String,
     /// A refused confirm, shown inside the card.
     error: Option<String>,
 }
@@ -576,7 +581,7 @@ impl FastenWindow {
         };
         let mut card = OperationCard::default();
         card.open_at(anchor);
-        Some(Self { panel, machining, anchor: anchor_edge, draft, card, error: None })
+        Some(Self { panel, machining, anchor: anchor_edge, draft, card, join_query: String::new(), error: None })
     }
 
     /// Draws the card's rows: the end, record, against board, span mode, inset and run or clearance.
@@ -587,7 +592,7 @@ impl FastenWindow {
         project: &model::Project,
         catalogue: &catalog::Catalogue,
         geometry: Option<&PanelGeometry>,
-    ) {
+    ) -> bool {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
@@ -603,8 +608,9 @@ impl FastenWindow {
                 project,
                 catalogue,
                 draft: &mut self.draft,
+                join_query: &mut self.join_query,
             },
-        );
+        )
     }
 
     /// Writes the draft as one command (or add), or nothing when it names the stored line already.
@@ -958,6 +964,7 @@ impl PanelCard {
             self.error = None;
             self.material_picker.close();
             self.banding_picker.close();
+            self.fasten_picker.close();
             self.band_add = None;
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
@@ -968,6 +975,9 @@ impl PanelCard {
         }
         if self.banding_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
             self.banding_picker.close();
+        }
+        if self.fasten_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
+            self.fasten_picker.close();
         }
         if self.band_add.is_some_and(|(picker_panel, _)| picker_panel != panel_id) {
             self.band_add = None;
@@ -1402,6 +1412,42 @@ impl PanelCard {
         self.banding_picker.is_open()
     }
 
+    /// Draws the fastener picker over the scene and puts a picked record into the open card's draft.
+    ///
+    /// The pick writes nothing: the card's Apply still writes the one command, so Escape closes the
+    /// browser and leaves the draft as it was (U259).
+    pub(crate) fn show_fasten_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        if self.fasten_window.is_none() {
+            self.fasten_picker.close();
+            return;
+        }
+        if let Some(panel) = self.fasten_picker.panel()
+            && session.project().panel(panel).is_none()
+        {
+            self.fasten_picker.close();
+            return;
+        }
+        if let Some(panel) = self.fasten_picker.panel() {
+            let target = session.project().node(panel).map(|node| node.name().to_owned());
+            self.fasten_picker.set_target(target);
+        }
+        if let Some((panel, fastener)) = self.fasten_picker.show(ctx, session.catalogue(), scene)
+            && let Some(window) = self.fasten_window.as_mut().filter(|window| window.panel == panel)
+        {
+            window.draft.fastener = fastener;
+        }
+    }
+
+    /// The rectangle the fastener picker covered last frame, for `Chrome::covers`.
+    pub(crate) fn fasten_picker_rect(&self) -> Option<egui::Rect> {
+        self.fasten_picker.rect()
+    }
+
+    /// Whether the fastener picker is up, so the window keeps the keys for it.
+    pub(crate) fn fasten_picker_is_open(&self) -> bool {
+        self.fasten_picker.is_open()
+    }
+
     /// Mirrors the joint the selection names, so the row it belongs to answers the card.
     ///
     /// The editor hands the selection's answer here before every draw: one place decides which joint
@@ -1710,7 +1756,7 @@ impl PanelCard {
             .as_ref()
             .and_then(|window| window.card.rect())
             .or_else(|| self.profile_window.as_ref().and_then(|window| window.card.rect()))
-            .or_else(|| self.fasten_window.as_ref().and_then(|window| window.card.rect()))
+            .or_else(|| (!self.fasten_picker_is_open()).then(|| self.fasten_window.as_ref()?.card.rect()).flatten())
     }
 
     /// Whether an operation card is up, so the window keeps the keys for it.
@@ -1785,27 +1831,45 @@ impl PanelCard {
 
     /// Draws the open fastener parameter card and writes its one command on confirm (U147).
     fn show_fasten_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
-        let Some(mut window) = self.fasten_window.take() else { return };
+        let Some(mut window) = self.fasten_window.take() else {
+            self.fasten_picker.close();
+            return;
+        };
         let exists = session
             .project()
             .panel(window.panel)
             .is_some_and(|panel| window.machining.is_none_or(|id| panel.machining_by_id(id).is_some()));
         if !exists {
+            self.fasten_picker.close();
+            return;
+        }
+        // While the browser is up it owns Escape and Enter; the card underneath keeps its draft
+        // and reappears when the browser closes.
+        if self.fasten_picker.is_open() {
+            self.fasten_window = Some(window);
             return;
         }
         let lang = crate::language(ctx);
         let title = Message::MachiningFasten.text(lang).to_owned();
         let mut card = std::mem::take(&mut window.card);
         let geometry = session.panel_geometry(window.panel).ok();
+        let mut open_picker = false;
         let outcome = match session.project().panel(window.panel) {
             Some(panel) => {
                 let project = session.project();
                 let catalogue = session.catalogue();
-                card.show(ctx, viewport, title, |ui| window.fields(ui, panel, project, catalogue, geometry.as_ref()))
+                card.show(ctx, viewport, title, |ui| {
+                    open_picker = window.fields(ui, panel, project, catalogue, geometry.as_ref());
+                })
             }
             None => Outcome::Cancelled,
         };
         window.card = card;
+        if open_picker {
+            self.fasten_picker.open(window.panel, Some(window.draft.fastener));
+            self.fasten_window = Some(window);
+            return;
+        }
         let keep = match outcome {
             Outcome::Confirmed => match window.commit(session, lang) {
                 Ok(()) => false,
@@ -1819,6 +1883,8 @@ impl PanelCard {
         };
         if keep {
             self.fasten_window = Some(window);
+        } else {
+            self.fasten_picker.close();
         }
     }
 
@@ -5608,7 +5674,9 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))),
                     ..Default::default()
                 },
-                |ui| window.fields(ui, board, project, catalogue, geometry.as_ref()),
+                |ui| {
+                    let _ = window.fields(ui, board, project, catalogue, geometry.as_ref());
+                },
             );
             use egui::epaint::Shape;
             fn walk(shape: &Shape, out: &mut Vec<String>) {
@@ -5719,6 +5787,229 @@ mod tests {
         assert_eq!(session.project().panel(panel).expect("panel").machining().len(), before, "and one line removed");
         session.undo().expect("the seed is the only older entry");
         assert!(!session.can_undo(), "the append was one undo entry");
+    }
+
+    /// One frame of the open fastener parameter card and its picker over the scene.
+    fn fasten_frame(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1200.0));
+        let mut output =
+            context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let ctx = ui.ctx().clone();
+                card.show_corner_card(&ctx, session, screen);
+                card.show_fasten_picker(&ctx, session, screen);
+            });
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Clicks one named control of the fastener card or its picker by accesskit role and label.
+    fn fasten_click(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        role: egui::accesskit::Role,
+        label: &str,
+    ) -> egui::FullOutput {
+        let _ = fasten_frame(context, card, session, Vec::new());
+        let probe = fasten_frame(context, card, session, Vec::new());
+        let at = role_center(&probe, role, label)
+            .unwrap_or_else(|| panic!("the fastener card draws no {role:?} named {label:?}: {:?}", painted(&probe)));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        fasten_frame(context, card, session, vec![egui::Event::PointerMoved(at)]);
+        fasten_frame(context, card, session, vec![button(true)]);
+        fasten_frame(context, card, session, vec![button(false)]);
+        fasten_frame(context, card, session, Vec::new())
+    }
+
+    #[test]
+    fn a_fastener_card_opens_the_picker_searches_and_confirm_writes_one_command() {
+        // U259: the record row opens the shared ItemPicker fastener configuration, search narrows
+        // the fasteners, a row choice updates the draft without writing, and Apply writes the one
+        // update command in one undo entry.
+        let catalogue = catalog::Starter::new()
+            .fastener(302, "Dowel 8 x 30", mm(30), mm(8), "side-panel-pattern")
+            .fastener(303, "Confirmat 7 x 50", mm(50), mm(7), "side-panel-pattern")
+            .catalogue()
+            .expect("a catalogue with two fasteners");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let dowel = ItemId::new(1, 302).expect("the dowel");
+        let confirmat = ItemId::new(1, 303).expect("the confirmat");
+        let anchor = MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") });
+        let request = PanelMachiningAdd {
+            panel,
+            anchor,
+            params: MachiningParams::Fasten(model::Fastening::new(dowel, model::FastenSpan::Whole)),
+        };
+        let line = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let window = FastenWindow::open(&session, panel, Some(line), rect).expect("the card opens");
+        let mut card = PanelCard { fasten_window: Some(window), ..Default::default() };
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+
+        let _ = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let shown = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let texts = painted(&shown);
+        assert!(texts.iter().any(|text| text == "Dowel 8 x 30"), "the card names its record: {texts:?}");
+        assert!(!card.fasten_picker_is_open(), "the record is a button, not an open browser");
+
+        fasten_click(&context, &mut card, &mut session, egui::accesskit::Role::Button, "Dowel 8 x 30");
+        assert!(card.fasten_picker_is_open(), "the record button opens the fastener browser");
+        let _ = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let opened = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let title = Message::FastenerPickerFor.with(crate::Lang::En, ["Shelf"]);
+        let texts = painted(&opened);
+        assert!(texts.contains(&title), "the browser names the panel: {texts:?}");
+        assert_eq!(card.fasten_picker.rows().len(), 2, "both fasteners are offered");
+
+        fasten_frame(&context, &mut card, &mut session, vec![egui::Event::Text("confirmat".to_owned())]);
+        let rows: Vec<String> = card.fasten_picker.rows().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(rows, vec!["Confirmat 7 x 50".to_owned()], "search narrows the fastener rows");
+        let preview = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let texts = painted(&preview);
+        assert!(texts.iter().any(|text| text == "1-303"), "the preview prints the record id: {texts:?}");
+
+        let before = session.project().revision();
+        fasten_click(&context, &mut card, &mut session, egui::accesskit::Role::Button, "Confirmat 7 x 50");
+        assert!(!card.fasten_picker_is_open(), "choosing a row closes the browser");
+        assert_eq!(
+            card.fasten_window.as_ref().map(|window| window.draft.fastener),
+            Some(confirmat),
+            "the pick updates the card's draft"
+        );
+        assert_eq!(session.project().revision(), before, "picking alone writes nothing");
+
+        fasten_click(
+            &context,
+            &mut card,
+            &mut session,
+            egui::accesskit::Role::Button,
+            Message::Apply.text(crate::Lang::En),
+        );
+        assert!(card.fasten_window.is_none(), "Apply closes the card");
+        let record = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            record.fastening().map(|fastening| fastening.fastener()),
+            Some(confirmat),
+            "Apply writes the draft's record"
+        );
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        let restored = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            restored.fastening().map(|fastening| fastening.fastener()),
+            Some(dowel),
+            "one undo restores the previous record"
+        );
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the confirm was exactly one undo entry");
+    }
+
+    #[test]
+    fn a_missing_fastener_kind_shows_the_fastener_none_sentence() {
+        // U259: a directory that declares no fastener kind offers nothing and says so.
+        let catalogue = catalog::Catalogue::new([], catalog::Registries::default()).expect("an empty directory");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let window = FastenWindow::open(&session, panel, None, rect).expect("a blank card opens");
+        let mut card = PanelCard { fasten_window: Some(window), ..Default::default() };
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let _ = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let output = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let texts = painted(&output);
+        assert!(
+            texts.iter().any(|text| text == Message::FastenerNone.text(crate::Lang::En)),
+            "a directory with no fastener kind says so: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_fastener_card_searches_the_boards_standing_against_the_end() {
+        // U259: join candidates are the panels Project::standing_against answers, search narrows
+        // them, and a pick only updates the draft.
+        let size = PanelNominalSize::new(mm(700), mm(500)).expect("a size");
+        let shelf =
+            Panel::new(Id::new(2).expect("id"), "Shelf", size, None, mm(18), Placement::IDENTITY).expect("shelf");
+        let front =
+            Panel::new(Id::new(4).expect("id"), "Front", size, None, mm(18), Placement::IDENTITY).expect("front");
+        let side = Panel::new(Id::new(5).expect("id"), "Side", size, None, mm(18), Placement::IDENTITY).expect("side");
+        let away =
+            Placement::new(geom::DVec3::new(0.0, 5_000.0, 0.0), geom::DQuat::IDENTITY).expect("a placement far away");
+        let far = Panel::new(Id::new(6).expect("id"), "Far", size, None, mm(18), away).expect("far");
+        let root = model::Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![shelf.into(), front.into(), side.into(), far.into()],
+        );
+        let project = model::Project::new(root).expect("a project");
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let mut session = Session::with_directory(project, catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let anchor = MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") });
+        let request = PanelMachiningAdd {
+            panel,
+            anchor,
+            params: MachiningParams::Fasten(model::Fastening::new(
+                ItemId::new(1, 302).expect("the dowel"),
+                model::FastenSpan::Whole,
+            )),
+        };
+        let line = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let window = FastenWindow::open(&session, panel, Some(line), rect).expect("the card opens");
+        let mut card = PanelCard { fasten_window: Some(window), ..Default::default() };
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+
+        let _ = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let shown = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let texts = painted(&shown);
+        assert!(texts.iter().any(|text| text == Message::JointSecondSearch.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Front"), "a standing board is offered: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Side"), "every standing board is offered: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Far"), "a board away from the end is not: {texts:?}");
+
+        card.fasten_window.as_mut().expect("window").join_query = "side".to_owned();
+        let filtered = fasten_frame(&context, &mut card, &mut session, Vec::new());
+        let texts = painted(&filtered);
+        assert!(texts.iter().any(|text| text == "Side"), "the search keeps the matching board: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Front"), "and hides the other: {texts:?}");
+
+        let revision = session.project().revision();
+        fasten_click(&context, &mut card, &mut session, egui::accesskit::Role::Button, "Side");
+        assert_eq!(
+            card.fasten_window.as_ref().and_then(|window| window.draft.join),
+            Some(Id::new(5).expect("side")),
+            "the clicked standing board is the draft's join"
+        );
+        assert_eq!(session.project().revision(), revision, "choosing the join writes nothing");
     }
 
     #[test]

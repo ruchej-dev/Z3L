@@ -36,6 +36,7 @@ mod draw_menu;
 mod drilling;
 mod drilling_card;
 mod editor;
+mod fasten_picker;
 mod form;
 pub mod guides;
 pub mod home;
