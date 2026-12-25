@@ -152,6 +152,45 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    mesh shows a blind pocket rather than a through opening, Through still works, invalid depth
    is refused/validated readably, and cargo xtask ci --changed is green.
   `files: crates/ui/src/machining/cutout.rs,crates/ui/src/machining/mod.rs,crates/ui/src/editor/drawing.rs,crates/ui/src/panel_card.rs,crates/engine/src/panel_cmds/machining.rs`
+- `[ ]` **X186** Placed fastener/hardware not visible: show missing model in the card and fix resolved model visibility
+  Why: Owner report 2026-12-25: after placing a fastener/hardware item it was not visible in
+   the scene; if the part has no model, the card does not explain that. The card must say when
+   there is no fastener/hardware model.
+  Shape: Reproduce placing a fastener/hardware catalogue record (starter package, picker/panel
+   fastening path, Add accessory) and inspect its resolved instance state: NoPart, MissingPart,
+   MissingItem, PartChanged/Refused and Resolved. If a Resolved model exists but is not
+   drawn/placed in the viewport/shepherd mesh, fix the placement/render path; if the record has
+   no part model or its file is absent, show it explicitly in the instance/hardware card (and
+   wherever the placed node is described) with a readable EN/RU message naming the record and
+   why nothing is drawn (no model, model file missing with path, record missing, refused), plus
+   a viewport cue if appropriate. Keep the existing drilling-line section and switch working
+   and do not fake a model.
+  Done: Tests cover an instance with NoPart and MissingPart yielding a visible card sentence
+   naming the missing fastener/hardware model (EN/RU) and a Resolved instance still drawing;
+   placing a hardware item either shows its model or the card plainly explains there is no
+   model; existing instance/drilling tests pass; cargo xtask ci --changed is green.
+  `files: crates/ui/src/instance_card.rs,crates/ui/src/editor/cards.rs,crates/engine/src/parts.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,crates/text/src/messages.rs`
+- `[ ]` **U265** Picker preview shows material colour or hardware model; single click previews only, confirm with Choose button or double-click
+  Why: Owner request 2026-12-25: in the picker card add a part where the material colour or
+   hardware model is visible; add a Choose button so choosing does not happen by clicking a
+   record. Clicking a material should only select it for viewing its properties; confirming the
+   choice must be by the button or a double-click.
+  Shape: Extend the shared ItemPicker popup and its preview: add a dedicated visible preview
+   area that renders the material colour/decor (or board look) for board/banding records and
+   the hardware/fastener model preview for hardware records (or a clear 'no model'
+   placeholder), beside the properties list. Change selection semantics for every picker
+   source: a single click on a row only highlights/previews it and shows its properties; it no
+   longer commits. Confirming is an explicit Choose/Выбрать button (enabled only with a
+   highlighted record) or a double-click on a row; keep Enter in the search field and Escape
+   behaviour, and close on confirmation with one owner command/undo entry. Update material,
+   banding, cutter, fastener and cutout/contour picker callers and their previews consistently;
+   keep the fixed-size/resizable picker layout from X183.
+  Done: Headless UI tests prove a single click only previews (no command dispatched), the
+   Choose button confirms the highlighted record in one dispatch, double-click confirms, Enter
+   confirms, and Escape cancels; the preview area shows material colour for boards and a
+   hardware model preview (with a readable no-model state) for fasteners; all picker callers
+   still choose their record and cargo xtask ci --changed is green.
+  `files: crates/ui/src/item_picker.rs,crates/ui/src/material_picker.rs,crates/ui/src/banding_picker.rs,crates/ui/src/cutter_picker.rs,crates/ui/src/fasten_picker.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/catalogue.rs`
 
 ## Bugs
 
