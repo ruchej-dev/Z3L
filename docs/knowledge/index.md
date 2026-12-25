@@ -878,6 +878,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0414` | adr | 0414. Resuming a full render continues its pinned accumulation | `docs/decisions/0414-resuming-a-full-render-continues-its-pinned-accumulation.md` |
 | `adr:0415` | adr | 0415. Context menus are four kinds with one skeleton and one host | `docs/decisions/0415-context-menus-are-four-kinds-with-one-skeleton.md` |
 | `adr:0416` | adr | 0416. An unassigned panel draws one neutral placeholder, not an id palette | `docs/decisions/0416-an-unassigned-panel-draws-one-neutral-placeholder.md` |
+| `adr:0417` | adr | 0417. GPU tests are paused and heavy `cargo xtask ci` is serialized by a lock file | `docs/decisions/0417-gpu-tests-paused-and-heavy-ci-serialized-by-a-lock-file.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

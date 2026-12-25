@@ -375,19 +375,21 @@ untracked files, maps paths through `cargo metadata` to changed packages, revers
 meta gates, runs `fmt` always, clippy/tests for the affected closure, and prints selected and
 skipped steps; `--dry-run` prints the selection without running commands. It falls back to full
 coverage above about 60% of workspace packages affected, for foundation/global/unknown paths, or
-when the base cannot resolve. The GPU step (opt-in `#[ignore]` tests in `final`, `render` and the
-shell) runs only when render/graphics paths changed, or with `--gpu`; run all GPU suites explicitly
-with `cargo xtask test-gpu`. Ordinary `cargo test` and the CPU ci steps open no GPU device. The
-global `z3l-ci.lock` is gone: CPU-only gates do not serialize across worktrees; only GPU test
-processes take the shared test GPU lock. The full `cargo xtask ci` is for a merge to `main`, a
-push, or a manual/foundation/root/global check — not for every merge to `dev` or every commit.
+when the base cannot resolve. GPU tests are paused by `GPU_TESTS_PAUSED = true` in
+`xtask/src/main.rs` (ADR 0417): `ci` (full, changed, fallback, `--gpu`) and `cargo xtask test-gpu`
+select and run no GPU suite and print `GPU tests: skipped (paused)`; every real GPU test stays
+`#[ignore]`, and ordinary `cargo test` opens no GPU device. The heavy `cargo xtask ci` (full and
+`--changed`, not `--dry-run`) takes the machine-wide `z3l-ci.lock` so worktrees serialize heavy
+gates; fast package checks take no lock, and GPU test processes still take `z3l-gpu-test.lock`.
+The full `cargo xtask ci` is for a merge to `main`, a push, or a manual/foundation/root/global
+check — not for every merge to `dev` or every commit.
 
 The full `cargo xtask ci` runs `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib --tests`,
 `cargo test -p state-contract --doc`, `cargo xtask layers`, `cargo xtask ui-rules`,
 `cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki`, `cargo xtask skills` and
-`cargo xtask kb --check`, then the conditional GPU step, in that order,
-stopping at the first failure. The test step builds no doctest target — a doctest target links a
+`cargo xtask kb --check`, then the GPU step (skipped while `GPU_TESTS_PAUSED` is true), in that
+order, stopping at the first failure. The test step builds no doctest target — a doctest target links a
 crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
 doctest is added to the `doc` step in the same change. Run the steps individually while
 iterating (see below); run `cargo fmt --all` to fix formatting, the gate only checks it.

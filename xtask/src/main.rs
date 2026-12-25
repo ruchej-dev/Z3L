@@ -17,6 +17,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -449,6 +450,14 @@ const GLOBAL_PREFIXES: &[&str] = &[".cargo/", "vendor/"];
 /// Foundation crates whose change affects nearly every consumer and therefore runs the full gate.
 const FOUNDATION_CRATES: &[&str] = &["units", "geom", "kernel", "model", "param", "mesh", "engine", "project"];
 
+/// Owner decision 2026-12-25: every GPU test is paused while parallel foundation work runs.
+/// Flipping this to `false` restores the conditional GPU step in `ci` and `test-gpu`; the
+/// selection code stays intact below.
+const GPU_TESTS_PAUSED: bool = true;
+
+/// The machine-wide lock file that serializes heavy `cargo xtask ci` runs across worktrees.
+const CI_LOCK_FILE: &str = "z3l-ci.lock";
+
 /// The opt-in GPU suites: every test in them that opens a device is `#[ignore]`, so ordinary
 /// tests and the CPU `ci` steps never create a GPU context (I12).
 struct GpuSuite {
@@ -598,8 +607,14 @@ struct GatePlan {
 impl GatePlan {
     fn fallback(workspace: &Workspace, files: Vec<String>, force_gpu: bool, reason: String) -> Self {
         let all = workspace.names();
-        let gpu_suites = GPU_SUITES.iter().map(|suite| suite.name).collect();
-        let gpu_note = if force_gpu { "forced by --gpu".to_owned() } else { "full fallback".to_owned() };
+        let (gpu_suites, gpu_note) = if GPU_TESTS_PAUSED {
+            (Vec::new(), "paused".to_owned())
+        } else {
+            (
+                GPU_SUITES.iter().map(|suite| suite.name).collect(),
+                if force_gpu { "forced by --gpu".to_owned() } else { "full fallback".to_owned() },
+            )
+        };
         Self {
             full: true,
             full_reason: Some(reason),
@@ -775,7 +790,9 @@ fn plan_changed(workspace: &Workspace, files: &[String], force_gpu: bool) -> Gat
 
     let all_suites = || GPU_SUITES.iter().map(|suite| suite.name).collect::<Vec<_>>();
     let broad_fallback = full_reason.as_deref().is_some_and(|reason| reason.contains("affected (>60%)"));
-    let (gpu_suites, gpu_note) = if force_gpu {
+    let (gpu_suites, gpu_note) = if GPU_TESTS_PAUSED {
+        (Vec::new(), "paused".to_owned())
+    } else if force_gpu {
         (all_suites(), "forced by --gpu".to_owned())
     } else if full && !broad_fallback {
         (all_suites(), format!("full fallback ({})", full_reason.as_deref().unwrap_or("coverage")))
@@ -946,6 +963,10 @@ fn gpu_status_line(suites: &[&str], note: &str) -> String {
 }
 
 fn run_gpu_suites(root: &Path, suites: &[&'static str], note: &str) -> Result<(), String> {
+    if GPU_TESTS_PAUSED {
+        println!("ci: {}", gpu_status_line(&[], "paused"));
+        return Ok(());
+    }
     println!("ci: {}", gpu_status_line(suites, note));
     if suites.is_empty() {
         return Ok(());
@@ -966,7 +987,39 @@ fn full_ci_cpu_steps(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Path of the machine-wide lock that serializes heavy `cargo xtask ci` runs across worktrees.
+fn ci_lock_path() -> PathBuf {
+    std::env::temp_dir().join(CI_LOCK_FILE)
+}
+
+/// Opens `path` and takes an exclusive lock for the lifetime of the returned [`File`].
+///
+/// Contention prints one sentence naming the lock and then blocks until the holder exits or drops
+/// it; the operating system releases the lock on process exit or unwind. The `ci` command holds
+/// one such file for the whole run, and `--dry-run` never takes it.
+fn acquire_ci_lock(path: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("cannot open the CI lock {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            println!("ci: another worktree is running the gate; waiting for {}", path.display());
+            file.lock().map_err(|error| format!("cannot lock the CI lock {}: {error}", path.display()))?;
+            Ok(file)
+        }
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock the CI lock {}: {error}", path.display())),
+    }
+}
+
 fn full_gpu_selection(root: &Path, force_gpu: bool) -> (Vec<&'static str>, String) {
+    if GPU_TESTS_PAUSED {
+        return (Vec::new(), "paused".to_owned());
+    }
     if force_gpu {
         return (GPU_SUITES.iter().map(|suite| suite.name).collect(), "forced by --gpu".to_owned());
     }
@@ -1120,6 +1173,7 @@ fn run_ci_command(global: &Global, config: &Config, args: &[String]) -> Result<(
     let options = parse_ci_args(args)?;
     let force_gpu = options.force_gpu;
     let dry_run = options.dry_run;
+    let _ci_lock = if dry_run { None } else { Some(acquire_ci_lock(&ci_lock_path())?) };
     if options.changed {
         run_ci_changed(global, config, force_gpu, dry_run)
     } else if dry_run {
@@ -1196,6 +1250,10 @@ static HOST: &[PlanCommand] = &[
         run: |global, _, args| {
             if let Some(other) = args.first() {
                 return Err(format!("unknown `test-gpu` option `{other}`; usage: test-gpu"));
+            }
+            if GPU_TESTS_PAUSED {
+                println!("GPU tests: skipped (paused)");
+                return Ok(());
             }
             let suites: Vec<&'static str> = GPU_SUITES.iter().map(|suite| suite.name).collect();
             run_gpu_suites(&global.root, &suites, "manual test-gpu")?;
@@ -1555,16 +1613,23 @@ mod tests {
         assert!(!render.full);
         assert!(render.render_graphics, "the render crate is a graphics path");
         assert!(render.affected.contains("render") && render.affected.contains("app"));
-        assert_eq!(render.gpu_suites, ["render", "app"], "render plus its consumer app, not final");
         assert_eq!(render.changed_packages, ["render"].into_iter().map(str::to_owned).collect());
 
         let final_plan = plan_changed(&workspace, &paths(&["crates/final/src/gpu/denoise.rs"]), false);
         assert!(final_plan.render_graphics);
         assert!(final_plan.affected.contains("final") && final_plan.affected.contains("app"));
-        assert_eq!(final_plan.gpu_suites, ["final", "app"], "final plus app, not render");
 
         let app_render = plan_changed(&workspace, &paths(&["app/src/render_place.rs"]), false);
-        assert_eq!(app_render.gpu_suites, ["app"], "an app render path opts only the app GPU suite in");
+        if GPU_TESTS_PAUSED {
+            for plan in [&render, &final_plan, &app_render] {
+                assert!(plan.gpu_suites.is_empty(), "paused GPU tests are never selected");
+                assert_eq!(plan.gpu_note, "paused");
+            }
+        } else {
+            assert_eq!(render.gpu_suites, ["render", "app"], "render plus its consumer app, not final");
+            assert_eq!(final_plan.gpu_suites, ["final", "app"], "final plus app, not render");
+            assert_eq!(app_render.gpu_suites, ["app"], "an app render path opts only the app GPU suite in");
+        }
     }
 
     #[test]
@@ -1601,7 +1666,11 @@ mod tests {
         assert!(note.meta.contains(&MetaGate::Plan) && note.meta.contains(&MetaGate::Kb));
         assert!(!note.meta.contains(&MetaGate::Docs), "a plan note does not run docs");
         assert!(note.gpu_suites.is_empty());
-        assert_eq!(note.gpu_note, "no render/graphics changes");
+        if GPU_TESTS_PAUSED {
+            assert_eq!(note.gpu_note, "paused");
+        } else {
+            assert_eq!(note.gpu_note, "no render/graphics changes");
+        }
 
         let skill = plan_changed(&workspace, &paths(&[".pi/skills/test-strategy/SKILL.md"]), false);
         assert!(skill.affected.is_empty());
@@ -1627,7 +1696,12 @@ mod tests {
             let plan = plan_changed(&workspace, &paths(&[file]), false);
             assert!(plan.full, "`{file}` triggers full fallback");
             assert!(plan.meta.len() == ALL_META.len(), "full fallback runs every meta gate");
-            assert_eq!(plan.gpu_suites.len(), GPU_SUITES.len(), "full fallback includes every GPU suite");
+            if GPU_TESTS_PAUSED {
+                assert!(plan.gpu_suites.is_empty(), "paused GPU tests are never selected even on full fallback");
+                assert_eq!(plan.gpu_note, "paused");
+            } else {
+                assert_eq!(plan.gpu_suites.len(), GPU_SUITES.len(), "full fallback includes every GPU suite");
+            }
         }
     }
 
@@ -1660,7 +1734,47 @@ mod tests {
     }
 
     #[test]
-    fn the_ci_run_takes_no_global_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock() {
+    fn the_ci_lock_waits_for_its_holder_and_is_released_when_dropped() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!("z3l-ci-lock-test-{}.lock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let holder = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("the temporary lock file opens");
+        holder.try_lock().expect("the holder takes the lock");
+        let (started, start_rx) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let waiter_path = path.clone();
+        let waiter = std::thread::spawn(move || {
+            started.send(()).expect("the waiter announces itself");
+            let lock = acquire_ci_lock(&waiter_path).expect("the waiter acquires the lock after release");
+            done.send(lock).expect("the waiter hands the lock back");
+        });
+        start_rx.recv_timeout(Duration::from_secs(2)).expect("the waiter thread started");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            matches!(done_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout)),
+            "the waiter blocks while the holder keeps the lock"
+        );
+        holder.unlock().expect("the holder releases the lock");
+        let acquired = done_rx.recv_timeout(Duration::from_secs(5)).expect("the waiter acquires after release");
+        waiter.join().expect("the waiter thread joins");
+        drop(acquired);
+        let probe =
+            OpenOptions::new().read(true).write(true).open(&path).expect("the lock file opens for the release probe");
+        probe.try_lock().expect("dropping the acquired file releases the ci lock");
+        probe.unlock().expect("the probe releases its own check lock");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_ci_run_serializes_on_a_global_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace root above xtask");
         let source = |relative: &str| std::fs::read_to_string(root.join(relative)).expect("the source file reads");
         fn body<'a>(text: &'a str, needle: &str) -> &'a str {
@@ -1670,9 +1784,10 @@ mod tests {
         let xtask = source("xtask/src/main.rs");
         let production =
             xtask.split_once("#[cfg(test)]\nmod tests").map(|(production, _)| production).unwrap_or(&xtask);
-        assert!(!production.contains("z3l-ci.lock"), "CPU gates no longer take a global ci lock (I12)");
-        assert!(!production.contains("acquire_ci_lock"), "the ci lock helper is gone");
-        assert!(!production.contains("CI_LOCK_FILE"), "the ci lock constant is gone");
+        assert!(production.contains("z3l-ci.lock"), "heavy ci runs take the machine-wide lock (ADR 0417)");
+        assert!(production.contains("acquire_ci_lock"), "the ci lock helper exists");
+        assert!(production.contains("CI_LOCK_FILE"), "the ci lock constant exists");
+        assert!(production.contains("GPU_TESTS_PAUSED"), "GPU tests have an explicit pause switch");
         assert!(production.contains("name: \"test-gpu\""), "an explicit manual GPU suite command exists");
         assert!(production.contains("name: \"check-changed\""), "the changed-gate alias exists");
         assert!(

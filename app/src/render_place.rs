@@ -5080,6 +5080,7 @@ mod tests {
         assert!(queue.stopped());
     }
 
+    #[ignore = "GPU tests paused (owner, 2026-12-25)"]
     #[test]
     fn a_preview_request_uses_the_adaptive_band_and_progressive_accumulates_samples() {
         // Y68: one Sample for Interactive Preview inside 320–480 px, the Progressive Preview
@@ -5144,6 +5145,7 @@ mod tests {
         place.wait(&ctx, Some(&state));
     }
 
+    #[ignore = "GPU tests paused (owner, 2026-12-25)"]
     #[test]
     fn a_still_progressive_preview_accumulates_samples_while_the_camera_stays_still() {
         // Y68: a Progressive Preview publishes intermediate checkpoints as samples accumulate
@@ -5197,6 +5199,7 @@ mod tests {
         }
     }
 
+    #[ignore = "GPU tests paused (owner, 2026-12-25)"]
     #[test]
     fn an_explicit_final_render_is_identical_under_every_performance_mode() {
         // Y68: the performance mode changes preview policy only; Final Render keeps the exact

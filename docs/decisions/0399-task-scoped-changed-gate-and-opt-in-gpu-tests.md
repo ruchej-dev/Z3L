@@ -1,6 +1,6 @@
 # 0399. A task-scoped changed gate, and GPU tests are opt-in
 
-- Status: Accepted
+- Status: Accepted; GPU step paused and global ci lock restored by [0417](0417-gpu-tests-paused-and-heavy-ci-serialized-by-a-lock-file.md)
 - Date: 2026-12-23
 
 ## Context
