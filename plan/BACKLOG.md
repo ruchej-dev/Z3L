@@ -191,6 +191,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    hardware model preview (with a readable no-model state) for fasteners; all picker callers
    still choose their record and cargo xtask ci --changed is green.
   `files: crates/ui/src/item_picker.rs,crates/ui/src/material_picker.rs,crates/ui/src/banding_picker.rs,crates/ui/src/cutter_picker.rs,crates/ui/src/fasten_picker.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/catalogue.rs`
+- `[ ]` **F8** Kernel solids from sections and operations must merge coplanar triangles into single planar faces (rectangle-to-hexagon loft, sweeps, fillets/roundings, booleans)
+  Why: Owner report 2026-12-25: bodies built through sections (for example a rectangular bottom
+   and a hexagonal top) come out covered in triangle faces instead of clean planar faces. If an
+   outer contour is a plane, the solid must have one large planar face there, not a
+   triangulated patch. The same applies to every kernel operation including fillets/roundings:
+   planar surfaces must stay whole faces, not triangle soup. Earlier F4/F6/F7 improved analytic
+   extrusions, loft surfaces and tessellation but did not merge coplanar triangle faces in the
+   solids built from triangle shells.
+  Shape: Fix the triangle-shell-to-solid path in kernel-truck: solid_from_mesh currently
+   creates one truck planar face per triangle and is used by mesh bodies, sweep, loft and
+   primitive operands; reconstruct maximal connected coplanar planar faces from the closed
+   triangle mesh instead (merge coplanar adjacent triangles into one face bounded by its outer
+   wire and holes, preserving shared edges/topology, winding and watertightness), and make the
+   same face-cleanup apply to boolean results, tools and roundover/fillet/chamfer/profile
+   operations so planar regions are whole faces, curved regions stay smooth analytic/NURBS
+   where the kernel has them rather than faceted planar triangles, and cap contours (rectangle,
+   hexagon, profile rings) become single planar faces. Keep existing exact extrude_solid
+   analytic faces and all F4/F6/F7/W3 behaviour. Measure face counts: a rectangle-to-hexagon
+   loft has one rectangular bottom face, one hexagonal top face and clean planar side faces
+   where planar, instead of triangle faces; a fillet/rounding result has clean planar faces
+   beside the curved face; a boolean result merges coplanar operands into one face.
+  Done: Tests in kernel-truck inspect the resulting B-rep solid faces and prove planar
+   caps/regions are single merged faces (rectangle-to-hexagon loft bottom/top, planar side
+   faces, profile roundover/fillet/chamfer results, boolean unions), holes and topology stay
+   valid and solids remain watertight with unchanged volumes; no operation regresses to one
+   planar face per triangle; face counts and timing are measured and F4/F6/F7/W3 tests and
+   cargo xtask ci --changed are green.
+  `files: crates/kernel-truck/src/lib.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/loft_nurbs.rs,crates/kernel-truck/src/sweep_nurbs.rs,crates/kernel-truck/src/tolerance.rs,crates/param/src/solid.rs`
 
 ## Bugs
 
