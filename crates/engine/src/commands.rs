@@ -1165,7 +1165,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 148);
+        assert_eq!(registry.specs().len(), 149);
     }
 
     #[test]
