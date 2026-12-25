@@ -34,6 +34,12 @@ pub(crate) const ENVIRONMENT_EXTENSION: &str = "hdr";
 /// The extension a material library archive is saved with.
 pub(crate) const ARCHIVE_EXTENSION: &str = "zip";
 
+/// The extension a GLB mesh export is saved with.
+pub(crate) const MESH_GLB_EXTENSION: &str = "glb";
+
+/// The extension a binary STL mesh export is saved with.
+pub(crate) const MESH_STL_EXTENSION: &str = "stl";
+
 /// Which way the file manager is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PickMode {
@@ -78,6 +84,10 @@ pub(crate) enum PickMode {
     /// Its three extensions are one pick because the program writes its three document kinds in one
     /// container: the reader tells them apart by what the file holds and never by the name on disk.
     Basis,
+    /// Choose the file a GLB mesh export is written to (K33).
+    MeshGlb,
+    /// Choose the file a binary STL mesh export is written to (K33).
+    MeshStl,
 }
 
 /// The order one gesture gives the system file manager.
@@ -118,6 +128,7 @@ impl Order {
             PickMode::MaterialArchiveImport => Message::MaterialsArchiveTitle,
             PickMode::Project => Message::ImportProjectTitle,
             PickMode::Basis => Message::ImportBasisTitle,
+            PickMode::MeshGlb | PickMode::MeshStl => Message::ExportMeshSaveTitle,
         }
         .text(self.lang)
     }
@@ -132,6 +143,8 @@ impl Order {
             PickMode::Model | PickMode::PreviewModel => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
+            PickMode::MeshGlb => Message::ExportMeshGlbFiles,
+            PickMode::MeshStl => Message::ExportMeshStlFiles,
             PickMode::CatalogueSet | PickMode::MaterialPackageFolder => Message::CatalogueFolder,
             PickMode::MaterialLibrary => Message::MaterialLibraryFolder,
             PickMode::MaterialArchiveSave | PickMode::MaterialArchiveImport => Message::MaterialsArchiveFiles,
@@ -155,6 +168,8 @@ impl Order {
             PickMode::Basis => import::basis::EXTENSIONS,
             PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => &[],
             PickMode::MaterialArchiveSave | PickMode::MaterialArchiveImport => &[ARCHIVE_EXTENSION],
+            PickMode::MeshGlb => &[MESH_GLB_EXTENSION],
+            PickMode::MeshStl => &[MESH_STL_EXTENSION],
             PickMode::Open | PickMode::Save | PickMode::CatalogueModel => &[EXTENSION],
         }
     }
@@ -186,6 +201,16 @@ pub(crate) fn archive_file(path: PathBuf) -> PathBuf {
     match path.extension() {
         Some(_) => path,
         None => path.with_extension(ARCHIVE_EXTENSION),
+    }
+}
+
+/// The path a mesh export writes to, with the chosen format's extension as its suffix so the file
+/// name and the container inside it cannot disagree.
+pub(crate) fn mesh_file(path: PathBuf, format: export::MeshFormat) -> PathBuf {
+    let extension = format.extension();
+    match path.extension().and_then(|value| value.to_str()) {
+        Some(suffix) if suffix.eq_ignore_ascii_case(extension) => path,
+        _ => path.with_extension(extension),
     }
 }
 
@@ -335,6 +360,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::ImagePath
         | PickMode::ViewportImage
         | PickMode::MaterialArchiveSave => pollster::block_on(dialog.save_file()),
+        PickMode::MeshGlb | PickMode::MeshStl => pollster::block_on(dialog.save_file()),
         PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => {
             pollster::block_on(dialog.pick_folder())
         }
@@ -454,5 +480,24 @@ mod tests {
         assert_eq!(folder_of(Some(Path::new("/tmp/scenes/cabinet.z3l"))), Some(PathBuf::from("/tmp/scenes")));
         assert_eq!(folder_of(Some(Path::new("cabinet.z3l"))), None, "a bare name names no folder to open");
         assert_eq!(folder_of(None), None, "an unsaved scene leaves the folder to the file manager");
+    }
+    #[test]
+    fn mesh_picks_filter_the_chosen_format_and_name_the_save_dialog() {
+        let glb = Order { mode: PickMode::MeshGlb, folder: None, name: Some("scene.glb".to_owned()), lang: Lang::En };
+        assert_eq!(glb.extensions(), &["glb"]);
+        assert_eq!(glb.title(), "Export mesh as");
+        assert_eq!(glb.filter(), "GLB models (glTF 2.0)");
+        let stl = Order { mode: PickMode::MeshStl, lang: Lang::Ru, ..glb.clone() };
+        assert_eq!(stl.extensions(), &["stl"]);
+        assert_eq!(stl.title(), "Сохранить сетку как");
+        assert_eq!(stl.filter(), "Двоичные модели STL");
+
+        assert_eq!(mesh_file(PathBuf::from("/tmp/part"), export::MeshFormat::Glb), PathBuf::from("/tmp/part.glb"));
+        assert_eq!(
+            mesh_file(PathBuf::from("/tmp/part.stl"), export::MeshFormat::Glb),
+            PathBuf::from("/tmp/part.glb"),
+            "the chosen format owns the suffix so the file cannot lie"
+        );
+        assert_eq!(mesh_file(PathBuf::from("/tmp/part.STL"), export::MeshFormat::Stl), PathBuf::from("/tmp/part.STL"));
     }
 }

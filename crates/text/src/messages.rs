@@ -48,6 +48,8 @@ messages! {
     MenuSave = ["Save", "Сохранить"],
     MenuSaveAs = ["Save As…", "Сохранить как…"],
     MenuSaveViewportPicture = ["Save viewport picture…", "Сохранить изображение вида…"],
+    MenuExport = ["Export", "Экспорт"],
+    MenuExportMesh = ["Mesh…", "Сетка…"],
     MenuCloseTab = ["Close tab", "Закрыть вкладку"],
     MenuExit = ["Exit", "Выход"],
     Untitled = ["Untitled", "Без имени"],
@@ -80,6 +82,37 @@ messages! {
     ModelFiles = ["3D models (STL, glTF)", "3D-модели (STL, glTF)"],
     ImportProjectTitle = ["Import a K3 project", "Импорт проекта К3"],
     ImportBasisTitle = ["Import a Basis-Mebelshchik document", "Импорт документа Базис-Мебельщик"],
+    ExportMeshTitle = ["Export mesh", "Экспорт сетки"],
+    ExportMeshSaveTitle = ["Export mesh as", "Сохранить сетку как"],
+    ExportMeshGlbFiles = ["GLB models (glTF 2.0)", "Модели GLB (glTF 2.0)"],
+    ExportMeshStlFiles = ["Binary STL models", "Двоичные модели STL"],
+    ExportMeshScope = ["Scope", "Область"],
+    ExportMeshScopeScene = ["Scene", "Сцена"],
+    ExportMeshScopeSelection = ["Selection", "Выделение"],
+    ExportMeshScopeSelectionHint = [
+        "Select an object to export a selection.",
+        "Выделите объект, чтобы экспортировать выделение."
+    ],
+    ExportMeshFormat = ["Format", "Формат"],
+    ExportMeshFormatGlb = ["GLB (glTF 2.0, metres, Y-up)", "GLB (glTF 2.0, метры, Y вверх)"],
+    ExportMeshFormatStl = ["STL (binary, millimetres, Z-up)", "STL (двоичный, миллиметры, Z вверх)"],
+    ExportMeshAction = ["Export…", "Экспортировать…"],
+    ExportMeshWritten = ["Exported {} part(s), {} triangles to {}", "Экспортировано частей: {}, треугольников: {} в {}"],
+    ExportMeshNoGeometry = [
+        "Nothing to export: the scene has no triangle geometry.",
+        "Нечего экспортировать: в сцене нет треугольной геометрии."
+    ],
+    ExportMeshNoGeometrySelection = [
+        "Nothing to export: the selection has no triangle geometry.",
+        "Нечего экспортировать: в выделении нет треугольной геометрии."
+    ],
+    ExportMeshFailed = ["Could not export the mesh: {}", "Не удалось экспортировать сетку: {}"],
+    ExportMeshOverwriteTitle = ["Replace existing file?", "Заменить существующий файл?"],
+    ExportMeshOverwriteBody = [
+        "{} already exists. Replacing it overwrites the file.",
+        "{} уже существует. Замена перезапишет файл."
+    ],
+    ExportMeshOverwriteProceed = ["Replace", "Заменить"],
 
     StatusImportedOne = ["Imported {} object", "Импортирован {} объект"],
     StatusImportedFew = ["Imported {} objects", "Импортировано {} объекта"],

@@ -119,8 +119,10 @@ use ui::{Orientation, Palette, TransformMode, icons, theme};
 
 use crate::chat::ChatAction;
 use crate::document::{DeleteRequest, Document, SnapChoice, delete_request};
-use crate::file_menu::{Answer, Confirm, FileAction, PreservedSections};
-use crate::file_picker::{PickMode, Picker, Started, scene_file};
+use crate::file_menu::{
+    Answer, Confirm, FileAction, MeshDialogOutcome, MeshExportChoice, MeshExportDialog, MeshScope, PreservedSections,
+};
+use crate::file_picker::{PickMode, Picker, Started, mesh_file, scene_file};
 use crate::header::{HeaderAction, HeaderState, TabView};
 use crate::scene_build::empty_session_with;
 
@@ -335,6 +337,17 @@ enum Gesture {
         /// The nodes the question counted.
         nodes: Vec<Id>,
     },
+    /// Replace this existing mesh-export file with the geometry already chosen.
+    ExportMesh {
+        /// The scene the export reads.
+        tab: TabId,
+        /// Which geometry the export covers.
+        scope: MeshScope,
+        /// Which mesh container is written.
+        format: export::MeshFormat,
+        /// The file the picker chose, already carrying the format's suffix.
+        path: std::path::PathBuf,
+    },
 }
 
 /// The folders the shell watches off the frame path: the workshop's nomenclature directory and the
@@ -420,6 +433,10 @@ struct App {
     opening: Option<crate::opening::Opening>,
     /// The close or the deletion that is waiting for the user's answer.
     pending_question: Option<PendingQuestion>,
+    /// The mesh-export dialog, when it is open (K33).
+    mesh_export: Option<MeshExportDialog>,
+    /// The scope and format of a mesh-export pick in flight.
+    pending_mesh_export: Option<MeshExportChoice>,
     /// Whether the frame should close the window: the context that sends the command is only at
     /// hand there, and quitting is a window operation, not a document one.
     quit_requested: bool,
@@ -774,6 +791,8 @@ impl App {
             scene_reader: crate::opening::disk_reader(),
             opening: None,
             pending_question: None,
+            mesh_export: None,
+            pending_mesh_export: None,
             quit_requested: false,
             pending_render: false,
             overlay_tab: None,
@@ -2035,6 +2054,34 @@ impl App {
             }
             return;
         }
+        // A mesh export pick belongs to the dialog that started it: the chosen path is normalized
+        // to the chosen format and lands in the asking tab, asking first before replacing a file.
+        if matches!(order.mode, PickMode::MeshGlb | PickMode::MeshStl) {
+            let tab = self.pick_tab.take();
+            let choice = self.pending_mesh_export.take();
+            let Some(path) = answer else {
+                return;
+            };
+            let (Some(tab), Some(choice)) = (tab, choice) else {
+                return;
+            };
+            if self.tabs.document(tab).is_none() {
+                return;
+            }
+            self.tabs.activate(tab);
+            let path = mesh_file(path, choice.format);
+            if path.exists() {
+                let lang = ui::language(ctx);
+                let question = Confirm::overwrite(&path, lang);
+                self.pending_question = Some(PendingQuestion {
+                    gesture: Gesture::ExportMesh { tab, scope: choice.scope, format: choice.format, path },
+                    question,
+                });
+            } else {
+                self.finish_mesh_export(tab, choice.scope, choice.format, &path, false);
+            }
+            return;
+        }
         // The pick is the asking tab's (ADR 0081): its answer lands there even when another tab was
         // activated behind the file manager's own window.
         let Some(asking) = self.pick_tab.take() else {
@@ -2067,6 +2114,8 @@ impl App {
             PickMode::Save => FileAction::Save(scene_file(path)),
             // The editor never asks for a price list: that pick belongs to the directory application.
             PickMode::Prices
+            | PickMode::MeshGlb
+            | PickMode::MeshStl
             | PickMode::Image
             | PickMode::ImagePath
             | PickMode::Environment
@@ -2154,6 +2203,7 @@ impl App {
             | FileAction::Import(_)
             | FileAction::ImportProject(_)
             | FileAction::ImportBasis(_)
+            | FileAction::ExportMesh
             | FileAction::Close
             | FileAction::Quit => None,
         };
@@ -2179,6 +2229,12 @@ impl App {
                 Ok(Started::Busy) => Ok(()),
                 Err(_) => Err(text::Message::PickFailed.text(lang).to_owned()),
             },
+            FileAction::ExportMesh => {
+                let tab = self.tabs.active_id();
+                let has_selection = !self.tabs.active().editor.selected_nodes().is_empty();
+                self.mesh_export = Some(MeshExportDialog::new(tab, has_selection));
+                Ok(())
+            }
             FileAction::Close => {
                 let active = self.tabs.active_id();
                 self.close_tab(active, lang);
@@ -2404,6 +2460,103 @@ impl App {
                 if let Some(document) = self.tabs.document_mut(tab) {
                     document.delete_nodes(&nodes);
                 }
+            }
+            Gesture::ExportMesh { tab, scope, format, path } => {
+                self.finish_mesh_export(tab, scope, format, &path, true);
+            }
+        }
+    }
+
+    /// Draws the mesh-export dialog, opens its file picker or finishes the export.
+    fn show_mesh_export_dialog(&mut self, ctx: &egui::Context) {
+        let Some((tab, has_selection)) = self.mesh_export.as_ref().and_then(|dialog| {
+            self.tabs.document(dialog.tab).map(|document| (dialog.tab, !document.editor.selected_nodes().is_empty()))
+        }) else {
+            self.mesh_export = None;
+            return;
+        };
+        let outcome = match self.mesh_export.as_mut() {
+            Some(dialog) => dialog.show(ctx, has_selection),
+            None => return,
+        };
+        match outcome {
+            MeshDialogOutcome::Open => {}
+            MeshDialogOutcome::Closed => self.mesh_export = None,
+            MeshDialogOutcome::Export(choice) => {
+                if self.mesh_export.take().is_some() {
+                    self.start_mesh_export(ctx, tab, choice);
+                }
+            }
+        }
+    }
+
+    /// Closes the dialog and asks the system file manager for the mesh target path.
+    fn start_mesh_export(&mut self, ctx: &egui::Context, tab: TabId, choice: MeshExportChoice) {
+        let lang = ui::language(ctx);
+        let Some(order) = self.tabs.document(tab).map(|document| document.export_mesh_order(choice.format, lang))
+        else {
+            return;
+        };
+        match self.picker.start(ctx, order) {
+            Ok(Started::Asked) => {
+                self.pick_tab = Some(tab);
+                self.pending_mesh_export = Some(choice);
+            }
+            Ok(Started::Busy) => {}
+            Err(_) => self.failed(text::Message::PickFailed.text(lang).to_owned()),
+        }
+    }
+
+    /// Writes the chosen scene or selection and reports the outcome on the asking tab's status bar.
+    ///
+    /// The export reads derived geometry through the tab's evaluation cache and writes no document
+    /// field, so its revision, selection and undo history stay exactly where they were.
+    fn finish_mesh_export(
+        &mut self,
+        tab: TabId,
+        scope: MeshScope,
+        format: export::MeshFormat,
+        path: &Path,
+        overwrite: bool,
+    ) {
+        let lang = self.settings.appearance.language.lang();
+        let selection = match scope {
+            MeshScope::Selection => Some(
+                self.tabs.document(tab).map(|document| document.editor.selected_nodes().to_vec()).unwrap_or_default(),
+            ),
+            MeshScope::Scene => None,
+        };
+        let Some(document) = self.tabs.document_mut(tab) else {
+            return;
+        };
+        document.last_error = None;
+        let scene = match document.export_mesh_scene(selection.as_deref()) {
+            Ok(scene) => scene,
+            Err(error) => {
+                document.last_error = Some(text::Message::ExportMeshFailed.with(lang, [error]));
+                return;
+            }
+        };
+        match scene.write(path, format, overwrite) {
+            Ok(summary) => {
+                let message = text::Message::ExportMeshWritten
+                    .with(lang, [summary.parts.to_string(), summary.triangles.to_string(), path.display().to_string()]);
+                log::info!(target: "z3l::shell", "{message}");
+                document.last_error = Some(message);
+            }
+            Err(export::ExportError::NoGeometry) => {
+                document.last_error = Some(
+                    if selection.is_some() {
+                        text::Message::ExportMeshNoGeometrySelection
+                    } else {
+                        text::Message::ExportMeshNoGeometry
+                    }
+                    .text(lang)
+                    .to_owned(),
+                );
+            }
+            Err(error) => {
+                document.last_error = Some(text::Message::ExportMeshFailed.with(lang, [error.to_string()]));
             }
         }
     }
@@ -3791,7 +3944,7 @@ impl App {
     /// gestures that outlive a frame are a piece carried by the pointer and a question waiting for
     /// the person's answer, and both mean "not now" rather than "move the document" (ADR 0187).
     fn gesture_in_flight(&self) -> bool {
-        self.pending_question.is_some() || self.tabs.active().holding_piece()
+        self.pending_question.is_some() || self.mesh_export.is_some() || self.tabs.active().holding_piece()
     }
 
     /// Gives every tab the model the workspace names, and takes it away when it names none.
@@ -5522,6 +5675,7 @@ impl App {
             || self.palette.is_open()
             || self.product_card.is_open()
             || self.pending_question.is_some()
+            || self.mesh_export.is_some()
             // The material window is a floating editor with a field in it: while it is up, a key is
             // the editor's and never the scene's (Y14).
             || self.material_window.is_open()
@@ -5695,6 +5849,7 @@ impl App {
             self.handle_header_action(action, ui.ctx());
         }
         self.answer_question(ui.ctx());
+        self.show_mesh_export_dialog(ui.ctx());
         {
             let library = self.tabs.active().session.materials_shared();
             self.shell.material_pick = self.material_window.assign_material(library.as_ref());
