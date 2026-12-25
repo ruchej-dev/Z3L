@@ -11801,6 +11801,100 @@ mod tests {
     }
 
     #[test]
+    fn shadows_off_and_the_simple_style_change_only_the_viewport_not_the_final_render() {
+        // Y93 constraint: the flat view is viewport view state only. Turning Shadows off, choosing
+        // the Simple style, and rebuilding the final frame under those view fields leaves the CPU
+        // final render picture, its metadata PNG and its render metadata byte-for-byte unchanged,
+        // while the viewport specs do become flat and the document revision and undo stay put.
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+        let workspace_before = settings.to_json().expect("the workspace serialises");
+        let revision = document.session.project().revision();
+        let undo_before = document.session.can_undo();
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let regions = document.layout.regions(area);
+        let strength = settings.viewport.shadow_strength;
+        let lit = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert_eq!(lit[0].shading, ui::display::ShadingStyle::ShadedWithEdges, "the default style is unchanged");
+        assert!(!lit[0].flat(), "with the default Shadows on the viewport stays lit");
+        assert!(document.drawn_frame().contact_shadows.visible, "the default shadows switch is on");
+
+        let final_render = |document: &mut Document| {
+            let frame = document.render_frame().expect("the final frame");
+            let camera = frame.camera;
+            let request = r#final::Request::new(32, 24, 1).expect("a tiny final request");
+            let render_settings = r#final::Settings::new(request, 1.0).expect("a render setting").without_denoise();
+            let progress = r#final::Progress::new(request.samples());
+            let snapshots = r#final::Snapshots::new();
+            let light_ids = r#final::LightIds::default();
+            let pictures = r#final::run_cpu(
+                r#final::Input {
+                    frame: &frame,
+                    camera,
+                    revisions: r#final::Revisions::at(revision.get()),
+                    light_ids: &light_ids,
+                },
+                &render_settings,
+                &progress,
+                &snapshots,
+            )
+            .expect("the CPU final render runs");
+            let image = pictures.finished(&render_settings).expect("the finished image");
+            let png = r#final::encode_png(&image, 1.0).expect("the image encodes");
+            let mut metadata = r#final::RenderMetadata::from_settings(
+                &render_settings,
+                request.samples(),
+                r#final::Format::Png8,
+                &r#final::Look::new(),
+            );
+            metadata.scene_revision = revision.get();
+            let with_metadata =
+                r#final::encode_png_with_metadata(&image, 1.0, &r#final::Look::new(), &metadata).expect("metadata png");
+            (png, with_metadata, metadata, document.render_stamp())
+        };
+
+        let before = final_render(&mut document);
+
+        // Shadows off: the viewport spec and fallback frame become flat, nothing else does.
+        document.toggle_shadows();
+        let off = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert!(off[0].flat(), "Shadows off selects the flat viewport view");
+        assert!(!document.drawn_frame().contact_shadows.visible, "the viewport frame carries the switch");
+        assert_eq!(
+            document.layout.active_style(),
+            ui::display::ShadingStyle::ShadedWithEdges,
+            "Shadows off keeps the chosen display style"
+        );
+        assert_eq!(document.session.project().revision(), revision, "Shadows off writes no document revision");
+        assert_eq!(document.session.can_undo(), undo_before, "and no undo entry");
+        assert_eq!(settings.to_json().expect("the workspace serialises"), workspace_before);
+        // Force the final frame to rebuild with the flat viewport display fields, so the check is
+        // not a cache identity: final soup and lighting must still read the same picture.
+        document.forget_render_frame();
+        let rebuilt = document.render_frame().expect("the final frame");
+        assert!(!rebuilt.contact_shadows.visible, "the rebuilt frame carries the viewport fallback switch");
+        let after_off = final_render(&mut document);
+        assert_eq!(after_off, before, "Shadows off changes no final render byte or metadata");
+
+        // The Simple style is also viewport-only, even with Shadows switched back on.
+        document.toggle_shadows();
+        document.layout.set_active_style(ui::display::ShadingStyle::Simple);
+        let simple = document.view_specs(area, &regions, 1.0, strength, &[]);
+        assert!(simple[0].flat(), "the Simple style is the flat viewport view with Shadows on");
+        assert!(document.drawn_frame().contact_shadows.visible, "the Shadows switch is back on");
+        assert_eq!(document.session.project().revision(), revision, "a style choice writes no revision");
+        document.forget_render_frame();
+        let rebuilt = document.render_frame().expect("the final frame");
+        assert_eq!(rebuilt.shading, ui::display::ShadingStyle::Simple, "the final frame carries the style fallback");
+        let after_simple = final_render(&mut document);
+        assert_eq!(after_simple, before, "the Simple style changes no final render byte or metadata");
+        assert_eq!(settings.to_json().expect("the workspace serialises"), workspace_before);
+    }
+
+    #[test]
     fn a_zoom_notch_is_fine_while_the_view_holds_the_scene_and_takes_the_gap_far_away() {
         // X120: the wheel scaled the distance by a fixed ratio, so the further the camera stood the
         // longer the way back. The step now takes a share of the gap to the scene's own frame.
