@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render reports wall, GPU and CPU time plus build, trace and denoise phases in `z3l render` and per variant in `render-batch` metadata, and a checked-in parity baseline fixes the same 1920x1080, 512-sample, 12-bounce, clamp-10 scene and settings for reproducible Z3L-to-Blender comparison; measured throughput runs 734k to 950k samples/s across 8 to 64 samples (Y82).
+
 - A single-radius end profile now derives its shift from the entered face (bottom-only goes to face B, top-only to face A), the panel card shows the derived face and keeps Shift editable only when both radii are set, and a profile that cannot be built is reported in Diagnostics instead of making the panel disappear (X176).
 
 - Independent body evaluations now run in parallel across CPU workers, and repeated panels or objects with equal content reuse one content-addressed derivation, making batch and repeated geometry evaluation faster (7.6x on the 32-sphere probe) while preserving deterministic order and verifying the full payload so a hash collision never returns another body (M73).

@@ -76,19 +76,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
    xtask ci --changed green; committed in stream/core.
   `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
-- `[ ]` **Y82** Честная база сравнения и бенчмарк финального рендера
-  Why: сравнение Z3L↔Blender было некорректным: разные разрешения (1440×810 vs 1920×1080),
-   разные сцены (в Z3L-копии нет Sun key/Ceiling fill/world 0.3), разные bounce/clamp/tone
-   mapping; нет воспроизводимого замера samples/s и фаз.
-  Shape: привести эталонную сцену к паритету (вернуть/синхронизировать Sun key, Ceiling fill,
-   world 0.3 либо зеркально убрать их в эталоне), зафиксировать одинаковые 1920×1080/512 spp/
-   bounces 12/6/clamp 10/ACES или сопоставимый look; добавить воспроизводимый benchmark (CLI
-   render-batch/скрипт/тест) с выводом wall/GPU/CPU времени, samples/s, фаз (BLAS/трасса/
-   denoise); записать измерения и эталон в `plan/notes/Y82.md`; не менять поведение по
-   умолчанию сверх того, что нужно для теста, или явно оформить пресет.
-  Done: есть одинаковая сцена/настройки и воспроизводимый замер, который ловит samples/s и
-   качество; тест/скрипт проходит; результаты записаны; `cargo xtask ci --changed` зелёный.
-  `files: crates/final/src/device_tests.rs,app/src/cli/render.rs,app/src/scene_build.rs,crates/final/src/job.rs`
 - `[ ]` **Y83** Capability probe ray query и fallback в устройстве Z3L
   Why: RT уже проверен standalone на RTX 5060 Ti (`hit=1 t=1 primitive=0 custom=7`), но
    приложение ещё не запрашивает experimental feature и не умеет откатываться.
@@ -436,6 +423,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y82** Честная база сравнения и бенчмарк финального рендера
+  Why: сравнение Z3L↔Blender было некорректным: разные разрешения (1440×810 vs 1920×1080),
+   разные сцены (в Z3L-копии нет Sun key/Ceiling fill/world 0.3), разные bounce/clamp/tone
+   mapping; нет воспроизводимого замера samples/s и фаз.
+  Shape: привести эталонную сцену к паритету (вернуть/синхронизировать Sun key, Ceiling fill,
+   world 0.3 либо зеркально убрать их в эталоне), зафиксировать одинаковые 1920×1080/512 spp/
+   bounces 12/6/clamp 10/ACES или сопоставимый look; добавить воспроизводимый benchmark (CLI
+   render-batch/скрипт/тест) с выводом wall/GPU/CPU времени, samples/s, фаз (BLAS/трасса/
+   denoise); записать измерения и эталон в `plan/notes/Y82.md`; не менять поведение по
+   умолчанию сверх того, что нужно для теста, или явно оформить пресет.
+  Done: есть одинаковая сцена/настройки и воспроизводимый замер, который ловит samples/s и
+   качество; тест/скрипт проходит; результаты записаны; `cargo xtask ci --changed` зелёный.
+  `files: crates/final/src/device_tests.rs,app/src/cli/render.rs,app/src/scene_build.rs,crates/final/src/job.rs` — `6f4f160`
 
 - `[x]` **X176** End profile: a bottom-only edge profile builds a valid body or is refused before the panel disappears
   Why: ProfileWindow hides Shift for a new EdgeProfile (shift=0), so a bottom-only radius on a
