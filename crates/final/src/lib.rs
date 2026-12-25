@@ -131,8 +131,20 @@ pub const MIN_BOUNCES: u32 = 1;
 /// The most light bounces a path may take before it stops.
 pub const MAX_BOUNCES: u32 = 2048;
 
-/// The bounce count a render starts with: the depth earlier builds traced.
-pub const DEFAULT_BOUNCES: u32 = 24;
+/// The total bounce count a render starts with (Y88): 12 max as the reference profile.
+pub const DEFAULT_BOUNCES: u32 = 12;
+
+/// The diffuse bounce limit a render starts with (Y88): 6 diffuse as the reference profile.
+pub const DEFAULT_DIFFUSE_BOUNCES: u32 = 6;
+
+/// The glossy bounce limit a render starts with (Y88): 8 glossy as the reference profile.
+pub const DEFAULT_GLOSSY_BOUNCES: u32 = 8;
+
+/// The transmission bounce limit a render starts with (Y88): 12 transmission as the reference.
+pub const DEFAULT_TRANSMISSION_BOUNCES: u32 = 12;
+
+/// The indirect radiance clamp a render starts with, in linear radiance (Y88): 10 as the reference.
+pub const DEFAULT_INDIRECT_CLAMP: f32 = 10.0;
 
 /// The largest sample-radiance clamp a render accepts, in linear radiance.
 ///
@@ -448,6 +460,14 @@ pub enum FinalError {
     /// A sample clamp outside its range or not a number.
     #[error("a sample clamp is 0 (off) to {max}, and {value} was asked for")]
     SampleClamp {
+        /// The value the request carried.
+        value: f32,
+        /// The largest clamp the crate accepts.
+        max: f32,
+    },
+    /// An indirect clamp outside its range or not a number.
+    #[error("an indirect clamp is 0 (off) to {max}, and {value} was asked for")]
+    IndirectClamp {
         /// The value the request carried.
         value: f32,
         /// The largest clamp the crate accepts.

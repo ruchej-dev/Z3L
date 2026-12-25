@@ -7,7 +7,11 @@
     "global_light": false,
     "camera": "scene",
     "bounces": 12,
-    "clamp": 10,
+    "diffuse_bounces": 6,
+    "glossy_bounces": 8,
+    "transmission_bounces": 12,
+    "clamp": 0,
+    "indirect_clamp": 10,
     "no_denoise": false,
     "no_retire": false
   }

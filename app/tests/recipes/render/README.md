@@ -13,8 +13,9 @@ target/debug/z3l run work/etalon.z3l --commands app/tests/recipes/render/etalon-
   --out work/etalon-parity.z3l
 ```
 
-`parity.json` fixes the shared frame and settings: 1920x1080, 512 samples, 12 bounces, clamp 10,
-exposure 1.0, scene camera, no global light or studio, denoise and retirement on. Pass the sample
+`parity.json` fixes the shared frame and settings: 1920x1080, 512 samples, 12 total / 6 diffuse /
+8 glossy / 12 transmission bounces, indirect clamp 10, total sample clamp off, exposure 1.0, scene
+camera, no global light or studio, denoise and retirement on. Pass the sample
 list on the command line so the same profile can be swept for scaling:
 
 ```sh
@@ -23,8 +24,9 @@ target/debug/z3l render-batch work/etalon-parity.z3l --out work/bench \
 ```
 
 The Blender side of the comparison used 1920x1080, 512 max / 6 diffuse samples, clamp indirect 10,
-ACES 1.3 and OIDN. Y82 fixes the comparable profile Z3L can express today (12 total bounces,
-Narkowicz ACES filmic look, its own denoiser); the 12/6 bounce split lands in Y88. Each
+ACES 1.3 and OIDN. Y88 lands the 12 max / 6 diffuse / 8 glossy / 12 transmission bounce split and
+the default indirect clamp 10; the remaining look differences are Narkowicz ACES filmic and our own
+denoiser. Each
 `variant-NNN.png` carries its own render metadata, and each variant's `metadata.json` entry carries
 a `timing` object (wall, process CPU on Linux, GPU batch total, samples/s, build/trace/denoise
 phases and batch percentiles).

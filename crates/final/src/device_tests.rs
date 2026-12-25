@@ -1164,6 +1164,10 @@ fn the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform() {
     let source = include_str!("gpu/shader.wgsl");
     assert!(source.contains("let max_bounces = clamp(camera.frame.z"), "the bounce limit comes from the uniform");
     assert!(source.contains("let sample_ceiling = clamp(camera.frame.w"), "the clamp comes from the uniform");
+    assert!(source.contains("let diffuse_limit = clamp(camera.budget.x"), "the diffuse budget comes from the uniform");
+    assert!(source.contains("let indirect_ceiling = clamp(camera.budget.w"), "the indirect clamp is uniform");
+    assert!(source.contains("let indirect_radiance = clamp("), "the indirect sum is clamped");
+    assert!(source.contains("if (scatter.lobe == 0u)"), "the scatter names its lobe for the budget");
     assert!(!source.contains("if (bounce >= MAX_BOUNCES)"), "no fixed depth remains in the path loop");
     assert!(
         source.contains("if (mean_light <= camera.denoise.z && width <= 0.0)"),
@@ -1205,6 +1209,10 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     retire: true,
                     budget: None,
                     bounces,
+                    diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                    glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                    transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                    indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                     sample_clamp: clamp,
                     gpu_load_limit: 100,
                     batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -1235,6 +1243,108 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
     assert!(brightest <= 0.05 + 1.0e-5, "every sample is held under the clamp: {brightest}");
     let unclamped_brightest = bounced.iter().flat_map(|pixel| pixel.iter()).fold(0.0f32, |a, b| a.max(*b));
     assert!(unclamped_brightest > 0.05, "the fixture has light above the clamp: {unclamped_brightest}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_lobe_bounce_budget_limits_diffuse_depth_and_defaults_match_the_reference() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the lobe bounce budget on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(24, 16, 8).expect("a tiny request");
+    let trace = |diffuse: u32, glossy: u32, transmission: u32| -> Vec<[f32; 3]> {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.bounces = 24;
+        watch.diffuse_bounces = diffuse;
+        watch.glossy_bounces = glossy;
+        watch.transmission_bounces = transmission;
+        watch.indirect_clamp = crate::MAX_SAMPLE_CLAMP;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+        linear_of(&accumulation)
+    };
+    let default_progress = Progress::new(1);
+    let default_snapshots = Snapshots::new();
+    let defaults = Watch::new(&default_progress, &default_snapshots);
+    assert_eq!(defaults.bounces, 12);
+    assert_eq!(defaults.diffuse_bounces, 6);
+    assert_eq!(defaults.glossy_bounces, 8);
+    assert_eq!(defaults.transmission_bounces, 12);
+    assert_eq!(defaults.indirect_clamp, 10.0);
+    let shallow = trace(1, 8, 12);
+    let deep = trace(6, 8, 12);
+    assert_ne!(shallow, deep, "a diffuse bounce budget past one bounce adds the indirect path");
+    assert!(
+        deep.iter().flatten().sum::<f32>() > shallow.iter().flatten().sum::<f32>(),
+        "the deeper diffuse budget carries more indirect light"
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_indirect_clamp_bounds_fireflies_and_keeps_sub_threshold_energy_and_colour() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the indirect clamp on");
+        return;
+    };
+    let camera = Camera::new(DVec3::ZERO, 1500.0).expect("a camera looking at the plate");
+    let request = Request::new(16, 16, 8).expect("a tiny render");
+    let plate_of = |albedo: [f32; 3], environment: [f32; 3]| -> SceneFrame {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(
+            id(1),
+            plate(-800.0, -800.0, 800.0, 800.0, 0.0),
+            DMat4::IDENTITY,
+            [albedo[0], albedo[1], albedo[2], 1.0],
+        ));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.points.clear();
+        frame.lighting.environment = environment;
+        frame
+    };
+    let centre_of = |frame: &SceneFrame, indirect_clamp: f32| -> [f32; 3] {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, frame, 91).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.indirect_clamp = indirect_clamp;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+        linear_of(&accumulation).get(8 * 16 + 8).copied().expect("the centre pixel")
+    };
+    // Below the clamp the energy and colour are linear and untouched: a diffuse albedo under a
+    // uniform environment returns albedo times the environment, in all three channels.
+    let albedo = [0.8f32, 0.5, 0.25];
+    let environment = [1.0f32, 0.8, 0.6];
+    let below = plate_of(albedo, environment);
+    let clamped_low = centre_of(&below, crate::DEFAULT_INDIRECT_CLAMP);
+    let off_low = centre_of(&below, crate::MAX_SAMPLE_CLAMP);
+    for (channel, (got, base)) in clamped_low.iter().zip(&off_low).enumerate() {
+        assert!((got - base).abs() < 0.02 * base.abs().max(1.0e-3), "channel {channel}: {got} vs {base}");
+    }
+    let expected = [albedo[0] * environment[0], albedo[1] * environment[1], albedo[2] * environment[2]];
+    for (channel, (got, want)) in clamped_low.iter().zip(&expected).enumerate() {
+        let relative = 0.12;
+        assert!(
+            (got - want).abs() <= relative * want,
+            "channel {channel}: indirect energy reads {got}, expected {want}"
+        );
+    }
+    // A 100-linear environment is an indirect firefly on this plate: the default ceiling cuts the
+    // sample to 10 while the unclamped run carries ~100.
+    let hot = plate_of([1.0, 1.0, 1.0], [100.0, 100.0, 100.0]);
+    let clamped_high = centre_of(&hot, crate::DEFAULT_INDIRECT_CLAMP);
+    let off_high = centre_of(&hot, crate::MAX_SAMPLE_CLAMP);
+    let brightest = clamped_high.iter().copied().fold(0.0f32, f32::max);
+    assert!(brightest <= 10.0 + 0.2, "the indirect ceiling bounds every channel: {clamped_high:?}");
+    assert!(off_high[0] > 50.0, "the fixture is far above the ceiling when unclamped: {off_high:?}");
 }
 
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
@@ -3560,6 +3670,10 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         retire: true,
                         budget: None,
                         bounces: 24,
+                        diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                        glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                        transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                        indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
                         batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -3681,6 +3795,10 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     retire: true,
                     budget: None,
                     bounces: 24,
+                    diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                    glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                    transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                    indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                     sample_clamp: 1.0e6,
                     gpu_load_limit: 100,
                     batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -3784,6 +3902,10 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 retire: true,
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
+                diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
                 batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -4345,6 +4467,10 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     retire: true,
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
+                    diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                    glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                    transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                    indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                     sample_clamp: 1.0e6,
                     gpu_load_limit: 100,
                     batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -4506,6 +4632,10 @@ fn render_with_photons_map(
                 retire: true,
                 budget: None,
                 bounces: 24,
+                diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
                 batch_target: crate::DEFAULT_BATCH_TARGET,
@@ -5407,6 +5537,10 @@ fn render_with_reservoir(
                 retire: true,
                 budget: None,
                 bounces: 24,
+                diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
                 batch_target: crate::DEFAULT_BATCH_TARGET,

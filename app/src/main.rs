@@ -9,6 +9,7 @@
 //! header, the menus, the ribbon, the cluster and the keyboard all return what the user asked for,
 //! and this file performs it through the active document.
 
+#![recursion_limit = "256"]
 #![forbid(unsafe_code)]
 #![deny(
     clippy::unwrap_used,

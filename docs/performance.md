@@ -1668,3 +1668,37 @@ the embedded block so the same render still writes byte-identical files (ADR 038
 render` prints the timing line and device sentence, and `render-batch` stores timing plus the
 device/backend object in `metadata.json`. A version-3 picture is refused by name, as the
 pre-1.0 format rule requires.
+
+### 1.32 Lobe bounce budgets and the indirect clamp (Y88)
+
+The tracer now separates total, diffuse, glossy and transmission bounce budgets (defaults
+12/6/8/12, `Uniform::budget.xyz`) and carries a separate indirect radiance clamp (default 10 linear,
+`Uniform::budget.w`) beside the total sample clamp, which stays off by default. Metadata
+`METADATA_VERSION` is 5 and records the new fields. The shader tags each scatter's lobe, ends a path
+when any budget is reached, clamps the indirect sum before adding it to the direct sum, and keeps
+the tracer's 1e6 total ceiling.
+
+Measured 2026-12-25 on the RTX 5060 Ti, Vulkan, NVIDIA 620.85.02, dev profile, single process, the
+Y82 parity scene `target/final/y82/etalon-parity.z3l` at 1920×1080 with the parity manifest (same
+binary/RT backend on both sides; the "before" manifest sets 24/24/24/24 and both clamps off):
+
+| Samples | Profile | Wall s | CPU s | GPU batch s | samples/s | Build ms | Trace ms | Denoise ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 8 | before 24 bounces, clamps off | 5.287 | 1.534 | 3.691 | 3 137 743 | 1192.8 | 3710.9 | 357.5 |
+| 8 | Y88 12/6/8/12, indirect clamp 10 | 3.725 | 1.614 | 1.900 | 4 453 283 | 1297.6 | 1917.6 | 372.2 |
+| 16 | before 24 bounces, clamps off | 7.808 | 0.397 | 7.382 | 4 249 246 | 0.0 | 7400.5 | 365.8 |
+| 16 | Y88 12/6/8/12, indirect clamp 10 | 4.084 | 0.317 | 3.607 | 8 123 344 | 0.0 | 3625.6 | 336.0 |
+| 32 | before 24 bounces, clamps off | 15.378 | 0.737 | 14.755 | 4 315 053 | 0.0 | 14777.5 | 539.4 |
+| 32 | Y88 12/6/8/12, indirect clamp 10 | 7.821 | 0.514 | 7.172 | 8 484 694 | 0.0 | 7193.3 | 567.2 |
+
+Quality on the same frame (8-bit toned PNG, 16 spp): before mean luminance 85.852, after 78.305; a
+run with the new bounce budgets and indirect clamp 0 reads 78.307, so the 9 % mean drop is the
+12/6/8/12 bounce budget matching the reference, not the clamp. A run with old 24-bounce budgets and
+indirect clamp 10 reads 85.850. On the 640×360 raw (no denoise, no retire) frame at 32 spp the 5×5
+bright-speck count falls 2191→1906 and mean luminance 86.73→78.99. The opt-in GPU tests
+`the_lobe_bounce_budget_limits_diffuse_depth_and_defaults_match_the_reference` and
+`the_indirect_clamp_bounds_fireflies_and_keeps_sub_threshold_energy_and_colour` pass (manual
+single-process run; GPU gates stay paused under ADR 0417). The stored reference bench stays inside
+all four limits (interior 0.295154, glossy 0.011730, caustic 0.008678, wood 0.001441); the
+32×24@64 spp benchmark probe prints trace 22.7 ms, RMSE 0.295154.
+

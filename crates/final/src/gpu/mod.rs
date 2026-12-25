@@ -552,7 +552,11 @@ struct TransportKey {
     frame_height: u32,
     window: [u32; 4],
     bounces: u32,
+    diffuse_bounces: u32,
+    glossy_bounces: u32,
+    transmission_bounces: u32,
     sample_clamp: f32,
+    indirect_clamp: f32,
     spectral: bool,
     volume: crate::Volume,
     photon_map: bool,
@@ -1452,7 +1456,11 @@ impl Tracer {
             frame_height: request.frame_height(),
             window: [request.window().x, request.window().y, request.window().width, request.window().height],
             bounces: watch.bounces,
+            diffuse_bounces: watch.diffuse_bounces,
+            glossy_bounces: watch.glossy_bounces,
+            transmission_bounces: watch.transmission_bounces,
             sample_clamp: watch.sample_clamp,
+            indirect_clamp: watch.indirect_clamp,
             spectral: watch.spectral,
             volume: watch.volume,
             photon_map: watch.photon_map,
@@ -2310,7 +2318,11 @@ impl Tracer {
         let rt = if self.backend == TraceBackend::RayQuery { self.rt_integrator.as_ref() } else { None };
         let quality = layout::Quality {
             bounces: watch.bounces,
+            diffuse_bounces: watch.diffuse_bounces,
+            glossy_bounces: watch.glossy_bounces,
+            transmission_bounces: watch.transmission_bounces,
             sample_clamp: watch.sample_clamp,
+            indirect_clamp: watch.indirect_clamp,
             photons: *photons,
             decor_base: scene.material.decor_base,
             tables,
@@ -2733,8 +2745,16 @@ pub struct Watch<'a> {
     pub retire: bool,
     /// The most light bounces one path takes (`crate::DEFAULT_BOUNCES` is the default).
     pub bounces: u32,
+    /// The diffuse bounce limit (`crate::DEFAULT_DIFFUSE_BOUNCES`).
+    pub diffuse_bounces: u32,
+    /// The glossy bounce limit (`crate::DEFAULT_GLOSSY_BOUNCES`).
+    pub glossy_bounces: u32,
+    /// The transmission bounce limit (`crate::DEFAULT_TRANSMISSION_BOUNCES`).
+    pub transmission_bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
+    /// The indirect radiance ceiling in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
+    pub indirect_clamp: f32,
     /// The recorded GPU load limit in percent (Y63); accepted for metadata/workspace
     /// compatibility, and the tracer runs continuously at full speed without any pause (Y64).
     pub gpu_load_limit: u32,
@@ -2786,7 +2806,11 @@ impl<'a> Watch<'a> {
             min_samples: crate::denoise::MIN_SAMPLES,
             retire: true,
             bounces: crate::DEFAULT_BOUNCES,
+            diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
             gpu_load_limit: crate::MAX_GPU_LOAD_PERCENT,
             batch_target: DEFAULT_BATCH_TARGET,
             batch_tile: None,
@@ -3823,7 +3847,11 @@ mod tests {
             frame_height: 48,
             window: [0, 0, 64, 48],
             bounces: 24,
+            diffuse_bounces: 6,
+            glossy_bounces: 8,
+            transmission_bounces: 12,
             sample_clamp: 1.0e6,
+            indirect_clamp: 10.0,
             spectral: false,
             volume: crate::Volume::default(),
             photon_map: false,
@@ -3843,7 +3871,11 @@ mod tests {
             TransportKey { light_revision: 4, ..base.clone() },
             TransportKey { camera: Camera::new(DVec3::new(1.0, 2.0, 3.0), 900.0).expect("a camera"), ..base.clone() },
             TransportKey { bounces: 12, ..base.clone() },
+            TransportKey { diffuse_bounces: 5, ..base.clone() },
+            TransportKey { glossy_bounces: 7, ..base.clone() },
+            TransportKey { transmission_bounces: 11, ..base.clone() },
             TransportKey { sample_clamp: 10.0, ..base.clone() },
+            TransportKey { indirect_clamp: 5.0, ..base.clone() },
             TransportKey { spectral: true, ..base.clone() },
             TransportKey {
                 volume: crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.3).expect("a volume"),

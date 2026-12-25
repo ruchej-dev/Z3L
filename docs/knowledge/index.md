@@ -895,6 +895,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0417` | adr | 0417. GPU tests are paused and heavy `cargo xtask ci` is serialized by a lock file | `docs/decisions/0417-gpu-tests-paused-and-heavy-ci-serialized-by-a-lock-file.md` |
 | `adr:0418` | adr | 0418. Hardware ray query opts into wgpu experimental features behind one audited unsafe block | `docs/decisions/0418-hardware-ray-query-opts-into-wgpu-experimental-features-behind-one-audited-unsafe-block.md` |
 | `adr:0419` | adr | 0419. One shared item picker host serves every catalogue browser | `docs/decisions/0419-one-shared-item-picker-host-serves-catalogue-browsers.md` |
+| `adr:0420` | adr | 0420 — Lobe bounce budgets and an indirect clamp match the reference profile | `docs/decisions/0420-lobe-bounce-budgets-and-indirect-clamp-match-the-reference-profile.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -81,7 +81,19 @@ pub const MAX_BATCH_VARIANTS: usize = 64;
 pub const CONTACT_CELL: (u32, u32) = (320, 240);
 
 /// The keys a `--sweep` line and a manifest's `sweeps` object may name.
-pub const SWEEP_KEYS: [&str; 7] = ["size", "samples", "studio", "exposure", "camera", "bounces", "clamp"];
+pub const SWEEP_KEYS: [&str; 11] = [
+    "size",
+    "samples",
+    "studio",
+    "exposure",
+    "camera",
+    "bounces",
+    "diffuse_bounces",
+    "glossy_bounces",
+    "transmission_bounces",
+    "clamp",
+    "indirect_clamp",
+];
 
 /// Reads a `--bounces` count inside the tracer's range.
 pub(crate) fn parse_bounces(text: &str) -> Result<u32, CliError> {
@@ -103,6 +115,19 @@ pub(crate) fn parse_sample_clamp(text: &str) -> Result<f32, CliError> {
     if !value.is_finite() || !(0.0..=r#final::MAX_SAMPLE_CLAMP).contains(&value) {
         return Err(CliError::Usage(format!(
             "`{text}` is not between 0 (off) and {} for the sample clamp",
+            r#final::MAX_SAMPLE_CLAMP
+        )));
+    }
+    Ok(value)
+}
+
+/// Reads an `--indirect-clamp` radiance ceiling: zero is off, otherwise linear radiance up to the cap.
+pub(crate) fn parse_indirect_clamp(text: &str) -> Result<f32, CliError> {
+    let value: f32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a number for the indirect clamp")))?;
+    if !value.is_finite() || !(0.0..=r#final::MAX_SAMPLE_CLAMP).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between 0 (off) and {} for the indirect clamp",
             r#final::MAX_SAMPLE_CLAMP
         )));
     }
@@ -477,7 +502,11 @@ fn render_one(
         .map(|settings| settings.with_retire(!args.no_retire))
         .and_then(|settings| settings.with_time_budget(args.time_budget))
         .and_then(|settings| settings.with_bounces(args.bounces))
+        .and_then(|settings| settings.with_diffuse_bounces(args.diffuse_bounces))
+        .and_then(|settings| settings.with_glossy_bounces(args.glossy_bounces))
+        .and_then(|settings| settings.with_transmission_bounces(args.transmission_bounces))
         .and_then(|settings| settings.with_sample_clamp(args.clamp))
+        .and_then(|settings| settings.with_indirect_clamp(args.indirect_clamp))
         .map(|settings| settings.with_photon_map(args.photon_map))
         .and_then(|settings| settings.with_photon_count(args.photon_count))
         .and_then(|settings| settings.with_photon_resolution(args.photon_resolution))
@@ -726,7 +755,11 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "denoise_strength": variant_args.denoise_strength,
             "time_budget": variant_args.time_budget,
             "bounces": variant_args.bounces,
+            "diffuse_bounces": variant_args.diffuse_bounces,
+            "glossy_bounces": variant_args.glossy_bounces,
+            "transmission_bounces": variant_args.transmission_bounces,
             "clamp": variant_args.clamp,
+            "indirect_clamp": variant_args.indirect_clamp,
             "photon_map": variant_args.photon_map,
             "photon_count": variant_args.photon_count,
             "photon_resolution": variant_args.photon_resolution,
@@ -793,7 +826,11 @@ enum SweepValue {
     Exposure(f32),
     Camera(CameraChoice),
     Bounces(u32),
+    DiffuseBounces(u32),
+    GlossyBounces(u32),
+    TransmissionBounces(u32),
     Clamp(f32),
+    IndirectClamp(f32),
 }
 
 /// Parses one sweep value by its key's own rule, naming the key and value in the refusal.
@@ -816,7 +853,19 @@ fn parse_sweep_value(key: &str, value: &str) -> Result<SweepValue, CliError> {
         }
         "camera" => CameraChoice::parse(value).map(SweepValue::Camera).map_err(|error| refuse(error.to_string())),
         "bounces" => parse_bounces(value).map(SweepValue::Bounces).map_err(|error| refuse(error.to_string())),
+        "diffuse_bounces" => {
+            parse_bounces(value).map(SweepValue::DiffuseBounces).map_err(|error| refuse(error.to_string()))
+        }
+        "glossy_bounces" => {
+            parse_bounces(value).map(SweepValue::GlossyBounces).map_err(|error| refuse(error.to_string()))
+        }
+        "transmission_bounces" => {
+            parse_bounces(value).map(SweepValue::TransmissionBounces).map_err(|error| refuse(error.to_string()))
+        }
         "clamp" => parse_sample_clamp(value).map(SweepValue::Clamp).map_err(|error| refuse(error.to_string())),
+        "indirect_clamp" => {
+            parse_indirect_clamp(value).map(SweepValue::IndirectClamp).map_err(|error| refuse(error.to_string()))
+        }
         other => Err(CliError::Usage(format!("sweep key `{other}` is not one of {}", SWEEP_KEYS.join(", ")))),
     }
 }
@@ -838,7 +887,11 @@ fn apply_sweep_value(args: &mut RenderArgs, key: &str, value: &str) -> Result<()
         SweepValue::Exposure(exposure) => args.exposure = exposure,
         SweepValue::Camera(camera) => args.camera = camera,
         SweepValue::Bounces(bounces) => args.bounces = bounces,
+        SweepValue::DiffuseBounces(bounces) => args.diffuse_bounces = bounces,
+        SweepValue::GlossyBounces(bounces) => args.glossy_bounces = bounces,
+        SweepValue::TransmissionBounces(bounces) => args.transmission_bounces = bounces,
         SweepValue::Clamp(clamp) => args.clamp = clamp,
+        SweepValue::IndirectClamp(clamp) => args.indirect_clamp = clamp,
     }
     Ok(())
 }
@@ -853,8 +906,24 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         args.bounces = parse_bounces(value)?;
         return Ok(());
     }
+    if key == "diffuse_bounces" {
+        args.diffuse_bounces = parse_bounces(value)?;
+        return Ok(());
+    }
+    if key == "glossy_bounces" {
+        args.glossy_bounces = parse_bounces(value)?;
+        return Ok(());
+    }
+    if key == "transmission_bounces" {
+        args.transmission_bounces = parse_bounces(value)?;
+        return Ok(());
+    }
     if key == "clamp" {
         args.clamp = parse_sample_clamp(value)?;
+        return Ok(());
+    }
+    if key == "indirect_clamp" {
+        args.indirect_clamp = parse_indirect_clamp(value)?;
         return Ok(());
     }
     if key == "photon_count" {
@@ -941,7 +1010,17 @@ fn manifest_crop(value: &Value) -> Result<CropRect, CliError> {
 /// Applies one key of a manifest's `base` object to the base render arguments.
 fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Result<(), CliError> {
     match key {
-        "size" | "samples" | "studio" | "exposure" | "camera" | "bounces" | "clamp" => {
+        "size"
+        | "samples"
+        | "studio"
+        | "exposure"
+        | "camera"
+        | "bounces"
+        | "diffuse_bounces"
+        | "glossy_bounces"
+        | "transmission_bounces"
+        | "clamp"
+        | "indirect_clamp" => {
             let text = manifest_text(key, value)?;
             apply_sweep_value(base, key, &text)
         }
@@ -1039,7 +1118,17 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
         let mut overrides = Vec::new();
         for (key, value) in object {
             match key.as_str() {
-                "size" | "samples" | "studio" | "exposure" | "camera" | "bounces" | "clamp" => {
+                "size"
+                | "samples"
+                | "studio"
+                | "exposure"
+                | "camera"
+                | "bounces"
+                | "diffuse_bounces"
+                | "glossy_bounces"
+                | "transmission_bounces"
+                | "clamp"
+                | "indirect_clamp" => {
                     let text = manifest_text(key, value)?;
                     check_sweep_value(key, &text)?;
                     overrides.push((key.clone(), text));
@@ -1116,7 +1205,11 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         neural_denoise: batch.neural_denoise,
         time_budget: batch.time_budget,
         bounces: batch.bounces,
+        diffuse_bounces: batch.diffuse_bounces,
+        glossy_bounces: batch.glossy_bounces,
+        transmission_bounces: batch.transmission_bounces,
         clamp: batch.clamp,
+        indirect_clamp: batch.indirect_clamp,
         photon_map: batch.photon_map,
         photon_count: batch.photon_count,
         photon_resolution: batch.photon_resolution,
@@ -1473,6 +1566,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1550,6 +1647,10 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1573,8 +1674,9 @@ mod tests {
 
     #[test]
     fn the_parity_manifest_fixes_the_shared_benchmark_profile() {
-        // Y82: the checked-in parity manifest stays readable by the same render-batch expander and
-        // names the comparison settings (1920x1080, 12 bounces, clamp 10, no studio/global light).
+        // Y82/Y88: the checked-in parity manifest stays readable by the same render-batch expander
+        // and names the comparison settings (1920x1080, 12/6/8/12 bounces, indirect clamp 10, no
+        // total sample clamp, no studio/global light).
         let directory = testkit::scratch_dir("cli-render-parity");
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipes/render/parity.json");
         let batch = RenderBatchArgs {
@@ -1596,6 +1698,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1613,7 +1719,11 @@ mod tests {
         assert_eq!((args.width, args.height), (1920, 1080));
         assert_eq!(args.samples, 64);
         assert_eq!(args.bounces, 12);
-        assert_eq!(args.clamp, 10.0);
+        assert_eq!(args.diffuse_bounces, 6);
+        assert_eq!(args.glossy_bounces, 8);
+        assert_eq!(args.transmission_bounces, 12);
+        assert_eq!(args.clamp, 0.0);
+        assert_eq!(args.indirect_clamp, 10.0);
         assert_eq!(args.studio, 0.0);
         assert_eq!(args.exposure, 1.0);
         assert!(!args.global_light);
@@ -1706,6 +1816,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1807,6 +1921,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1921,6 +2039,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -1998,6 +2120,10 @@ mod tests {
                             time_budget: 0.0,
                             bounces: 24,
                             clamp: 0.0,
+                            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                             photon_map: false,
                             photon_count: r#final::DEFAULT_PHOTON_COUNT,
                             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2191,6 +2317,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 12,
             clamp: 25.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2345,6 +2475,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2403,6 +2537,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2494,6 +2632,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 8,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2552,6 +2694,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2614,6 +2760,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2706,6 +2856,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2754,6 +2908,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2821,6 +2979,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2956,6 +3118,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2997,6 +3163,10 @@ mod tests {
                         retire: true,
                         budget: None,
                         bounces: 24,
+                        diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                        glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                        transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                        indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
                         batch_target: r#final::DEFAULT_BATCH_TARGET,
@@ -3132,6 +3302,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 1,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3411,6 +3585,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3450,6 +3628,10 @@ mod tests {
                         retire: true,
                         budget: None,
                         bounces: 24,
+                        diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                        glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                        transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                        indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
                         batch_target: r#final::DEFAULT_BATCH_TARGET,
@@ -3569,6 +3751,10 @@ mod tests {
                         retire: true,
                         budget: Some(std::time::Duration::from_secs(3600)),
                         bounces: 24,
+                        diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                        glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                        transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                        indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
                         batch_target: r#final::DEFAULT_BATCH_TARGET,
@@ -3724,6 +3910,10 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+            indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3793,6 +3983,10 @@ mod tests {
                         retire: false,
                         budget: None,
                         bounces,
+                        diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                        glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                        transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                        indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
                         batch_target: r#final::DEFAULT_BATCH_TARGET,

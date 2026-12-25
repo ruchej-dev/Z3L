@@ -313,6 +313,9 @@ struct Uniform {
     // count, z the instance-key table's first word, w the instance count, all in one storage buffer.
     // Zero for the software variant and for a scene with no acceleration structures.
     rt: vec4<u32>,
+    // The path budget (Y88): x diffuse bounce limit, y glossy bounce limit, z transmission bounce
+    // limit, w indirect radiance ceiling in linear units.
+    budget: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -429,6 +432,8 @@ struct Scatter {
     weight: vec3<f32>,
     pdf: f32,
     transmitted: bool,
+    // The lobe this scatter belongs to (Y88): 0 diffuse, 1 glossy, 2 transmission.
+    lobe: u32,
     // The dispersion channel this path carries (0..=2), or 3 when none was chosen (Y34).
     channel: u32,
 };
@@ -2835,6 +2840,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
     scatter.weight = vec3<f32>(0.0);
     scatter.pdf = 0.0;
     scatter.transmitted = false;
+    scatter.lobe = 0u;
     scatter.channel = material.channel;
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
@@ -2877,6 +2883,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = weight;
+        scatter.lobe = 1u;
         scatter.pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
         return scatter;
     }
@@ -2898,6 +2905,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = weight;
+        scatter.lobe = 2u;
         scatter.pdf = max(probabilities.transmitted, 1.0e-9);
         scatter.transmitted = true;
         return scatter;
@@ -2928,6 +2936,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
     scatter.valid = true;
     scatter.direction = wi;
     scatter.weight = weight;
+    scatter.lobe = 2u;
     scatter.pdf = probabilities.transmitted * transmission_pdf(wo, wi, alpha, ratio);
     scatter.transmitted = true;
     return scatter;
@@ -2940,6 +2949,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     scatter.weight = vec3<f32>(0.0);
     scatter.pdf = 0.0;
     scatter.transmitted = false;
+    scatter.lobe = 0u;
     scatter.channel = material.channel;
     if (wo.z <= 0.0 || pick < 0.0 || pick >= 1.0) {
         return scatter;
@@ -2966,6 +2976,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
             scatter.valid = true;
             scatter.direction = wi;
             scatter.weight = vec3<f32>(reflectance * keep / max(probabilities.specular, 1.0e-9));
+            scatter.lobe = 1u;
             scatter.pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
             return scatter;
         }
@@ -2979,6 +2990,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
             scatter.valid = true;
             scatter.direction = wi;
             scatter.weight = vec3<f32>(material.transmission * ratio * ratio);
+            scatter.lobe = 2u;
             scatter.pdf = max(probabilities.transmitted, 1.0e-9);
             scatter.transmitted = true;
             return scatter;
@@ -3004,6 +3016,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = vec3<f32>(material.transmission * crossing * ratio * ratio * keep / max(probabilities.transmitted, 1.0e-9));
+        scatter.lobe = 2u;
         scatter.pdf = probabilities.transmitted * transmission_pdf(wo, wi, alpha, ratio);
         scatter.transmitted = true;
         return scatter;
@@ -3022,6 +3035,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = material.albedo * (1.0 - metal);
+        scatter.lobe = 0u;
         scatter.pdf = probabilities.diffuse * wi.z / PI;
         return scatter;
     }
@@ -3031,6 +3045,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+        scatter.lobe = 0u;
         scatter.pdf = probabilities.subsurface * wi.z / PI;
         return scatter;
     }
@@ -3041,6 +3056,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = value * (PI / max(share, 1.0e-9));
+        scatter.lobe = 1u;
         scatter.pdf = probabilities.completion * wi.z / PI;
         return scatter;
     }
@@ -3050,6 +3066,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = material.sheen_tint * (weight / after_spec);
+        scatter.lobe = 0u;
         scatter.pdf = probabilities.sheen * wi.z / PI;
         return scatter;
     }
@@ -3070,6 +3087,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = vec3<f32>(fresnel * keep * bounded.w / share);
+        scatter.lobe = 1u;
         scatter.pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
         return scatter;
     }
@@ -3107,6 +3125,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = reflectance * (keep * bounded.w / max(probabilities.coat, 1.0e-9));
+        scatter.lobe = 1u;
         scatter.pdf = pdf;
         return scatter;
     }
@@ -3128,6 +3147,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = fresnel * (keep * bounded.w * metal / max(base, 1.0e-9));
+        scatter.lobe = 1u;
         scatter.pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
         return scatter;
     }
@@ -3147,6 +3167,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     scatter.valid = true;
     scatter.direction = wi;
     scatter.weight = fresnel * (keep * bounded.w * metal / max(base, 1.0e-9));
+    scatter.lobe = 1u;
     scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
     return scatter;
 }
@@ -5722,6 +5743,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
     let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
+    let diffuse_limit = clamp(camera.budget.x, 1.0, f32(MAX_BOUNCE_LIMIT));
+    let glossy_limit = clamp(camera.budget.y, 1.0, f32(MAX_BOUNCE_LIMIT));
+    let transmission_limit = clamp(camera.budget.z, 1.0, f32(MAX_BOUNCE_LIMIT));
+    let indirect_ceiling = clamp(camera.budget.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
 
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
@@ -5753,6 +5778,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var inside = false;
     var spectral_channel = 3u;
     var bounce = 0u;
+    var diffuse_bounces = 0u;
+    var glossy_bounces = 0u;
+    var transmission_bounces = 0u;
     // The shading normal of the vertex the current ray was scattered from, for the sky's
     // cosine-weighted NEE density when this ray escapes (Y32).
     var last_normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -6024,8 +6052,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let direction = to_world(frame, scatter.direction);
         let side = select(hit.geometric, -hit.geometric, scatter.transmitted);
         ray = make_ray(position + surface_offset(side, hit.t), direction);
+        if (scatter.lobe == 0u) {
+            diffuse_bounces = diffuse_bounces + 1u;
+        } else if (scatter.lobe == 1u) {
+            glossy_bounces = glossy_bounces + 1u;
+        } else {
+            transmission_bounces = transmission_bounces + 1u;
+        }
         bounce = bounce + 1u;
-        if (f32(bounce) >= max_bounces) {
+        if (f32(bounce) >= max_bounces
+            || f32(diffuse_bounces) >= diffuse_limit
+            || f32(glossy_bounces) >= glossy_limit
+            || f32(transmission_bounces) >= transmission_limit) {
             break;
         }
         if (bounce > RR_DEPTH) {
@@ -6136,11 +6174,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             mix_sums[channel] = mix_sums[channel] * spectral_response_value;
         }
     }
-    // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
-    // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
-    radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
+    // One total clamp documented rather than felt, plus the Y88 indirect firefly ceiling matched to
+    // the reference (10 linear by default): the direct sum is left alone so a real highlight keeps
+    // its energy while an indirect spike past the ceiling is cut before it reaches the picture.
     let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-    let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
+    let indirect_radiance = clamp(
+        clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(indirect_ceiling)),
+        vec3<f32>(0.0),
+        vec3<f32>(sample_ceiling),
+    );
+    radiance = clamp(direct_radiance + indirect_radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     let visibility = vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
     /// The accumulators of a run reuse the buffers of the previous run (Y67), so the first sample
     // replaces every sum instead of adding to the old values; later samples add as before.

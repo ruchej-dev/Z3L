@@ -495,6 +495,9 @@ pub(crate) struct Uniform {
     /// count, `z` the instance-key table's first word, `w` its instance count. All zero on the
     /// software path or with no acceleration structures.
     pub(crate) rt: [u32; 4],
+    /// The path budget (Y88): `x` the diffuse bounce limit, `y` the glossy one, `z` the
+    /// transmission one, `w` the indirect radiance ceiling in linear units.
+    pub(crate) budget: [f32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -1113,8 +1116,16 @@ fn pack_ies(data: &mut Vec<u32>, profile: &scene::IesProfile) -> Result<u32, Fin
 pub(crate) struct Quality {
     /// The most light bounces one path takes.
     pub(crate) bounces: u32,
+    /// The diffuse bounce limit (Y88).
+    pub(crate) diffuse_bounces: u32,
+    /// The glossy bounce limit (Y88).
+    pub(crate) glossy_bounces: u32,
+    /// The transmission bounce limit (Y88).
+    pub(crate) transmission_bounces: u32,
     /// The sample's radiance ceiling in linear units.
     pub(crate) sample_clamp: f32,
+    /// The indirect radiance ceiling in linear units (Y88).
+    pub(crate) indirect_clamp: f32,
     /// The photon map's grid and emission tables for this run (inactive when the switch is off).
     pub(crate) photons: PhotonSetup,
     /// `x` the word the decor entries start at, `y` how many entries there are.
@@ -1154,7 +1165,11 @@ impl Default for Quality {
     fn default() -> Self {
         Self {
             bounces: crate::DEFAULT_BOUNCES,
+            diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
             photons: PhotonSetup::default(),
             decor_base: [1, 1, 0, 0],
             tables: TableFields::default(),
@@ -1786,6 +1801,16 @@ pub(crate) fn uniform_quality(
         volume_shape: volume_words.2,
         scene_flags: [u32::from(quality.has_transmissive), 0, 0, 0],
         rt: quality.rt,
+        budget: [
+            quality.diffuse_bounces.clamp(crate::MIN_BOUNCES, crate::MAX_BOUNCES) as f32,
+            quality.glossy_bounces.clamp(crate::MIN_BOUNCES, crate::MAX_BOUNCES) as f32,
+            quality.transmission_bounces.clamp(crate::MIN_BOUNCES, crate::MAX_BOUNCES) as f32,
+            if quality.indirect_clamp.is_finite() && quality.indirect_clamp > 0.0 {
+                quality.indirect_clamp.min(crate::MAX_SAMPLE_CLAMP)
+            } else {
+                crate::MAX_SAMPLE_CLAMP
+            },
+        ],
     })
 }
 
@@ -2382,15 +2407,25 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 7, sample_clamp: 12.5, ..Quality::default() },
+            Quality {
+                bounces: 7,
+                diffuse_bounces: 3,
+                glossy_bounces: 4,
+                transmission_bounces: 5,
+                sample_clamp: 12.5,
+                indirect_clamp: 9.5,
+                ..Quality::default()
+            },
         )
         .expect("a uniform");
         assert_eq!(packed.frame[2], 7.0);
         assert_eq!(packed.frame[3], 12.5);
+        assert_eq!(packed.budget, [3.0, 4.0, 5.0, 9.5]);
         let default =
             uniform(camera, &SceneFrame::default().lighting, request, (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(default.frame[2], crate::DEFAULT_BOUNCES as f32);
         assert_eq!(default.frame[3], crate::MAX_SAMPLE_CLAMP);
+        assert_eq!(default.budget, [6.0, 8.0, 12.0, 10.0]);
         let hostile = uniform_quality(
             camera,
             &SceneFrame::default().lighting,
@@ -2398,11 +2433,20 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 0, sample_clamp: f32::NAN, ..Quality::default() },
+            Quality {
+                bounces: 0,
+                diffuse_bounces: 0,
+                glossy_bounces: 0,
+                transmission_bounces: 0,
+                sample_clamp: f32::NAN,
+                indirect_clamp: f32::NAN,
+                ..Quality::default()
+            },
         )
         .expect("a uniform");
         assert_eq!(hostile.frame[2], crate::MIN_BOUNCES as f32, "bounces are clamped to one");
         assert_eq!(hostile.frame[3], crate::MAX_SAMPLE_CLAMP, "an unusable clamp is the tracer's own");
+        assert_eq!(hostile.budget, [1.0, 1.0, 1.0, crate::MAX_SAMPLE_CLAMP], "hostile budget fields fall back safely");
     }
 
     #[test]
