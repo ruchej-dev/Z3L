@@ -30,7 +30,7 @@ use crate::contact_gizmo::{PlaneOverlaySpec, PlaneOverlayStyle};
 use crate::contact_mate;
 use crate::gizmo_math::{
     ACTIVE_COLOR, Axis, AxisFrame, MoveTarget, PlacementCommit, Preview, PreviewKey, Target, commit_rotation,
-    distance_to_segment, on_step, ray_plane, ray_to, screen_point, stop_text,
+    distance_to_segment, gizmo_pointer, on_step, ray_plane, ray_to, screen_point, stop_text,
 };
 
 /// Number of line segments in a ring.
@@ -320,7 +320,7 @@ impl RotateGizmo {
         let Some(pivot) = target.anchor_pivot() else {
             return Ok(None);
         };
-        let Some(pointer) = response.hover_pos() else {
+        let Some(pointer) = gizmo_pointer(ui, response) else {
             return Ok(None);
         };
         let frame = target.rotate_frame();

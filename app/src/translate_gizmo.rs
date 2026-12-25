@@ -55,8 +55,8 @@ use crate::contact_mate::{self, MateCandidate, MateKey};
 
 use crate::gizmo_math::{
     Axis, AxisFrame, CarryPlane, ContactPlaceCommit, HandleSpec, MoveHandle, MoveKind, MoveTarget, PlacementChange,
-    PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, hit_move_handle, named_axis,
-    on_step, paint_move_handles, planar, plane_point, ray_to, screen_point, stop_text, travel_frame,
+    PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, gizmo_pointer, hit_move_handle,
+    named_axis, on_step, paint_move_handles, planar, plane_point, ray_to, screen_point, stop_text, travel_frame,
 };
 
 /// The smallest travel, in points, that names an axis.
@@ -1353,7 +1353,7 @@ impl TranslateGizmo {
             return Ok(None);
         }
 
-        let Some(pointer) = response.hover_pos() else {
+        let Some(pointer) = gizmo_pointer(ui, response) else {
             return Ok(None);
         };
         let frame = target.move_frame();
