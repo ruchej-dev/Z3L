@@ -219,6 +219,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    planar face per triangle; face counts and timing are measured and F4/F6/F7/W3 tests and
    cargo xtask ci --changed are green.
   `files: crates/kernel-truck/src/lib.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/loft_nurbs.rs,crates/kernel-truck/src/sweep_nurbs.rs,crates/kernel-truck/src/tolerance.rs,crates/param/src/solid.rs`
+- `[ ]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
+  Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
+   group/container and its parameters live in the tool, not on an array object. It must create
+   an array object that carries editable parameters, and it must have a Convert to objects
+   parameter/action so the array becomes just the ordinary created objects.
+  Shape: Replace the plain-container controller (a generic group carrying the ArrayRecord
+   system property, edited only through the armed Array tool, ADR 0381/U222) with a first-class
+   array object: it appears as its own node kind/entity in the tree and inspector (not as a
+   generic group), with its own card and icon, and its parameters (source, counts X/Y/Z,
+   spacing X/Y/Z, copies/linked mode) are visible and editable any time the array object is
+   selected, each edit updating members in one undo entry. Members are derived/owned by the
+   array object rather than shown as ordinary group children. Add a Convert to objects
+   control/parameter on the array object (replacing/renaming the old Bake action) that
+   dissolves the array object and leaves the already created member objects as ordinary nodes
+   at identical world placements, with no parametric record left; one undo restores the array.
+   Update commands, model, schema/ADR (supersede ADR 0381's container decision and U222's
+   tool-only editing), inventory rows, messages EN/RU and the ui-design audit; if the
+   serialized layout changes follow ADR 0096 (schema bump, no old loader, golden, changelog
+   line).
+  Done: Headless/UI tests prove the array tool creates a dedicated array object (not a plain
+   group), its card shows and edits counts/spacing/mode with one undo per edit, members update
+   and linked/copies semantics still hold, Convert to objects turns it into ordinary member
+   objects at unchanged world placements and removes the array object, undo restores it;
+   tree/card labels and inventory are complete, both themes/languages fit; cargo xtask ci
+   --changed is green.
+  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,crates/ui/src/editor/array.rs,crates/ui/src/tool_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/container_card.rs,crates/ui/src/inventory.rs,crates/model/src/node.rs`
 
 ## Bugs
 
