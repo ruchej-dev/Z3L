@@ -423,6 +423,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:room-shell` | map | Room shell | `plan/map.md` |
 | `map:rt-closest-hit-integrator` | map | RT closest-hit integrator | `plan/map.md` |
 | `map:rt-scene-builder` | map | RT scene builder | `plan/map.md` |
+| `map:rt-visibility-and-glass-shadows` | map | RT visibility and glass shadows | `plan/map.md` |
 | `map:rubber-band-selection` | map | Rubber-band selection | `plan/map.md` |
 | `map:sampling-retirement-and-no-retire` | map | Sampling retirement and --no-retire | `plan/map.md` |
 | `map:scene-file-envelope` | map | Scene file envelope | `plan/map.md` |

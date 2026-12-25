@@ -47,17 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y86** Тени и стекло на RT (visibility через повторные closest-hit)
-  Why: `visibility()` сейчас — цикл any-hit/пересечений стекла; в wgpu 30.0.2 non-opaque BLAS
-   не даёт hits, поэтому candidate-confirm/reject для стекла невозможен.
-  Shape: все BLAS `OPAQUE`; для сцены без стекла (`scene_flags.x == 0`) — быстрый запрос с
-   `TERMINATE_ON_FIRST_HIT`; для стекла — повторные closest-hit запросы с продвижением `tmin`
-   за hit (до 32 шагов), накопление Френеля/поглощения по текущей модели стекла, непрозрачное —
-   блок; сохранить поведение `Room right window glass`/эмиссивных граней и порталов; тесты на
-   прозрачность, self-intersection bias, многократные панели, отсутствие регрессии Y37/Y42.
-  Done: тени через стекло и от area/sun совпадают с текущим software BVH в пределах допуска;
-   тесты стекла/теней проходят; замер RT-теней записан.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/device_tests.rs,crates/final/src/gpu/mod.rs`
 - `[ ]` **Y87** Кросс-вендорная проверка RT, metadata backend и perf-gate
   Why: требование владельца — заложить поддержку AMD Radeon и не привязываться к NVIDIA; также
    нужны наблюдаемость backend/RT и защита от регрессий скорости.
@@ -309,6 +298,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y86** Тени и стекло на RT (visibility через повторные closest-hit)
+  Why: `visibility()` сейчас — цикл any-hit/пересечений стекла; в wgpu 30.0.2 non-opaque BLAS
+   не даёт hits, поэтому candidate-confirm/reject для стекла невозможен.
+  Shape: все BLAS `OPAQUE`; для сцены без стекла (`scene_flags.x == 0`) — быстрый запрос с
+   `TERMINATE_ON_FIRST_HIT`; для стекла — повторные closest-hit запросы с продвижением `tmin`
+   за hit (до 32 шагов), накопление Френеля/поглощения по текущей модели стекла, непрозрачное —
+   блок; сохранить поведение `Room right window glass`/эмиссивных граней и порталов; тесты на
+   прозрачность, self-intersection bias, многократные панели, отсутствие регрессии Y37/Y42.
+  Done: тени через стекло и от area/sun совпадают с текущим software BVH в пределах допуска;
+   тесты стекла/теней проходят; замер RT-теней записан.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/device_tests.rs,crates/final/src/gpu/mod.rs` — `6a45f42`
 
 - `[x]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
   Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
