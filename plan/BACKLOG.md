@@ -40,6 +40,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `W` — solid booleans between bodies
 `X` — a defect in behaviour that already shipped
 `Y` — the final render: the tracer, the materials it reads and the image it writes
+`Z` — drawings and drafting: dimension tools and annotation objects
 
 A defect is filed under `## Bugs` with an `X` id next to the feature that owns it. Its entry states
 the observation, the expectation and the suspected cause, and never a guess at a fix that has not
@@ -245,6 +246,78 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tree/card labels and inventory are complete, both themes/languages fit; cargo xtask ci
    --changed is green.
   `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,crates/ui/src/editor/array.rs,crates/ui/src/tool_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/container_card.rs,crates/ui/src/inventory.rs,crates/model/src/node.rs`
+- `[ ]` **Z1** Drafting foundation: dimension and text/annotation document entities, anchors, persistence and commands
+  Why: Owner request 2026-12-25: create a new task section for drawing dimension tools and
+   annotation objects. Dimensions and text/notes must be modelled document data before tools
+   can place them.
+  Shape: Add the drafting annotation foundation: first-class document entities for dimension
+   objects (linear horizontal/vertical/aligned, baseline/chain, angular, radius, diameter, arc
+   length, ordinate/leader as the full CAD set) and annotation objects (single-line/multiline
+   text and leader note), with stable ids, geometry anchors referencing
+   nodes/edges/vertices/curves, editable style (text height, units/precision, reference
+   parentheses, arrows/ticks, placement), derived/overridable value, persistence/schema, query
+   and one-undo-entry commands create/set/remove/convert. Record an ADR for the
+   annotation/dimension data model and drawing presentation boundary (annotations never mutate
+   measured parts); follow ADR 0096 if the scene schema changes (bump, no old loader, golden,
+   changelog). Rendering groundwork so future drawings and the viewport can draw these objects
+   with the GOST/ISO grammar from .pi/skills/drafting.
+  Done: Tests create, edit, delete, undo/redo and save/load every dimension and annotation
+   kind; queries report computed values and anchors; moving/editing measured geometry updates
+   associative dimensions without mutating parts; schema/roundtrip and refusal tests pass;
+   ADR/plan map documented; cargo xtask changed check green.
+  `files: crates/model/src,crates/engine/src,crates/scene/src,crates/ui/src,app/src,docs/decisions`
+- `[ ]` **Z2** Dimension tools: full CAD set with live placement, preview, editing, icons and UI
+  Why: Owner request 2026-12-25: full CAD dimension tools for drawings.
+  Shape: Add the full CAD dimension tool set and interactive placement: linear (smart
+   horizontal/vertical/aligned), from-base/baseline stack, chain/continued, angular (two
+   lines/three points), radius, diameter, arc length and ordinate/leader note where the CAD set
+   expects it. Each tool has pointer steps with status-bar hints, live preview, snapping,
+   Escape cancel, Enter/click commit in one undo entry, editable placement (offset/drag grips,
+   text position), precision/units/reference override and card fields; ribbon cells with
+   drafting-grammar SVG icons and EN/RU messages. Follow .pi/skills/drafting/SKILL.md and
+   references/dimensions.md: extension line gap/overshoot, arrow/tick terminators, text above
+   line, radius leader angled with centre cross, diameter through centre, unit once, no
+   duplicate dimension. UI audit pre-flight/post-flight in task note.
+  Done: Headless RawInput/UI tests drive every dimension tool from points and placed geometry:
+   preview, commit, cancel, edit placement/value/style, undo/redo; rendered text/lines follow
+   the drafting grammar and fit narrow panels in EN/RU both themes;
+   icons/assets/README/inventory rows exist and ui-rules/layers/kb/skills gates are green;
+   cargo xtask changed check green.
+  `files: crates/ui/src,app/src,assets/icons,crates/text/src/messages.rs,crates/engine/src`
+- `[ ]` **Z3** Associative geometry anchors: auto-dimension from a straight line or arc/circle of any object kind
+  Why: Owner requirement 2026-12-25: a dimension must see a straight line of any object, not
+   only a flat/planar figure, so the dimension can be built automatically.
+  Shape: Build an associative geometry anchor/pick service over every object kind, not only
+   path/contour drawings: straight edges and vertices of panels (rectangle, contour, ring,
+   machining, bevels/profiles), constructive extrusions/lofts/sweeps/profile members,
+   primitives, imported meshes (coherent straight boundaries/coplanar face edges), and
+   circles/arcs of cutouts/holes/curves, in any world placement and rotation. Hovering or
+   picking one straight edge automatically proposes an aligned linear dimension between its
+   endpoints (one confirm/click), picking a circle/arc proposes radius/diameter, and the
+   anchors follow later geometry moves/edits with a readable stale-anchor diagnostic when
+   geometry disappears. True 3D length by default; optional projected length onto the
+   drawing/view plane. Reuse the existing picking/snap/measurement infrastructure rather than
+   inventing a second pick.
+  Done: Tests auto-create dimensions from one picked straight edge of a panel, contour/ring
+   panel, cube/primitive, loft/sweep body, rotated object and imported mesh, with exact
+   measured values; circle/arc auto radius/diameter works; anchors follow moves/edits and
+   report stale anchors readably; no mutation of measured objects; cargo xtask changed check
+   green.
+  `files: crates/model/src,crates/engine/src,crates/mesh/src,crates/kernel/src,crates/ui/src,app/src`
+- `[ ]` **Z4** Annotation objects: text and leader-note entities with placement, editing and rendering tools
+  Why: Owner request 2026-12-25: add annotation objects (text labels) for drawings.
+  Shape: Add text annotation objects and their creation/edit tools: single-line text, multiline
+   paragraph and leader note with arrow anchored to geometry/point; click-to-place with live
+   preview, typing in place or in the card/tool field, commit/cancel/undo,
+   movable/rotatable/alignable (left/center/right), text height/style, colour from the
+   drawing/theme ink, wrap for multiline; leader note follows its anchor and reports loss
+   readably. Persist in the document, render in the viewport/drawing surface, export via
+   query/scene where applicable; ribbon cells/icons/inventory/EN/RU messages and UI audit.
+  Done: Tests create, edit (text, size, alignment, rotation, leader anchor), move, delete,
+   undo/redo and save/load text and leader annotations; headless rendering shows left/multiline
+   alignment and leader arrow in both themes/EN/RU; icons/inventory/ui-rules/kb/skills gates
+   green; cargo xtask changed check green.
+  `files: crates/model/src,crates/engine/src,crates/ui/src,app/src,crates/scene/src,assets/icons,crates/text/src/messages.rs`
 
 ## Bugs
 
