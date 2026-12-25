@@ -373,6 +373,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:panel-card-ui` | map | Panel card UI | `plan/map.md` |
 | `map:panel-commands` | map | Panel commands | `plan/map.md` |
 | `map:panel-core-geometry` | map | Panel core geometry | `plan/map.md` |
+| `map:panel-edge-banding-picker` | map | Panel edge banding picker | `plan/map.md` |
 | `map:panel-end-bevel` | map | Panel end bevel | `plan/map.md` |
 | `map:panel-end-profile` | map | Panel end profile | `plan/map.md` |
 | `map:panel-end-trim` | map | Panel end trim | `plan/map.md` |

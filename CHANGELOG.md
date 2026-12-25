@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Panel edge banding is now chosen through the shared item picker instead of flat ComboBoxes: edge, corner and ring band rows open a modal picker with search and thickness, width and colour filters that preview the band record, while Add banding requires the maker to choose a banding material first, shows its size and colour, and only then offers the free segments, never silently taking the first catalogue band; picks dispatch the existing banding commands in one undo entry and add no document fields (U258).
+
 - The final render now records which device produced a picture and `z3l render` and `render-batch` report the tracing backend, adapter name, vendor, device, API, driver and ray-query support and enablement; a cross-vendor adapter report and a software-only fallback render confirm the backend selection on devices without hardware ray query, while the opt-in render benchmark now enforces a performance gate of at least 100,000 trace samples per second and at most 5.0 s wall on the interior fixture (measured 2.18M trace samples/s, 1.069 s wall and 22.5 ms trace on RTX 5060 Ti; AMD hardware verification remains pending because no AMD adapter is present) (Y87).
 
 - File format: render images and `render-batch` metadata now embed render metadata version 4 with backend, adapter and ray-query device fields, and version-3 render metadata records are refused by name (Y87, ADR 0096).

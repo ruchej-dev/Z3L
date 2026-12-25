@@ -123,21 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U258** Panel edge banding picker instead of ComboBoxes and explicit material choice when adding banding
-  Why: Edge, corner and ring banding rows use ComboBoxes over every catalogue banding, and Add
-   banding silently takes bands.first() as the new material; the maker cannot search or filter
-   by thickness/width/colour and may not know which band was chosen.
-  Shape: Replace edge/corner/ring banding ComboBoxes with the ItemPicker BandingView
-   configuration (search, thickness/width/colour filters, preview with name, thickness, width,
-   colour, temporary); make Add banding choose the material through the picker and show the
-   chosen record instead of silently taking the first band; keep included_in_size, remove and
-   the existing PanelEdgeBandingSet/PanelCornerBandingSet/PanelRingBandingSet commands
-   unchanged. Depends on U256; owner question Q3 covers optional flag changes.
-  Done: UI tests prove the banding picker opens, search/filter narrows rows, selection updates
-   the row through its command, Add banding requires or visibly shows a chosen material and
-   never silently picks the first, existing U189/banding tests stay green; ui-rules green;
-   cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src,crates/ui/src/material_picker.rs,crates/text/src/messages.rs`
 - `[ ]` **U259** Fastener window: record picker with search and preview, and searchable join-board selection
   Why: FastenWindow uses flat ComboBoxes for fastener records, join boards and span/end
    choices; a long fastener catalogue has no search, type grouping or preview of sizes and
@@ -264,6 +249,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **U258** Panel edge banding picker instead of ComboBoxes and explicit material choice when adding banding
+  Why: Edge, corner and ring banding rows use ComboBoxes over every catalogue banding, and Add
+   banding silently takes bands.first() as the new material; the maker cannot search or filter
+   by thickness/width/colour and may not know which band was chosen.
+  Shape: Replace edge/corner/ring banding ComboBoxes with the ItemPicker BandingView
+   configuration (search, thickness/width/colour filters, preview with name, thickness, width,
+   colour, temporary); make Add banding choose the material through the picker and show the
+   chosen record instead of silently taking the first band; keep included_in_size, remove and
+   the existing PanelEdgeBandingSet/PanelCornerBandingSet/PanelRingBandingSet commands
+   unchanged. Depends on U256; owner question Q3 covers optional flag changes.
+  Done: UI tests prove the banding picker opens, search/filter narrows rows, selection updates
+   the row through its command, Add banding requires or visibly shows a chosen material and
+   never silently picks the first, existing U189/banding tests stay green; ui-rules green;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src,crates/ui/src/material_picker.rs,crates/text/src/messages.rs` — `3185f66`
 
 - `[x]` **Y87** Кросс-вендорная проверка RT, metadata backend и perf-gate
   Why: требование владельца — заложить поддержку AMD Radeon и не привязываться к NVIDIA; также
