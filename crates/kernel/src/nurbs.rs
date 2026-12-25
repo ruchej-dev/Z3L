@@ -296,6 +296,17 @@ impl NurbsSurface {
         SurfaceJet { point, du, dv, duu, duv, dvv }
     }
 
+    /// Triangulates the surface adaptively with curvature-sized Delaunay refinement and sliver
+    /// post-processing.
+    ///
+    /// This is the curvature-adaptive counterpart of [`NurbsSurface::tessellate`]: a flat patch
+    /// needs two triangles, while a curved region gains samples where its chordal deviation or
+    /// directional curvature requires them. The boundary of the parameter domain stays exact.
+    pub fn tessellate_adaptive(&self, deflection: f64) -> Result<MeshData> {
+        let options = crate::AdaptiveMeshOptions::new(deflection)?;
+        crate::tessellate_surface_adaptive(self, &options)
+    }
+
     /// Triangulates the surface over a regular `(u_divisions, v_divisions)` grid.
     ///
     /// The grid covers the whole parameter domain; triangles follow the surface's own orientation

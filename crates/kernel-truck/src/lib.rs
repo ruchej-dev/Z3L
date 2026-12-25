@@ -186,7 +186,7 @@ impl SolidKernel for TruckKernel {
 
     fn tessellate(&self, body: BodyId, options: &TessOptions) -> Result<MeshData> {
         let polygon = self.polygon(body, options.deflection)?;
-        polygon_to_mesh(&polygon)
+        polygon_to_mesh(&polygon, options.deflection)
     }
 
     fn measure(&self, body: BodyId) -> Result<Measure> {
@@ -376,38 +376,92 @@ fn polygon_volume(mesh: &PolygonMesh) -> Result<f64> {
     if volume.is_finite() { Ok(volume) } else { Err(KernelError::Failed("the measured volume is not finite".into())) }
 }
 
-fn polygon_to_mesh(mesh: &PolygonMesh) -> Result<MeshData> {
+fn polygon_to_mesh(mesh: &PolygonMesh, deflection: f64) -> Result<MeshData> {
     let positions = mesh.positions();
     let coordinate = positions
         .iter()
         .fold(0.0_f64, |largest, point| largest.max(point.x.abs()).max(point.y.abs()).max(point.z.abs()));
     let degenerate = tolerance::TolerancePolicy::degenerate_triangle_squared(coordinate);
-    let mut data = MeshData::default();
+    let weld_step = (coordinate.max(1.0) * 1.0e-9).max(1.0e-7);
+
+    // Triangulate every face polygon into the shared-index list the cleaner needs: two faces of
+    // one solid share their corners, so welding by a sub-document-resolution key restores the
+    // adjacency that lets sliver flips and smoothing see across the face polygon boundary.
+    let mut points: Vec<DVec3> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut welded: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    let mut weld_point = |point: DVec3| -> Result<u32> {
+        let key = (
+            (point.x / weld_step).round() as i64,
+            (point.y / weld_step).round() as i64,
+            (point.z / weld_step).round() as i64,
+        );
+        if let Some(index) = welded.get(&key) {
+            return Ok(*index);
+        }
+        let index =
+            u32::try_from(points.len()).map_err(|_| KernelError::Failed("the tessellated mesh is too large".into()))?;
+        points.push(point);
+        welded.insert(key, index);
+        Ok(index)
+    };
     for face in mesh.face_iter() {
-        let points = face_points(positions, face)?;
-        if points.len() < 3 {
+        let face = face_points(positions, face)?;
+        if face.len() < 3 {
             continue;
         }
-        let first = points[0];
-        for index in 1..points.len() - 1 {
-            let second = points[index];
-            let third = points[index + 1];
+        let first = face[0];
+        for index in 1..face.len() - 1 {
+            let second = face[index];
+            let third = face[index + 1];
             let normal = (second - first).cross(third - first);
             if normal.length_squared() <= degenerate {
                 continue;
             }
-            let normal = normal.normalize();
-            if data.positions.len() > (u32::MAX as usize) - 3 {
-                return Err(KernelError::Failed("the tessellated mesh is too large".into()));
+            let a = weld_point(first)?;
+            let b = weld_point(second)?;
+            let c = weld_point(third)?;
+            if a == b || b == c || c == a {
+                continue;
             }
-            let base = u32::try_from(data.positions.len())
-                .map_err(|_| KernelError::Failed("the tessellated mesh is too large".into()))?;
-            for point in [first, second, third] {
-                data.positions.push([to_f32(point.x)?, to_f32(point.y)?, to_f32(point.z)?]);
-                data.normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
-            }
-            data.indices.extend([base, base + 1, base + 2]);
+            triangles.push([a, b, c]);
         }
+    }
+    if triangles.is_empty() {
+        return Err(KernelError::Failed("tessellation produced no triangles".into()));
+    }
+    let clean_options =
+        kernel::MeshCleanOptions { deflection, max_displacement: deflection, ..kernel::MeshCleanOptions::default() };
+    kernel::clean_triangles(&mut points, &mut triangles, &clean_options)?;
+    if triangles.is_empty() {
+        return Err(KernelError::Failed("tessellation produced no triangles".into()));
+    }
+
+    let mut data = MeshData::default();
+    for triangle in triangles {
+        let (Some(a), Some(b), Some(c)) = (
+            triangle.first().and_then(|index| points.get(*index as usize)),
+            triangle.get(1).and_then(|index| points.get(*index as usize)),
+            triangle.get(2).and_then(|index| points.get(*index as usize)),
+        ) else {
+            return Err(KernelError::Failed("a tessellated face refers to a missing vertex".into()));
+        };
+        let cross = (*b - *a).cross(*c - *a);
+        let length = cross.length();
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let normal = cross / length;
+        if data.positions.len() > (u32::MAX as usize) - 3 {
+            return Err(KernelError::Failed("the tessellated mesh is too large".into()));
+        }
+        let base = u32::try_from(data.positions.len())
+            .map_err(|_| KernelError::Failed("the tessellated mesh is too large".into()))?;
+        for point in [*a, *b, *c] {
+            data.positions.push([to_f32(point.x)?, to_f32(point.y)?, to_f32(point.z)?]);
+            data.normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+        }
+        data.indices.extend([base, base + 1, base + 2]);
     }
     if data.is_empty() {
         return Err(KernelError::Failed("tessellation produced no triangles".into()));
