@@ -47,62 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
-  Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
-   becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
-   and there is no card, no record and no path from one to the other, so every build starts
-   from the same defaults.
-  Shape: A profile section in `ui::settings` seeded from the standards the build reads, a
-   skill-card record that names materials, methods and gaps, and a recorded prototype a recipe
-   instantiates. The model picks a card and fills its numbers; the geometry stays code, and a
-   card that names a material the catalogue does not hold is a readable refusal.
-  Done: A test edits the profile to an 18 mm board and asserts that a build through a card uses
-   18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
-   refused with the material named; the document carries the card reference, not the card.
-  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
-
-- `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
-  Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
-   by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
-   market, and tomorrow's runner would need a code change; a workshop must be able to author a
-   new drawer or door construction itself, without us. So a drawer and a door are not classes
-   and no variant of one ships as code: they are recorded prototypes (ADR 0192) whose
-   parameters are the numbers the mechanism gives — a runner's length, extension and side
-   clearance, a hinge's cup, overlay and angle — instantiated by a recipe, and instantiated
-   only while the record that dictates them is in the directory. This is the decision ADR 0268
-   records as a clause; the mechanism itself is O32, the record is Q1 and Q2, the card J12.
-  Shape: A prototype is data: a recipe over commands with typed parameters, named steps and a
-   declared set of parameters a card fills. The mechanism — the runner's or hinge's class plus
-   its rule table (ADR 0260) — supplies the numbers it decides, and the card fills only what
-   the mechanism leaves open. A new runner type is a record plus a prototype and never a code
-   change; a prototype whose mechanism record is gone is a readable refusal naming both, and
-   nothing in the tree holds a drawer's construction as a class.
-  Done: A test instantiates one drawer prototype twice from two runner records with different
-   extensions and asserts the parts follow the mechanism's numbers, not a constant; a prototype
-   whose runner record is missing is refused with both names; a new prototype is authored from
-   the window and used without a code change; `cargo xtask ci` is green.
-  `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
-  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
-   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
-   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
-   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
-   land, an imported file keeps those shapes as the entities they are instead of refusing them
-   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
-  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
-   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
-   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
-   panel; update the import report and the open question, and keep a named refusal only for a
-   shape the entities cannot express.
-  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
-   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
-   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
-   object; cargo xtask ci is green.
-  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 - `[ ]` **F6** Arc-length contour re-parameterization and Coons/Gordon surface lofting for smooth multi-section skinning with C1/C2 continuity
   Why: Multi-section skinning and lofting between profile contours can distort parametrization
    across uneven vertex spacing and produce low-continuity seams; owner-requested kernel task
@@ -193,6 +137,76 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    states the limit; model refusals remain; ui-rules and UI tests green; cargo xtask ci
    --changed green; committed in stream/core.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/machining/groove.rs,crates/ui/src/machining/milling.rs,crates/text/src/messages.rs`
+- `[ ]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
+  Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
+   exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
+   profile that later leaves the panel unbuilt; K3 supports end treatments on cutout contours.
+  Shape: Resolve owner question Q5: either implement cutout profile geometry in param
+   build_profile_body and mesh using the existing ProfileTarget::Cutout and CutoutShape paths
+   with tests for rectangular and contour cutouts, or if implementation is deferred, reject the
+   record in validate_panel_profile with a readable message and record the debt/refusal in the
+   card; never keep a silently saved unsupported record. Depends on X176 for profile stability.
+  Done: Either a cutout profile builds a panel and removes material along the cutout contour
+   with passing param/mesh tests, or the record is refused or diagnosed before save with a
+   readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
+
+## Bugs
+
+## Next
+- `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
+  Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
+   becomes a recorded prototype. The profile is settings (PROJECT.md, §Domain specifications)
+   and there is no card, no record and no path from one to the other, so every build starts
+   from the same defaults.
+  Shape: A profile section in `ui::settings` seeded from the standards the build reads, a
+   skill-card record that names materials, methods and gaps, and a recorded prototype a recipe
+   instantiates. The model picks a card and fills its numbers; the geometry stays code, and a
+   card that names a material the catalogue does not hold is a readable refusal.
+  Done: A test edits the profile to an 18 mm board and asserts that a build through a card uses
+   18 mm and that the inspector's `shelf_fit` follows; a card naming a missing material is
+   refused with the material named; the document carries the card reference, not the card.
+  `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
+
+- `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
+  Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
+   by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
+   market, and tomorrow's runner would need a code change; a workshop must be able to author a
+   new drawer or door construction itself, without us. So a drawer and a door are not classes
+   and no variant of one ships as code: they are recorded prototypes (ADR 0192) whose
+   parameters are the numbers the mechanism gives — a runner's length, extension and side
+   clearance, a hinge's cup, overlay and angle — instantiated by a recipe, and instantiated
+   only while the record that dictates them is in the directory. This is the decision ADR 0268
+   records as a clause; the mechanism itself is O32, the record is Q1 and Q2, the card J12.
+  Shape: A prototype is data: a recipe over commands with typed parameters, named steps and a
+   declared set of parameters a card fills. The mechanism — the runner's or hinge's class plus
+   its rule table (ADR 0260) — supplies the numbers it decides, and the card fills only what
+   the mechanism leaves open. A new runner type is a record plus a prototype and never a code
+   change; a prototype whose mechanism record is gone is a readable refusal naming both, and
+   nothing in the tree holds a drawer's construction as a class.
+  Done: A test instantiates one drawer prototype twice from two runner records with different
+   extensions and asserts the parts follow the mechanism's numbers, not a constant; a prototype
+   whose runner record is missing is refused with both names; a new prototype is authored from
+   the window and used without a code change; `cargo xtask ci` is green.
+  `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
+- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
+  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
+   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
+   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
+   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
+   land, an imported file keeps those shapes as the entities they are instead of refusing them
+   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
+  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
+   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
+   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
+   panel; update the import report and the open question, and keep a named refusal only for a
+   shape the entities cannot express.
+  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
+   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
+   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
+   object; cargo xtask ci is green.
+  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 - `[ ]` **U256** Unified ItemPicker foundation: one configurable popup browser for boards, bandings, fasteners and tools
   Why: MaterialPicker already provides one Area(Order::Middle) browser with search, sheet
    families, list and preview, but it is bound to BoardView/Trait::Sheet; edge banding,
@@ -285,20 +299,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    existing panel_card tests and ui-rules stay green, and both-theme verification is recorded;
    cargo xtask ci --changed green; committed in stream/core.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references`
-- `[ ]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
-  Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
-   exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
-   profile that later leaves the panel unbuilt; K3 supports end treatments on cutout contours.
-  Shape: Resolve owner question Q5: either implement cutout profile geometry in param
-   build_profile_body and mesh using the existing ProfileTarget::Cutout and CutoutShape paths
-   with tests for rectangular and contour cutouts, or if implementation is deferred, reject the
-   record in validate_panel_profile with a readable message and record the debt/refusal in the
-   card; never keep a silently saved unsupported record. Depends on X176 for profile stability.
-  Done: Either a cutout profile builds a panel and removes material along the cutout contour
-   with passing param/mesh tests, or the record is refused or diagnosed before save with a
-   readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
-   xtask ci --changed green; committed in stream/core.
-  `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
 - `[ ]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
   Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
    Add panel and Add accessory; the owner also questions what Create fitting means in the
