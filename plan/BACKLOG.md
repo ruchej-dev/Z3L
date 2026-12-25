@@ -47,17 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y87** Кросс-вендорная проверка RT, metadata backend и perf-gate
-  Why: требование владельца — заложить поддержку AMD Radeon и не привязываться к NVIDIA; также
-   нужны наблюдаемость backend/RT и защита от регрессий скорости.
-  Shape: runtime-проверка feature на AMD Radeon (RADV/AMDVLK) и доступных GPU, логирование
-   adapter/vendor/backend/features/результата smoke; запись в metadata рендера backend
-   (`cpu`/`gpu-software`/`gpu-rt`), adapter/feature и времени; fallback на software при
-   отсутствии; perf-бенчмарк/порог (samples/s, wall time) как opt-in GPU тест/CLI-отчёт;
-   обновить `docs/performance.md` измеренными числами; не обещать RT там, где feature нет.
-  Done: на NVIDIA RT работает; на AMD/без RT корректно выбирается доступный backend; metadata
-   отражает backend; бенчмарк фиксирует результат.
-  `files: crates/final/src/gpu/mod.rs,app/src/cli/render.rs,crates/final/src/metadata.rs,docs/performance.md`
 - `[ ]` **Y88** Clamp/firefly и бюджет bounce как у эталона
   Why: Z3L рендерил 24 bounce и clamp 0 (потолок 1e6), из-за чего fireflies вокруг окна не
    гасятся, качество хуже, а время выше; Cycles — 12 max/6 diffuse, clamp indirect 10.
@@ -275,6 +264,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y87** Кросс-вендорная проверка RT, metadata backend и perf-gate
+  Why: требование владельца — заложить поддержку AMD Radeon и не привязываться к NVIDIA; также
+   нужны наблюдаемость backend/RT и защита от регрессий скорости.
+  Shape: runtime-проверка feature на AMD Radeon (RADV/AMDVLK) и доступных GPU, логирование
+   adapter/vendor/backend/features/результата smoke; запись в metadata рендера backend
+   (`cpu`/`gpu-software`/`gpu-rt`), adapter/feature и времени; fallback на software при
+   отсутствии; perf-бенчмарк/порог (samples/s, wall time) как opt-in GPU тест/CLI-отчёт;
+   обновить `docs/performance.md` измеренными числами; не обещать RT там, где feature нет.
+  Done: на NVIDIA RT работает; на AMD/без RT корректно выбирается доступный backend; metadata
+   отражает backend; бенчмарк фиксирует результат.
+  `files: crates/final/src/gpu/mod.rs,app/src/cli/render.rs,crates/final/src/metadata.rs,docs/performance.md` — `542fe62`
 
 - `[x]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: a workshop's skill card names materials, methods and gaps

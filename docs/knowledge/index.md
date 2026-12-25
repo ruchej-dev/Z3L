@@ -415,6 +415,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:render-material-libraries` | map | Render material libraries | `plan/map.md` |
 | `map:render-material-library-list` | map | Render material library list | `plan/map.md` |
 | `map:render-material-of-a-node` | map | Render material of a node | `plan/map.md` |
+| `map:render-metadata` | map | Render metadata | `plan/map.md` |
 | `map:render-place-a-mode-of-the-scene-tab` | map | Render place (a mode of the scene tab) | `plan/map.md` |
 | `map:render-quality-reference-bench` | map | Render quality reference bench | `plan/map.md` |
 | `map:render-time-budget-and-split-light` | map | Render time budget and split light | `plan/map.md` |

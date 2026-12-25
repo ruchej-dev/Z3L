@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render now records which device produced a picture and `z3l render` and `render-batch` report the tracing backend, adapter name, vendor, device, API, driver and ray-query support and enablement; a cross-vendor adapter report and a software-only fallback render confirm the backend selection on devices without hardware ray query, while the opt-in render benchmark now enforces a performance gate of at least 100,000 trace samples per second and at most 5.0 s wall on the interior fixture (measured 2.18M trace samples/s, 1.069 s wall and 22.5 ms trace on RTX 5060 Ti; AMD hardware verification remains pending because no AMD adapter is present) (Y87).
+
+- File format: render images and `render-batch` metadata now embed render metadata version 4 with backend, adapter and ray-query device fields, and version-3 render metadata records are refused by name (Y87, ADR 0096).
+
 - Workshop skill cards are now data: a validated card names its materials, profile-bound standards, methods and gaps and references a workshop prototype; the new Build from card control in the Prototypes window dispatches `skill_card.build`, which resolves the card and its materials from the catalogue, takes numbers from the workshop profile (such as the board thickness) and instantiates the referenced prototype in one undo entry, refuses a missing material with its name and id, and stores only the card and prototype reference on the document (J12).
 
 - Ray-traced shadows now use a terminate-on-first-hit query for opaque scenes and repeated closest-hit queries with `tmin` advancement for glass panes (up to 32 steps), accumulating the same Fresnel and Beer-Lambert transmittance and opaque blocking as the software BVH while camera-hidden shells still cast shadows; parity probes on sun/area shadows, tinted glass and portal/emitter rooms show zero difference with RT faster (10.63 vs 11.06 ms, 7.44 vs 9.04 ms, 37.37 vs 49.62 ms) (Y86).
