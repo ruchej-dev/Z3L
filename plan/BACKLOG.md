@@ -104,6 +104,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    visible; an unbuildable combination yields the readable profile diagnostic instead of
    disappearing; existing profile tests still pass; cargo xtask ci --changed is green.
   `files: crates/param/src/lib.rs,crates/model/src/panel_features.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs`
+- `[ ]` **U264** Panel card audit: all menu items and parameter combinations, layout fit, consistent edge names, broken-function fixes, logical section order and contact planes last
+  Why: Owner request 2026-12-25: run a full audit and testing of the panel card. Check the
+   layout of every menu item in every combination of parameter choices; there are remarks about
+   elements not fitting. Edge naming is inconsistent (sometimes bare numbers, sometimes names).
+   Some functionality does not work. Check the logic of where each feature is placed: contact
+   planes appear everywhere where they are not needed, and at minimum contact-plane information
+   must be the very last section of any object.
+  Shape: Systematically audit the panel card against .pi/skills/ui-design/SKILL.md and
+   references/audit.md/surfaces-cards.md: read panel_card.rs and every section/menu
+   (properties, shape, outline/corners, end trims, profiles, bevels, bows, edge and corner
+   banding, machining, decor, material/appearance, diagnostics, contacts) and the shared
+   inspector shell in editor/cards.rs. Build and record a combination matrix covering rectangle
+   and contour/ring panels, corners/radii/chamfers, partial and full edges, multiple records,
+   machining/grooves/milling/fastening/joins, missing material, selection states and both EN/RU
+   at the narrow inspector width; verify each item renders, controls fit without clipping or
+   overlap, labels/values wrap or truncate readably in both themes, and every control actually
+   dispatches and updates (fix broken/no-op/wrong-value/stale functionality). Unify edge labels
+   so every place names an edge the same human way (and uses numbers only where a contour
+   segment truly needs an id), and fix mixed number/name labels and diagnostics. Reorder the
+   inspector sections so each feature sits where it belongs; contact-plane information must be
+   the last section of every object/body/container card and must not be shown where no contact
+   plane applies. Add/extend headless RawInput UI tests for the matrix, edge labels, working
+   controls and contact-plane placement; update the task note with pre-flight/post-flight audit
+   findings and fixed defects.
+  Done: The panel card audit is recorded (matrix of parameter combinations tested, found
+   defects and layout/placement fixes); every audited menu item works and its layout fits at
+   narrow width in EN/RU and both themes without clipped/overlapping controls; edge naming is
+   consistent everywhere (human names in controls/labels/diagnostics, numbers only for contour
+   segment ids); contact planes are the last section of every object card and are not shown
+   where inapplicable; regression/UI tests are added and cargo xtask ci --changed is green.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/editor/cards.rs,crates/ui/src/contact_card.rs,crates/ui/src/object_card.rs,crates/ui/src/container_card.rs,crates/ui/src/inspector_header.rs`
 
 ## Bugs
 
