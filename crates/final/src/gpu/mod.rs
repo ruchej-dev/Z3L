@@ -29,11 +29,16 @@
 pub(crate) mod denoise;
 pub mod device;
 pub(crate) mod layout;
+pub mod pipeline_cache;
 pub(crate) mod rt;
 
 pub use device::{
     DeviceProbe, OpenedDevice, SmokeHit, TraceBackend, open_device, open_device_with, ray_query_supported,
-    smoke_ray_query, with_ray_query,
+    smoke_ray_query, with_pipeline_cache, with_ray_query,
+};
+pub use pipeline_cache::{
+    CacheReject, MAX_PIPELINE_CACHE_BYTES, PipelineCacheKey, PipelineTiming, WGPU_VERSION, decode_pipeline_cache,
+    encode_pipeline_cache, shader_build_id,
 };
 
 pub(crate) use layout::Uniform;
@@ -663,7 +668,12 @@ pub(crate) fn rt_shader_source() -> String {
 
 /// Compiles the hardware ray-query variant and its three-group layouts, or answers `None` when the
 /// device, driver or validator refuses it, leaving the software BVH as the integrator (Y85).
-fn build_rt_integrator(device: &wgpu::Device, image_layout: &wgpu::BindGroupLayout) -> Option<RtIntegrator> {
+fn build_rt_integrator(
+    device: &wgpu::Device,
+    image_layout: &wgpu::BindGroupLayout,
+    cache: Option<&wgpu::PipelineCache>,
+    phases: &mut pipeline_cache::BuildPhases,
+) -> Option<RtIntegrator> {
     if !ray_query_supported(device.features()) {
         return None;
     }
@@ -736,35 +746,41 @@ fn build_rt_integrator(device: &wgpu::Device, image_layout: &wgpu::BindGroupLayo
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Z3L final render RT integrator"),
-            source: wgpu::ShaderSource::Wgsl(rt_shader_source().into()),
+        let module = phases.timed_shader(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Z3L final render RT integrator"),
+                source: wgpu::ShaderSource::Wgsl(rt_shader_source().into()),
+            })
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Z3L final render RT pipeline layout"),
             bind_group_layouts: &[Some(&scene_layout), Some(image_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render RT pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let pipeline = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render RT pipeline"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         let photon_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Z3L final render RT photon pipeline layout"),
             bind_group_layouts: &[Some(&scene_layout), None, Some(&layout)],
             immediate_size: 0,
         });
-        let photon_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render RT photon pipeline"),
-            layout: Some(&photon_layout),
-            module: &module,
-            entry_point: Some("photons"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let photon_pipeline = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render RT photon pipeline"),
+                layout: Some(&photon_layout),
+                module: &module,
+                entry_point: Some("photons"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         Some(RtIntegrator { pipeline, photon_pipeline, scene_layout, layout })
     };
@@ -829,20 +845,72 @@ pub struct Tracer {
     rt_mapping_builds: usize,
     /// The aligned byte stride between the dynamic-offset uniform slots of one band (Y79).
     uniform_stride: u64,
+    /// The device pipeline cache the tracer's compute pipelines were created with (Y91).
+    pipeline_cache: Option<wgpu::PipelineCache>,
+    /// How long shader modules, pipelines and the whole construction took, and cache status (Y91).
+    pipeline_timing: pipeline_cache::PipelineTiming,
 }
 
 impl Tracer {
     /// Compiles the integrator for `device`.
     ///
     /// The pipeline is created once for the life of the tracer, which is what makes a second image of
-    /// the same session cheap: only the frame and the accumulator differ between renders.
+    /// the same session cheap: only the frame and the accumulator differ between renders. On a
+    /// device that enables `Features::PIPELINE_CACHE` the tracer still makes an empty cache so
+    /// [`Tracer::pipeline_cache_data`] can hand a blob to a later run; this constructor offers no
+    /// stored blob and is the one callers that do not persist a cache use.
     pub fn new(device: &wgpu::Device) -> Result<Self, FinalError> {
+        Self::new_with_pipeline_cache(device, None)
+    }
+
+    /// Compiles the integrator, offering `cached` as a stored pipeline-cache blob (Y91).
+    ///
+    /// `cached` must be the payload of this build's keyed envelope for this adapter; the shell
+    /// checks the envelope before calling. An empty or rejected blob becomes a fresh cache
+    /// (`fallback: true`), and if pipeline creation still reports a validation error the tracer is
+    /// rebuilt without the cached blob so a foreign or broken cache can never block a render.
+    pub fn new_with_pipeline_cache(device: &wgpu::Device, cached: Option<&[u8]>) -> Result<Self, FinalError> {
+        match Self::build(device, cached) {
+            Ok(tracer) => Ok(tracer),
+            Err(error) if cached.is_some() => {
+                let mut tracer = Self::build(device, None).map_err(|_| error.clone())?;
+                tracer.pipeline_timing.fallback =
+                    Some(format!("cached pipeline blob was rejected: {error}; rebuilt without cache"));
+                Ok(tracer)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn build(device: &wgpu::Device, cached: Option<&[u8]>) -> Result<Self, FinalError> {
+        let total_started = Instant::now();
+        let mut phases = pipeline_cache::BuildPhases::default();
+        // The pipeline cache is created before any pipeline and dropped on a refused blob. A
+        // validation error raised while creating it is caught here and retried as a fresh cache.
+        let mut cache_fallback = None;
+        let pipeline_cache = match pipeline_cache::create(device, cached) {
+            Some(cache) => {
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let refused = pollster::block_on(scope.pop());
+                if let Some(error) = refused {
+                    cache_fallback = Some(format!("pipeline cache creation was refused: {error}"));
+                    drop(cache);
+                    pipeline_cache::create(device, None)
+                } else {
+                    Some(cache)
+                }
+            }
+            None => None,
+        };
+        let cache = pipeline_cache.as_ref();
         // A shader that does not compile is a sentence the shell shows, not a process that dies inside
         // the driver: the scope catches what creation would otherwise report as a panic.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Z3L final render integrator"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        let shader = phases.timed_shader(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Z3L final render integrator"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            })
         });
         let storage = |read_only: bool| wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only },
@@ -961,13 +1029,15 @@ impl Tracer {
             bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let pipeline = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render pipeline"),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the integrator does not compile: {error}") });
@@ -979,42 +1049,49 @@ impl Tracer {
             bind_group_layouts: &[Some(&scene_layout)],
             immediate_size: 0,
         });
-        let photon_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render photon pipeline"),
-            layout: Some(&photon_layout),
-            module: &shader,
-            entry_point: Some("photons"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let photon_pipeline = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render photon pipeline"),
+                layout: Some(&photon_layout),
+                module: &shader,
+                entry_point: Some("photons"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         // The checkpoint's pass is its own module: one entry point that averages a band down to the
         // picture the shell shows, and no scene at all.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let reduce_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Z3L final render reduce"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("reduce.wgsl").into()),
+        let reduce_shader = phases.timed_shader(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Z3L final render reduce"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("reduce.wgsl").into()),
+            })
         });
         let reduce_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Z3L final render reduce pipeline layout"),
             bind_group_layouts: &[Some(&reduce_source_layout), Some(&reduce_output_layout)],
             immediate_size: 0,
         });
-        let reduce = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render reduce pipeline"),
-            layout: Some(&reduce_layout),
-            module: &reduce_shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let reduce = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render reduce pipeline"),
+                layout: Some(&reduce_layout),
+                module: &reduce_shader,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the checkpoint's pass does not compile: {error}") });
         }
-        let gpu_denoise = denoise::GpuDenoise::new(device)?;
+        let gpu_denoise = denoise::GpuDenoise::new(device, cache, &mut phases)?;
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let uniform_size = std::mem::size_of::<Uniform>() as u64;
         let uniform_stride = uniform_size.div_ceil(alignment).saturating_mul(alignment);
-        let rt_integrator = build_rt_integrator(device, &image_layout);
+        let rt_integrator = build_rt_integrator(device, &image_layout, cache, &mut phases);
+        let cache_created = pipeline_cache.is_some();
         let backend = if rt_integrator.is_some() { TraceBackend::RayQuery } else { TraceBackend::Software };
         Ok(Self {
             pipeline,
@@ -1052,6 +1129,15 @@ impl Tracer {
             tlas_builds: 0,
             rt_mapping_builds: 0,
             uniform_stride,
+            pipeline_cache,
+            pipeline_timing: pipeline_cache::PipelineTiming {
+                shader_modules: phases.shader_modules,
+                pipelines: phases.pipelines,
+                total: total_started.elapsed(),
+                cached_bytes_in: cached.map_or(0, <[u8]>::len),
+                cache_created,
+                fallback: cache_fallback,
+            },
         })
     }
 
@@ -1066,6 +1152,17 @@ impl Tracer {
     /// Whether the hardware ray-query integrator compiled for this device (Y85).
     pub fn rt_integrator_available(&self) -> bool {
         self.rt_integrator.is_some()
+    }
+
+    /// The device pipeline cache's current blob, or `None` when the device has no
+    /// `PIPELINE_CACHE` feature or the driver returned no data (Y91).
+    pub fn pipeline_cache_data(&self) -> Option<Vec<u8>> {
+        self.pipeline_cache.as_ref().and_then(wgpu::PipelineCache::get_data)
+    }
+
+    /// The compile-phase durations and cache status of this tracer (Y91).
+    pub fn pipeline_timing(&self) -> pipeline_cache::PipelineTiming {
+        self.pipeline_timing.clone()
     }
 
     /// The tracing backend the next render takes: the hardware ray-query shader when it is
@@ -1702,7 +1799,15 @@ impl Tracer {
         // the single-buffer picture beside it only so a diagnostic can compare the two at one
         // accumulation, and zero levels still returns the samples unchanged.
         let keep_single = watch.budget.is_some();
-        let neural_pass = if watch.neural && levels > 0 { Some(crate::neural::NeuralPass::new(device)?) } else { None };
+        let neural_pass = if watch.neural && levels > 0 {
+            Some(crate::neural::NeuralPass::with_tile_and_cache(
+                device,
+                crate::neural::TILE_SIDE,
+                self.pipeline_cache.as_ref(),
+            )?)
+        } else {
+            None
+        };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
         let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);

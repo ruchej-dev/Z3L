@@ -1742,3 +1742,37 @@ still owns point/area at its two vertex depths. Measured on the RTX 5060 Ti, Vul
   luminance is 0.07431 against 0.07421 at 512 spp. CPU tests in `crates/final/src/light.rs` check
   the importance draw's distribution and the unbiasedness of dividing by the selection probability.
 
+
+### 1.35 Keyed Vulkan pipeline cache for the final renderer (Y91)
+
+The first `z3l render` process after a driver shader-cache change spent 89.4 s of CPU inside
+`create_compute_pipeline` on the RTX 5060 Ti (Vulkan, NVIDIA 620.85.02, dev build), matching the
+143 s RADV cold-start observation in the render plan. The tracer now creates a
+`wgpu::PipelineCache` when the device enables `Features::PIPELINE_CACHE` behind one audited
+`unsafe` call (ADR 0423), passes it to every compute pipeline it builds (software and RT
+integrator, photon, reduce, denoise/compaction and neural), and the shell stores its blob in a
+keyed, checksummed envelope in `<config>/render-pipeline-cache.bin` (adapter/vendor/device,
+backend, driver/driver-info, wgpu version, shader build id over every WGSL source, layout
+revision). A foreign, corrupt, truncated or oversized file is ignored; a blob wgpu rejects falls
+back to an empty cache and, if validation still fails, to no cached blob.
+
+Measured 2026-12-25 on the same adapter, dev profile, single process, 32×24 1 spp `z3l render
+--camera fit --no-denoise` of `app/tests/recipes/wardrobe-start.z3l`, fresh `XDG_CONFIG_HOME`:
+
+| Run | Wall | CPU | Tracer build | Shader modules | Pipelines | Cache file |
+|---|---:|---:|---:|---:|---:|---|
+| 1, cold (no cache file) | 90.826 s | 90.150 s | 89.420 s | 50.0 ms | 89.365 s | written, 2 013 906 B |
+| 2, cached key | 2.986 s | 2.940 s | 1.627 s | 50.1 ms | 1.575 s | loaded, 2 013 764 B payload |
+| 3, cached key | 3.167 s | 3.093 s | 1.711 s | 53.3 ms | 1.657 s | loaded |
+
+The compile-phase probe (`the_pipeline_cache_probe_measures_compile_phases`, opt-in `#[ignore]`)
+separately measured Naga on the two integrators (software parse 22.9 ms + validate 2.0 ms, RT parse
+20.5 ms + validate 1.9 ms), an in-process cold tracer 1 763 ms versus cached 1 480 ms (the driver's
+own shader cache was already warm in that process), and the first render/submit after a cached
+tracer at 1 018 ms. `a_pipeline_cache_blob_round_trips_and_a_broken_one_falls_back` (opt-in GPU)
+proves a fresh blob round-trips, a garbage blob still constructs the tracer, and the fallback
+renders. CPU tests cover the key's invalidation on every field, envelope corruption/truncation/
+trailing/oversize, the shader build id and key-matches-`Cargo.lock`; the app store test proves a
+missing, foreign-key or corrupt file is ignored. Pipeline caching saves driver compilation only;
+Naga validation (~50 ms per process here) remains. RADV was not available on this machine (Y87), so
+the 143 s RADV number was not re-run.

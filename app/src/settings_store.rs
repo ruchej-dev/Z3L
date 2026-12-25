@@ -361,7 +361,7 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 }
 
 /// Writes `bytes` to a temporary sibling, flushes it and renames it over `target`.
-fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(directory) = target.parent() {
         fs::create_dir_all(directory)?;
     }

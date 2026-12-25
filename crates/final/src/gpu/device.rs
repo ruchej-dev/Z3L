@@ -149,12 +149,28 @@ fn experimental_features() -> wgpu::ExperimentalFeatures {
 /// that never asks for a feature the adapter does not advertise.
 pub fn with_ray_query(
     adapter: &wgpu::Adapter,
-    mut base: wgpu::DeviceDescriptor<'static>,
+    base: wgpu::DeviceDescriptor<'static>,
 ) -> wgpu::DeviceDescriptor<'static> {
+    let mut base = with_pipeline_cache(adapter, base);
     if ray_query_supported(adapter.features()) {
         base.required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         base.required_limits = base.required_limits.using_minimum_supported_acceleration_structure_values();
         base.experimental_features = experimental_features();
+    }
+    base
+}
+
+/// Adds `Features::PIPELINE_CACHE` when the adapter offers it (Y91).
+///
+/// The feature is a plain Vulkan capability, not an experimental token: it is requested beside
+/// whatever the caller already needs, and an adapter without it keeps the unchanged descriptor and
+/// a tracer that builds without a cache.
+pub fn with_pipeline_cache(
+    adapter: &wgpu::Adapter,
+    mut base: wgpu::DeviceDescriptor<'static>,
+) -> wgpu::DeviceDescriptor<'static> {
+    if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        base.required_features |= wgpu::Features::PIPELINE_CACHE;
     }
     base
 }
@@ -219,7 +235,8 @@ pub fn open_device_with(
             }
         }
     }
-    let (device, queue) = pollster::block_on(adapter.request_device(&software_descriptor()))?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&with_pipeline_cache(adapter, software_descriptor())))?;
     let backend = TraceBackend::for_features(device.features());
     let probe = DeviceProbe {
         adapter: info,

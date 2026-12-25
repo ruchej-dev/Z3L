@@ -402,6 +402,138 @@ fn the_rt_integrator_variant_parses_as_wgsl_before_any_device_sees_it() {
 
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
+fn a_pipeline_cache_blob_round_trips_and_a_broken_one_falls_back() {
+    // Y91: a tracer made with an empty cache hands back a driver blob, a second tracer accepts the
+    // same blob, and bytes wgpu rejects fall back to a fresh cache instead of failing the render.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to test the pipeline cache on");
+        return;
+    };
+    let fresh = Tracer::new(&device).expect("the tracer compiles without a cached blob");
+    let fresh_timing = fresh.pipeline_timing();
+    println!("cold tracer: {}", fresh_timing.sentence());
+    let blob = fresh.pipeline_cache_data();
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        assert!(blob.is_none(), "a device without PIPELINE_CACHE returns no blob");
+        assert!(!fresh_timing.cache_created, "no cache object without the feature");
+        println!("this adapter has no PIPELINE_CACHE feature; fallback path checked");
+        return;
+    }
+    assert!(fresh_timing.cache_created, "the cache object is created when the feature is on");
+    let blob = blob.expect("the Vulkan driver returns pipeline cache data");
+    assert!(!blob.is_empty(), "the driver cache blob is not empty");
+
+    let warm = Tracer::new_with_pipeline_cache(&device, Some(&blob)).expect("the cached tracer compiles");
+    let warm_timing = warm.pipeline_timing();
+    println!("warm tracer: {}", warm_timing.sentence());
+    assert!(warm_timing.cache_created, "the warm tracer made a cache from the blob");
+    assert!(warm_timing.cached_bytes_in == blob.len(), "the blob was offered to the device");
+    assert!(warm_timing.fallback.is_none(), "a valid blob does not trigger a fallback: {:?}", warm_timing.fallback);
+
+    let broken = Tracer::new_with_pipeline_cache(&device, Some(b"not a pipeline cache"))
+        .expect("a rejected blob falls back instead of failing");
+    let broken_timing = broken.pipeline_timing();
+    println!("broken blob tracer: {}", broken_timing.sentence());
+    assert!(broken_timing.cache_created, "the fallback still makes an empty cache");
+
+    let (frame, camera) = fixture();
+    let request = Request::new(32, 24, 1).expect("a small render");
+    let settings = Settings::default_for(request).expect("a setting").without_denoise();
+    let mut broken = broken;
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    crate::run(
+        &mut broken,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
+        &settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the fallback tracer renders");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_pipeline_cache_probe_measures_compile_phases() {
+    // Y91 measurement probe: Naga parse/validation, wgpu shader-module creation, pipeline creation
+    // (driver compilation) and the first render's wall time, beside a cold and a cached tracer.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure compile phases on");
+        return;
+    };
+    let started = std::time::Instant::now();
+    let software = naga::front::wgsl::parse_str(include_str!("gpu/shader.wgsl")).expect("the software WGSL parses");
+    let software_parsed = started.elapsed();
+    let validate_started = std::time::Instant::now();
+    let mut validator =
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+    validator.validate(&software).expect("the software WGSL validates");
+    let software_validated = validate_started.elapsed();
+    let rt_started = std::time::Instant::now();
+    let rt_source = crate::gpu::rt_shader_source();
+    let rt = naga::front::wgsl::parse_str(&rt_source).expect("the RT WGSL parses");
+    let rt_parsed = rt_started.elapsed();
+    let rt_validate_started = std::time::Instant::now();
+    let mut rt_validator =
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+    rt_validator.validate(&rt).expect("the RT WGSL validates");
+    let rt_validated = rt_validate_started.elapsed();
+    println!(
+        "naga: software parse {:.1} ms validate {:.1} ms; RT parse {:.1} ms validate {:.1} ms",
+        software_parsed.as_secs_f64() * 1000.0,
+        software_validated.as_secs_f64() * 1000.0,
+        rt_parsed.as_secs_f64() * 1000.0,
+        rt_validated.as_secs_f64() * 1000.0
+    );
+
+    let cold_started = std::time::Instant::now();
+    let cold = Tracer::new(&device).expect("the cold tracer compiles");
+    let cold_created = cold_started.elapsed();
+    let cold_timing = cold.pipeline_timing();
+    let blob = cold.pipeline_cache_data();
+    println!(
+        "cold tracer: {:.1} ms wall ({:.1} ms build), {}; cached blob {}",
+        cold_created.as_secs_f64() * 1000.0,
+        cold_timing.total.as_secs_f64() * 1000.0,
+        cold_timing.sentence(),
+        blob.as_ref().map_or(0, Vec::len)
+    );
+    if let Some(blob) = blob.as_deref() {
+        let warm_started = std::time::Instant::now();
+        let warm = Tracer::new_with_pipeline_cache(&device, Some(blob)).expect("the cached tracer compiles");
+        let warm_wall = warm_started.elapsed();
+        let warm_timing = warm.pipeline_timing();
+        println!(
+            "cached tracer: {:.1} ms wall ({:.1} ms build), {}",
+            warm_wall.as_secs_f64() * 1000.0,
+            warm_timing.total.as_secs_f64() * 1000.0,
+            warm_timing.sentence()
+        );
+        let (frame, camera) = fixture();
+        let request = Request::new(32, 24, 1).expect("a small render");
+        let settings = Settings::default_for(request).expect("a setting").without_denoise();
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut warm = warm;
+        let first_started = std::time::Instant::now();
+        crate::run(
+            &mut warm,
+            &device,
+            &queue,
+            Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the first render on the cached tracer finishes");
+        println!("first render + submit after cached tracer: {:.1} ms", first_started.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
 fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file() {
     // Y6's contract, as a test: the picture arrives while the render runs, each one is of the whole
     // frame and counts more samples than the one before, and the last of them is the image the run

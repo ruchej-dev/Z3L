@@ -43,11 +43,17 @@ pub(crate) struct GpuDenoise {
 }
 
 impl GpuDenoise {
-    pub(crate) fn new(device: &wgpu::Device) -> Result<Self, FinalError> {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        phases: &mut crate::gpu::pipeline_cache::BuildPhases,
+    ) -> Result<Self, FinalError> {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Z3L final render GPU denoise"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("denoise.wgsl").into()),
+        let shader = phases.timed_shader(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Z3L final render GPU denoise"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("denoise.wgsl").into()),
+            })
         });
         let storage = |read_only: bool| wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only },
@@ -88,14 +94,16 @@ impl GpuDenoise {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| -> Result<wgpu::ComputePipeline, FinalError> {
-            Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Z3L final render GPU denoise pipeline"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
+        let mut pipeline = |entry: &str| -> Result<wgpu::ComputePipeline, FinalError> {
+            Ok(phases.timed_pipeline(|| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Z3L final render GPU denoise pipeline"),
+                    layout: Some(&pipeline_layout),
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache,
+                })
             }))
         };
         let prepare = pipeline("prepare")?;
@@ -103,9 +111,11 @@ impl GpuDenoise {
         let gradient = pipeline("gradient")?;
         let atrous = pipeline("atrous")?;
         let combine = pipeline("combine")?;
-        let compact_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Z3L final render convergence compaction"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("compact.wgsl").into()),
+        let compact_shader = phases.timed_shader(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Z3L final render convergence compaction"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("compact.wgsl").into()),
+            })
         });
         let compact_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Z3L final render convergence compaction layout"),
@@ -139,13 +149,15 @@ impl GpuDenoise {
             bind_group_layouts: &[Some(&compact_layout)],
             immediate_size: 0,
         });
-        let compact = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render convergence compaction pipeline"),
-            layout: Some(&compact_pipeline_layout),
-            module: &compact_shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
+        let compact = phases.timed_pipeline(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Z3L final render convergence compaction pipeline"),
+                layout: Some(&compact_pipeline_layout),
+                module: &compact_shader,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache,
+            })
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the GPU denoise shader does not compile: {error}") });

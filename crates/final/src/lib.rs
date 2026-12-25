@@ -60,9 +60,11 @@ pub mod volume;
 pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{
-    Accumulation, BatchReport, DEFAULT_BATCH_TARGET, DeviceProbe, FINAL_BATCH_TARGET, Freshness,
-    INTERACTIVE_BATCH_TARGET, OpenedDevice, PROGRESSIVE_BATCH_TARGET, Progress, SmokeHit, Snapshot, Snapshots,
-    TraceBackend, Tracer, Watch, open_device, open_device_with, ray_query_supported, smoke_ray_query,
+    Accumulation, BatchReport, CacheReject, DEFAULT_BATCH_TARGET, DeviceProbe, FINAL_BATCH_TARGET, Freshness,
+    INTERACTIVE_BATCH_TARGET, MAX_PIPELINE_CACHE_BYTES, OpenedDevice, PROGRESSIVE_BATCH_TARGET, PipelineCacheKey,
+    PipelineTiming, Progress, SmokeHit, Snapshot, Snapshots, TraceBackend, Tracer, WGPU_VERSION, Watch,
+    decode_pipeline_cache, encode_pipeline_cache, open_device, open_device_with, ray_query_supported, shader_build_id,
+    smoke_ray_query, with_pipeline_cache,
 };
 pub use image::{
     AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
