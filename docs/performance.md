@@ -1598,3 +1598,33 @@ Measured 2026-12-25 on the RTX 5060 Ti, Vulkan, NVIDIA 620.85.02, dev profile:
 
 All opt-in GPU tests stay `#[ignore]` under ADR 0417; the new probes are opt-in and
 `the_rt_integrator_variant_parses_as_wgsl_before_any_device_sees_it` is a non-GPU parser test.
+
+### 1.30 Hardware ray-query shadows and glass (Y86)
+
+The RT visibility path now replaces the software shadow loop rather than borrowing its edge cases
+through the closest-hit tracer. Every BLAS stays `OPAQUE` (wgpu 30.0.2 still has no WGSL candidate
+intersection). An opaque scene (`scene_flags.x == 0`) answers a shadow segment with one
+`RAY_FLAG_TERMINATE_ON_FIRST_HIT` query in `gpu/trace_rt.wgsl` (`trace_any_hit`); a scene with glass
+keeps the ray origin fixed and walks repeated closest-hit queries (`rt_closest`), advancing `tmin`
+past each interface with `rt_advance` (up to 32 steps) and accumulating the same Fresnel,
+refraction scale and Beer-Lambert absorption as the software pane loop (`visibility_transport`).
+The software shader keeps the equivalent `visibility_transport` inside its traversal block, so the
+integrator, portals, emitters, area/sun MIS, camera-hidden shells and photon/volume callers are
+unchanged. Camera-hidden faces still block shadow rays because the RT visibility queries do not
+decline them; they are skipped only for camera rays.
+
+Measured 2026-12-25 on the RTX 5060 Ti, Vulkan, NVIDIA 620.85.02, dev profile, opt-in ignored GPU
+tests (`cargo test -p final --lib <name> -- --ignored --nocapture`), software BVH vs RT on the same
+prepared tracer, raw linear frames, retire off:
+
+| Probe | Frame | Software trace | RT trace | Max abs diff |
+|---|---|---:|---:|---:|
+| Opaque sun + area shadow (`the_rt_opaque_shadow_queries_match_the_software_bvh_for_sun_and_area_lights`) | 48×48, 32 spp | 11.06 ms | 10.63 ms | 0.000000 |
+| Thin 0.5 mm + 16 mm tinted panes and opaque blocker, bounces 1 (`the_rt_glass_shadow_queries_match_the_software_bvh_across_thin_and_thick_panes`) | 48×32, 32 spp | 9.04 ms | 7.44 ms | 0.000000 |
+| Portal + emitting face (`the_rt_portal_and_emitter_shadows_match_the_software_bvh`) | 32×24, 32 spp | 49.62 ms | 37.37 ms | 0.000000 |
+
+The small opaque frame is dispatch-bound and shows near parity; the portal frame has enough
+visibility work to show the RT gain (1.33×). All three frames match the software BVH within the
+Y85 tolerance (max 1e-2, mean 1e-4); the glass probe also asserts the panes dim the floor with the
+expected tint and the opaque blocker still stops the shadow. Existing pane-shadow (Y37-style),
+hidden-shell, portal and Y85 parity/AB tests remain green on the RT adapter.
