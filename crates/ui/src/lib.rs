@@ -42,6 +42,7 @@ pub mod icons;
 mod inspector_header;
 mod instance_card;
 pub mod inventory;
+mod item_picker;
 mod joints;
 mod light_card;
 mod machining;

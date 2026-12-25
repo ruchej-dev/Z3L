@@ -1,100 +1,116 @@
-//! The material picker: the catalogue's boards behind one search field and one family list (U141).
+//! The board configuration of the shared item picker (U141, U256).
 //!
-//! A panel's material was a combo box over one long list. The catalogue is a directory of records
-//! with kinds and properties, so choosing a board is a browser: the families of sheet material on
-//! the left, a search field and the rows the directory holds in the middle, and a preview of the
-//! highlighted record on the right. It writes nothing itself: the panel card dispatches the one
-//! `panel.material.set` for the row a person presses, and Escape closes it with no revision moved.
-//!
-//! The window is an [`egui::Area`] on `Order::Middle` over the scene, opaque like the parameter card
-//! (ADR 0292), so a press inside it is chrome and never a pick or a camera gesture (ADR 0080). Its
-//! rectangle is the shell's to read every frame and hand to `Chrome::covers`.
-//!
-//! Only the sheet-material families are listed for a panel's material today; hardware and edge
-//! banding reach the same surface through the same family filter later, and no row is invented:
-//! every row is a board the catalogue already holds, including the program's plain boards (O36).
-//!
-//! Changes when: the picker gains a family of its own, a third purpose chooses a different record
-//! kind, or the panel's material row stops opening it.
+//! A panel's material is chosen in the one catalogue browser of [`crate::item_picker`]: the sheet
+//! families on the left, a search field and the directory's boards in the middle, and a preview of
+//! the highlighted record on the right. This module supplies only the board-specific configuration —
+//! its words, its sheet families, the queries over `BoardView` and the preview facts — and keeps the
+//! panel the browser chooses for. It writes nothing itself: the panel card dispatches the one
+//! `panel.material.set` for the record a person presses, and Escape closes it with no revision
+//! moved (ADR 0297, ADR 0419).
 
-use catalog::{BoardView, Catalogue, KindCode, NomenclatureItem, Query, Sort, Trait};
-use egui::{
-    Align, Align2, Button, Context, Key, Layout, Margin, Modifiers, Order, Rect, RichText, ScrollArea, Stroke,
-    TextEdit, Ui, Vec2,
-};
+use catalog::{BoardView, Catalogue, KindCode, Trait};
+use egui::{Context, Rect, Ui};
 use model::{Id, ItemId};
 use text::{Lang, Message};
 
 use crate::catalogue::kind_label;
-use crate::theme;
+use crate::item_picker::{
+    FamilyKey, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource, PickerWords, accept_all,
+    board_rows, family_kind, kind_family,
+};
 
-/// The widest the window grows, in points.
-const MAX_WIDTH: f32 = 760.0;
-/// The narrowest the window shrinks to, in points.
-const MIN_WIDTH: f32 = 380.0;
-/// The tallest the window grows, in points.
-const MAX_HEIGHT: f32 = 520.0;
-/// The shortest the window shrinks to, in points.
-const MIN_HEIGHT: f32 = 280.0;
-/// The height of one record row, in points.
-const ROW_HEIGHT: f32 = 24.0;
-/// The frame's inner margin, in points.
-const MARGIN: f32 = 12.0;
+/// The board configuration's localized words.
+static BOARD_WORDS: PickerWords = PickerWords {
+    id: "material_picker",
+    title: Message::MaterialPickerTitle,
+    title_for: Message::MaterialPickerFor,
+    search: Message::MaterialPickerSearch,
+    all: Message::MaterialPickerAll,
+    no_match: Message::MaterialPickerNoMatch,
+    preview_empty: Message::MaterialPickerPreview,
+    count: Message::MaterialPickerCount,
+    count_one: Message::MaterialPickerCountOne,
+};
 
-/// The picker's view state: whether it is up, the panel it chooses for, the filter and the row in
-/// the preview. It lives in the panel card and never in the session or the document.
+/// The board configuration: the catalogue's sheet records and the program's plain boards.
+#[derive(Clone, Copy)]
+pub(crate) struct BoardSource {
+    /// An optional property predicate applied after the sheet-family and text filters.
+    pub predicate: crate::item_picker::Predicate,
+}
+
+impl Default for BoardSource {
+    fn default() -> Self {
+        Self { predicate: accept_all }
+    }
+}
+
+impl BoardSource {
+    /// A board source that also keeps only records satisfying `predicate`.
+    #[allow(dead_code)]
+    pub(crate) fn with_predicate(predicate: crate::item_picker::Predicate) -> Self {
+        Self { predicate }
+    }
+}
+
+impl PickerSource for BoardSource {
+    fn words(&self) -> &'static PickerWords {
+        &BOARD_WORDS
+    }
+
+    fn families(&self, catalogue: &Catalogue, lang: Lang) -> Vec<PickerFamily> {
+        families(catalogue, lang)
+            .into_iter()
+            .map(|(code, label)| PickerFamily { key: kind_family(code), label })
+            .collect()
+    }
+
+    fn rows(&self, catalogue: &Catalogue, family: Option<FamilyKey>, query: &str) -> Vec<PickerRow> {
+        let family = family.and_then(family_kind);
+        board_rows(catalogue, family, query, self.predicate)
+            .into_iter()
+            .map(|board| PickerRow {
+                id: board.id,
+                name: board.name,
+                family: catalogue.item(board.id).map(|item| kind_family(item.kind())),
+            })
+            .collect()
+    }
+
+    fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+        board_preview(catalogue, id, lang)
+    }
+}
+
+/// The board picker's view state: the shared picker plus the panel it chooses for. It lives in the
+/// panel card and never in the session or the document.
 #[derive(Debug, Default)]
 pub(crate) struct MaterialPicker {
-    open: bool,
+    picker: ItemPicker,
     panel: Option<Id>,
-    current: Option<ItemId>,
-    query: String,
-    family: Option<KindCode>,
-    preview: Option<ItemId>,
-    focus_pending: bool,
-    dirty: bool,
-    rows: Vec<BoardView>,
-    rect: Option<Rect>,
-    target: Option<String>,
 }
 
 impl MaterialPicker {
     /// Opens the picker for `panel`, starting on the panel's current material.
     pub(crate) fn open(&mut self, panel: Id, current: Option<ItemId>) {
-        self.open = true;
+        self.picker.open(current);
         self.panel = Some(panel);
-        self.current = current;
-        self.query.clear();
-        self.family = None;
-        self.preview = current;
-        self.focus_pending = true;
-        self.dirty = true;
-        self.rows.clear();
-        self.rect = None;
-        self.target = None;
     }
 
     /// Sets the panel name the title names while the picker is open.
     pub(crate) fn set_target(&mut self, target: Option<String>) {
-        self.target = target;
+        self.picker.set_target(target);
     }
 
     /// Closes the picker without choosing anything.
     pub(crate) fn close(&mut self) {
-        self.open = false;
+        self.picker.close();
         self.panel = None;
-        self.rect = None;
-        self.rows.clear();
-        self.query.clear();
-        self.family = None;
-        self.preview = None;
-        self.dirty = false;
-        self.target = None;
     }
 
     /// Whether the picker is up.
     pub(crate) const fn is_open(&self) -> bool {
-        self.open
+        self.picker.is_open()
     }
 
     /// The panel the picker chooses for, while it is up.
@@ -104,234 +120,14 @@ impl MaterialPicker {
 
     /// The rectangle the picker covered on the last frame it drew, for `Chrome::covers`.
     pub(crate) const fn rect(&self) -> Option<Rect> {
-        self.rect
+        self.picker.rect()
     }
 
-    /// Draws the picker over `scene` and answers the record a person picked this frame.
-    ///
-    /// Escape and the close button close the window and answer nothing; a field being typed in keeps
-    /// Escape for the field's own editor only when it consumed the key itself, but the picker takes
-    /// it first because closing the picker is the one thing the key does here.
+    /// Draws the board picker over `scene` and answers the panel and record a person picked.
     pub(crate) fn show(&mut self, ctx: &Context, catalogue: &Catalogue, scene: Rect) -> Option<(Id, ItemId)> {
-        if !self.open {
-            self.rect = None;
-            return None;
-        }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            if !self.query.trim().is_empty() || self.family.is_some() {
-                self.query.clear();
-                self.family = None;
-                self.preview = None;
-                self.dirty = true;
-                self.focus_pending = true;
-            } else {
-                self.close();
-                return None;
-            }
-        }
-        let lang = crate::language(ctx);
-        let families = families(catalogue, lang);
-        if self.family.is_some_and(|code| !families.iter().any(|(candidate, _)| *candidate == code)) {
-            self.family = None;
-            self.dirty = true;
-        }
-        if self.dirty {
-            self.rows = visible_boards(catalogue, self.family, &self.query);
-            self.dirty = false;
-        }
-
-        // The panel may have left the document while the window was up; the card closes it before
-        // asking for a draw, and this guard keeps a stale panel from receiving a choice.
+        let chosen = self.picker.show(ctx, catalogue, scene, &BoardSource::default())?;
         let panel = self.panel?;
-        let outer_width = (scene.width() - 32.0).clamp(MIN_WIDTH.min(scene.width()), MAX_WIDTH);
-        let outer_height = (scene.height() - 32.0).clamp(MIN_HEIGHT.min(scene.height()), MAX_HEIGHT);
-        let inner_width = (outer_width - MARGIN * 2.0).max(260.0);
-        let inner_height = (outer_height - MARGIN * 2.0).max(200.0);
-        let mut query = std::mem::take(&mut self.query);
-        let mut family = self.family;
-        let mut preview = self.preview;
-        let mut focus_pending = self.focus_pending;
-        let mut rows = std::mem::take(&mut self.rows);
-        let mut close = false;
-        let mut chosen = None;
-
-        let drawn = egui::Area::new(egui::Id::unique("material_picker"))
-            .order(Order::Middle)
-            .pivot(Align2::CENTER_CENTER)
-            .fixed_pos(scene.center())
-            .constrain_to(scene)
-            .show(ctx, |ui| {
-                let frame = egui::Frame::new()
-                    .fill(theme::surface(ui))
-                    .stroke(Stroke::new(1.0, theme::line(ui)))
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-                    .inner_margin(Margin::same(MARGIN as i8));
-                frame.show(ui, |ui| {
-                    ui.set_width(inner_width);
-                    ui.set_min_height(inner_height);
-                    ui.horizontal(|ui| {
-                        let title = match self.target.as_deref() {
-                            Some(name) if !name.trim().is_empty() => Message::MaterialPickerFor.with(lang, [name]),
-                            _ => Message::MaterialPickerTitle.text(lang).to_owned(),
-                        };
-                        ui.label(RichText::new(title).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::icons::icon_button(ui, crate::icons::actions::DISMISS, Message::Close.text(lang))
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.separator();
-                    let body_height = (ui.available_height()).max(120.0);
-                    let family_width = (inner_width * 0.24).clamp(96.0, 160.0);
-                    let preview_width = (inner_width * 0.30).clamp(120.0, 220.0);
-                    let list_width = (inner_width - family_width - preview_width - 24.0).max(120.0);
-                    let mut rebuild = false;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(family_width, body_height),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.set_width(family_width);
-                                ScrollArea::vertical()
-                                    .id_salt("material_picker_families")
-                                    .auto_shrink([false, false])
-                                    .max_height(body_height)
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        if ui
-                                            .selectable_label(family.is_none(), Message::MaterialPickerAll.text(lang))
-                                            .clicked()
-                                            && family.is_some()
-                                        {
-                                            family = None;
-                                            preview = None;
-                                            rebuild = true;
-                                        }
-                                        for (code, label) in &families {
-                                            let selected = family == Some(*code);
-                                            if ui.selectable_label(selected, label).clicked() && !selected {
-                                                family = Some(*code);
-                                                preview = None;
-                                                rebuild = true;
-                                            }
-                                        }
-                                    });
-                            },
-                        );
-                        ui.separator();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(list_width, body_height),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.set_width(list_width);
-                                let search = ui.add(
-                                    TextEdit::singleline(&mut query)
-                                        .hint_text(Message::MaterialPickerSearch.text(lang))
-                                        .desired_width(f32::INFINITY),
-                                );
-                                if focus_pending {
-                                    search.request_focus();
-                                    focus_pending = false;
-                                }
-                                if search.changed() {
-                                    preview = None;
-                                    rebuild = true;
-                                }
-                                let entered = search.has_focus()
-                                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
-                                if rebuild {
-                                    rows = visible_boards(catalogue, family, &query);
-                                    if preview.is_some_and(|id| !rows.iter().any(|board| board.id == id)) {
-                                        preview = None;
-                                    }
-                                }
-                                ui.label(
-                                    RichText::new(if rows.len() == 1 {
-                                        Message::MaterialPickerCountOne.with(lang, ["1".to_owned()])
-                                    } else {
-                                        Message::MaterialPickerCount.with(lang, [rows.len().to_string()])
-                                    })
-                                    .small()
-                                    .color(theme::text_dim(ui)),
-                                );
-                                ui.separator();
-                                if entered && !rows.is_empty() {
-                                    chosen = preview
-                                        .filter(|id| rows.iter().any(|board| board.id == *id))
-                                        .or_else(|| rows.first().map(|board| board.id));
-                                }
-                                if rows.is_empty() {
-                                    ui.label(
-                                        RichText::new(Message::MaterialPickerNoMatch.text(lang))
-                                            .color(theme::text_dim(ui)),
-                                    );
-                                }
-                                ScrollArea::vertical()
-                                    .id_salt("material_picker_rows")
-                                    .auto_shrink([false, false])
-                                    .max_height((body_height - 34.0).max(80.0))
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        for board in &rows {
-                                            let selected = self.current == Some(board.id);
-                                            let response = ui.add(
-                                                Button::new(RichText::new(board.name.clone()))
-                                                    .selected(selected)
-                                                    .truncate()
-                                                    .min_size(Vec2::new(ui.available_width(), ROW_HEIGHT)),
-                                            );
-                                            if selected {
-                                                let bar = Rect::from_min_size(
-                                                    response.rect.min,
-                                                    Vec2::new(2.0, response.rect.height()),
-                                                );
-                                                ui.painter().rect_filled(bar, 1, theme::accent(ui));
-                                            }
-                                            if response.hovered() {
-                                                preview = Some(board.id);
-                                            }
-                                            if response.clicked() {
-                                                chosen = Some(board.id);
-                                            }
-                                        }
-                                    });
-                            },
-                        );
-                        ui.separator();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(preview_width, body_height),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.set_width(preview_width);
-                                let shown = preview
-                                    .filter(|id| rows.iter().any(|board| board.id == *id))
-                                    .or_else(|| self.current.filter(|id| rows.iter().any(|board| board.id == *id)))
-                                    .or_else(|| rows.first().map(|board| board.id));
-                                show_preview(ui, catalogue, shown, lang);
-                            },
-                        );
-                    });
-                });
-            });
-
-        self.query = query;
-        self.family = family;
-        self.preview = preview;
-        self.focus_pending = focus_pending;
-        self.rows = rows;
-        self.rect = Some(drawn.response.rect);
-        if let Some(material) = chosen {
-            self.close();
-            return Some((panel, material));
-        }
-        if close {
-            self.close();
-        }
-        None
+        Some((panel, chosen))
     }
 }
 
@@ -354,61 +150,41 @@ fn families(catalogue: &Catalogue, lang: Lang) -> Vec<(KindCode, String)> {
 /// The directory's records come from the query index, so a keystroke never walks the record's
 /// fields; the program's own plain boards follow the shop's rows because they carry no folder and are
 /// never a bought record. A row whose record is not a sheet is not a board and never appears here.
+#[allow(dead_code)]
 fn visible_boards(catalogue: &Catalogue, family: Option<KindCode>, query: &str) -> Vec<BoardView> {
-    let request = Query { kind: family, text: query.to_owned(), sort: Sort::Kind, ..Query::default() };
-    let answer = catalogue.query(&request);
-    let mut rows: Vec<BoardView> = answer.ids().iter().filter_map(|id| catalogue.board(*id)).collect();
-    let needle = query.trim().to_lowercase();
-    for board in catalogue.plain_boards() {
-        if let Some(family) = family
-            && catalogue.item(board.id).map(NomenclatureItem::kind) != Some(family)
-        {
-            continue;
-        }
-        if !needle.is_empty() {
-            let matches = catalogue.item(board.id).is_some_and(|item| item.search_text().contains(&needle));
-            if !matches {
-                continue;
-            }
-        }
-        rows.push(board);
-    }
-    rows
+    board_rows(catalogue, family, query, accept_all)
 }
 
 /// The preview on the right: the highlighted record's own facts, never a value it does not carry.
-fn show_preview(ui: &mut Ui, catalogue: &Catalogue, board: Option<ItemId>, lang: Lang) {
-    let Some(board) = board.and_then(|id| catalogue.board(id)) else {
-        ui.label(RichText::new(Message::MaterialPickerPreview.text(lang)).color(theme::text_dim(ui)));
-        return;
-    };
-    ui.label(RichText::new(board.name.clone()).strong());
-    ui.add_space(6.0);
+fn board_preview(catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+    let board = catalogue.board(id)?;
+    let mut lines = Vec::new();
     let kind = catalogue
         .item(board.id)
         .and_then(|item| catalogue.kinds().get(item.kind()))
         .map(|kind| kind_label(kind.slug().as_str(), kind.label(), lang))
         .unwrap_or_default();
-    preview_line(ui, lang, Message::MaterialPickerKind, kind);
-    preview_line(ui, lang, Message::PropertyThickness, board.thickness.to_string());
+    lines.push(PickerLine { caption: Message::MaterialPickerKind.text(lang).to_owned(), value: kind });
+    lines.push(PickerLine {
+        caption: Message::PropertyThickness.text(lang).to_owned(),
+        value: board.thickness.to_string(),
+    });
     if let Some(color) = board.color.clone() {
-        preview_line(ui, lang, Message::PropertyDecor, color);
+        lines.push(PickerLine { caption: Message::PropertyDecor.text(lang).to_owned(), value: color });
     }
     if let Some(sheet) = board.sheet {
         let size = Message::MaterialPickerSheetSize.with(lang, [sheet.length, sheet.width]);
-        preview_line(ui, lang, Message::MaterialPickerSheet, size);
+        lines.push(PickerLine { caption: Message::MaterialPickerSheet.text(lang).to_owned(), value: size });
     }
-    if board.built_in {
-        ui.add_space(4.0);
-        ui.label(RichText::new(Message::MaterialPickerBuiltIn.text(lang)).color(theme::text_dim(ui)));
-    }
+    let note = board.built_in.then(|| Message::MaterialPickerBuiltIn.text(lang).to_owned());
+    Some(PickerPreview { name: board.name, lines, note })
 }
 
-/// One caption and value in the preview column.
-fn preview_line(ui: &mut Ui, lang: Lang, caption: Message, value: String) {
-    ui.label(RichText::new(caption.text(lang)).color(theme::text_dim(ui)));
-    ui.label(value);
-    ui.add_space(4.0);
+/// The preview wrapper the board tests read directly.
+#[allow(dead_code)]
+fn show_preview(ui: &mut Ui, catalogue: &Catalogue, board: Option<ItemId>, lang: Lang) {
+    let content = board.and_then(|id| board_preview(catalogue, id, lang));
+    crate::item_picker::show_preview(ui, content.as_ref(), Message::MaterialPickerPreview.text(lang));
 }
 
 #[cfg(test)]
@@ -416,6 +192,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use catalog::Catalogue;
+    use text::Lang;
 
     fn catalogue() -> Catalogue {
         let mm = |value: i64| units::Length::from_millimetres(value).expect("whole millimetres");
@@ -496,6 +274,24 @@ mod tests {
         assert!(matched.iter().any(|board| board.built_in && board.thickness.millimetres_f64() == 18.0));
     }
 
+    #[test]
+    fn the_board_configuration_exposes_the_same_rows_and_family_keys() {
+        let directory = catalog::default_catalogue().expect("the starter package");
+        let source = BoardSource::default();
+        let families = source.families(&directory, Lang::En);
+        let rows = source.rows(&directory, None, "");
+        assert_eq!(rows.len(), visible_boards(&directory, None, "").len());
+        let chipboard = families
+            .iter()
+            .find(|family| family.label == "Chipboard")
+            .map(|family| family.key)
+            .expect("the chipboard family");
+        assert_eq!(
+            source.rows(&directory, Some(chipboard), "").len(),
+            visible_boards(&directory, Some(KindCode::new(1).expect("kind")), "").len()
+        );
+    }
+
     fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
         use egui::epaint::Shape;
         fn walk(shape: &Shape, out: &mut Vec<String>) {
@@ -525,7 +321,7 @@ mod tests {
         let board = catalogue.boards().next().expect("a board");
         let mut output = context.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 300.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(300.0, 300.0))),
                 ..Default::default()
             },
             |ui| show_preview(ui, &catalogue, Some(board.id), Lang::En),
@@ -540,7 +336,7 @@ mod tests {
 
         let mut empty = context.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 300.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(300.0, 300.0))),
                 ..Default::default()
             },
             |ui| show_preview(ui, &catalogue, None, Lang::En),
