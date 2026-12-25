@@ -141,7 +141,10 @@ fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
     let bounds = match asset {
         Some(asset) => asset.part().bounds(),
         None => match record.and_then(|record| record.part()) {
-            Some(part) => part.bounds(),
+            // A part file may be recorded without a measured box: the record's own dimensions still
+            // give the node a fallback box, so an unresolved file draws a placeholder instead of
+            // nothing.
+            Some(part) => part.bounds().or_else(|| record.and_then(|record| deps.catalogue.footprint(record))),
             None => {
                 let record = record.ok_or(CommandError::UnknownRecord { item: params.item })?;
                 match params.on_missing_model {

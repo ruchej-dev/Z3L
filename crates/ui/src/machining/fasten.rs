@@ -15,6 +15,7 @@
 
 use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{Button, ComboBox, RichText, ScrollArea, TextEdit, Ui};
+use engine::Session;
 use model::{
     EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelGeometry, PanelType, Project,
 };
@@ -130,6 +131,16 @@ pub(crate) fn record_name(catalogue: &Catalogue, fastener: ItemId, lang: Lang) -
     }
 }
 
+/// Why the fastener record has no body to draw, when its catalogue record names no model file.
+///
+/// A record whose model file is recorded draws it through the resolver; this sentence covers the
+/// ordinary case of a bought fastener the workshop has not modelled yet, so a card never stays
+/// silent about why nothing appears on the board.
+pub(crate) fn model_note(session: &Session, fastener: ItemId, lang: Lang) -> Option<String> {
+    let record = session.catalogue().item(fastener)?;
+    record.part().is_none().then(|| Message::FastenerNoModel.with(lang, [record.name()]))
+}
+
 /// The panel and draft one fastener parameter card's fields read and write.
 pub(crate) struct FastenFields<'a> {
     pub(crate) panel_id: Id,
@@ -141,6 +152,8 @@ pub(crate) struct FastenFields<'a> {
     pub(crate) catalogue: &'a Catalogue,
     pub(crate) draft: &'a mut FastenDraft,
     pub(crate) join_query: &'a mut String,
+    /// Why no fastener body is drawn for the draft's record, when it has no model file.
+    pub(crate) model_note: Option<&'a str>,
 }
 
 /// The straight length a fastener line has along its anchored end, when the end is measurable.
@@ -170,7 +183,8 @@ pub(crate) fn edge_length(panel: &Panel, geometry: Option<&PanelGeometry>, ancho
 ///
 /// The draft is the document's values until the card is confirmed; this writes only the draft.
 pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) -> bool {
-    let FastenFields { panel_id, salt, anchor, panel, geometry, project, catalogue, draft, join_query } = fields;
+    let FastenFields { panel_id, salt, anchor, panel, geometry, project, catalogue, draft, join_query, model_note } =
+        fields;
     let mut open_fastener = false;
     let kind = PanelType::of_panel(panel, project.class(panel_id));
     let lang = crate::language(ui.ctx());
@@ -304,6 +318,9 @@ pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) -> bool {
     }
     if let Some(hint) = &hint {
         ui.add(egui::Label::new(RichText::new(hint).color(theme::text_dim(ui))).wrap());
+    }
+    if let Some(note) = model_note {
+        ui.add(egui::Label::new(RichText::new(note).color(theme::warn(ui))).wrap());
     }
     if !edge_supported {
         ui.add(

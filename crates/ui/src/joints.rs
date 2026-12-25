@@ -46,6 +46,8 @@ pub(crate) struct Row {
     pub(crate) rule: Option<String>,
     /// The rules the directory can lay this record by, in name order.
     pub(crate) rules: Vec<String>,
+    /// Why no fastener body is drawn for this record, when it has no model file.
+    pub(crate) model_note: Option<String>,
 }
 
 /// One edit the list wants after the immutable borrow of the session ends.
@@ -99,6 +101,7 @@ pub(crate) fn rows(session: &Session, panel: Id, lang: Lang) -> Vec<Row> {
                 stretch,
                 rule: connection.rule().map(|rule| rule.as_str().to_owned()),
                 rules: catalogue.rules_for(RuleFamily::Fastener, connection.fastener()),
+                model_note: crate::machining::fasten::model_note(session, connection.fastener(), lang),
             }
         })
         .collect()
@@ -174,6 +177,9 @@ pub(crate) fn show(
             ui.label(RichText::new(counted.text(lang)).small().color(theme::text_dim(ui)));
         } else if row.empty_patch {
             ui.label(RichText::new(Message::JointNoRun.text(lang)).small().color(theme::text_dim(ui)));
+        }
+        if let Some(note) = &row.model_note {
+            ui.add(egui::Label::new(RichText::new(note).small().color(theme::warn(ui))).wrap());
         }
         rule_picker(ui, lang, row, actions);
         ui.horizontal_wrapped(|ui| {
