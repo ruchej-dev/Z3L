@@ -4257,6 +4257,46 @@ messages! {
         "The model's line is switched off: the fastener is placed and nothing is drilled.",
         "Линия модели отключена: крепёж ставится, но сверловки нет."
     ],
+    InstanceModelMissingRecord = [
+        "The model of «{}» is not available: the catalogue record is missing, so no model is drawn.",
+        "Модель «{}» недоступна: запись каталога не найдена, поэтому модель не показана."
+    ],
+    InstanceModelNoPart = [
+        "The model of «{}» is not available: the record has no model file, so no model is drawn.",
+        "Модель «{}» недоступна: у записи нет файла модели, поэтому модель не показана."
+    ],
+    InstanceModelMissingPart = [
+        "The model of «{}» is not available: the model file {} is missing, so no model is drawn.",
+        "Модель «{}» недоступна: файл модели {} не найден, поэтому модель не показана."
+    ],
+    InstanceModelChanged = [
+        "The model of «{}» is not available: the model file changed after the record was linked, so no model is drawn.",
+        "Модель «{}» недоступна: файл модели изменился после привязки записи, поэтому модель не показана."
+    ],
+    InstanceModelRefused = [
+        "The model of «{}» is not available: {}, so no model is drawn.",
+        "Модель «{}» недоступна: {}, поэтому модель не показана."
+    ],
+    InstanceModelCycle = [
+        "The model of «{}» is not available: the part documents reference one another in a cycle, so no model is drawn.",
+        "Модель «{}» недоступна: документы модели ссылаются друг на друга по кругу, поэтому модель не показана."
+    ],
+    InstanceModelTooDeep = [
+        "The model of «{}» is not available: the nesting is deeper than this build allows, so no model is drawn.",
+        "Модель «{}» недоступна: вложенность глубже допустимой, поэтому модель не показана."
+    ],
+    InstanceModelBudget = [
+        "The model of «{}» is not available: too many part documents were read, so no model is drawn.",
+        "Модель «{}» недоступна: прочитано слишком много документов модели, поэтому модель не показана."
+    ],
+    FastenerNoModel = [
+        "{} has no model file, so no fastener body is drawn.",
+        "У записи {} нет файла модели, поэтому тело крепежа не показано."
+    ],
+    FastenerModelUnavailable = [
+        "The model file {} of {} is not available, so no fastener body is drawn.",
+        "Файл модели {} для {} недоступен, поэтому тело крепежа не показано."
+    ],
     // The factory's preset on the drilling card (O38): the list, the row's name and the sentence
     // a segment earns when the standards lost the blank it was made by.
     DrillingBlank = ["Blank", "Заготовка"],

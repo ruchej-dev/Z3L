@@ -803,6 +803,7 @@ impl FastenWindow {
         project: &model::Project,
         catalogue: &catalog::Catalogue,
         geometry: Option<&PanelGeometry>,
+        model_note: Option<&str>,
     ) -> bool {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
@@ -820,6 +821,7 @@ impl FastenWindow {
                 catalogue,
                 draft: &mut self.draft,
                 join_query: &mut self.join_query,
+                model_note,
             },
         )
     }
@@ -2169,13 +2171,15 @@ impl PanelCard {
         let title = Message::MachiningFasten.text(lang).to_owned();
         let mut card = std::mem::take(&mut window.card);
         let geometry = session.panel_geometry(window.panel).ok();
+        let model_note = fasten::model_note(session, window.draft.fastener, lang);
         let mut open_picker = false;
         let outcome = match session.project().panel(window.panel) {
             Some(panel) => {
                 let project = session.project();
                 let catalogue = session.catalogue();
                 card.show(ctx, viewport, title, |ui| {
-                    open_picker = window.fields(ui, panel, project, catalogue, geometry.as_ref());
+                    open_picker =
+                        window.fields(ui, panel, project, catalogue, geometry.as_ref(), model_note.as_deref());
                 })
             }
             None => Outcome::Cancelled,
@@ -6395,7 +6399,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let _ = window.fields(ui, board, project, catalogue, geometry.as_ref());
+                    let _ = window.fields(ui, board, project, catalogue, geometry.as_ref(), None);
                 },
             );
             use egui::epaint::Shape;
