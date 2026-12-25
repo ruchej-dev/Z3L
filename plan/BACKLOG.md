@@ -198,26 +198,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
-- `[ ]` **Y95** T0 baseline freeze: final-render light parity fixture, stored quality reference and frozen speed numbers
-  Why: Owner directive 2026-12-25: before any light/render change freeze the current final
-   render's quality AND speed as the etalon and gate every following light task against it.
-   Existing Y82/Y84/Y88/Y90 harness and Y82 four-fixture bench already measure quality and
-   throughput; no light changes may land before the baseline is recorded.
-  Shape: T0 baseline freeze, no behaviour change: add a light-parity fixture scene under
-   app/tests/recipes/render/ with a sun + one point + one rectangular area window (spot joins
-   later) and a fixed parity profile (1920x1080, 512 spp, parity bounce budgets/indirect
-   clamp); store its converged reference image with RMSE limit. Run the existing Y82 parity
-   manifest / four-fixture reference bench and record frozen numbers in plan/notes/<ID>.md:
-   commit, GPU (RTX 5060 Ti), dev profile, samples/s and build/trace/denoise ms for both parity
-   and the four-fixture bench, plus existing byte-golden tests. Establish the gate rule every
-   later task uses: quality within the stored limits, throughput not below 90% of frozen
-   samples/s on the same fixture/profile, byte-identical output for fixtures that only use
-   legacy settings. Do not modify crates/final rendering behaviour.
-  Done: Baseline note and fixture exist; a runnable benchmark/assertion checks the frozen
-   quality limits and throughput floor; legacy byte-golden tests pass; render code is
-   unchanged; numbers and gate command are documented in the note and task note ready for
-   T1-T4.
-  `files: app/tests/recipes/render,crates/final/src/device_tests.rs,app/src/cli/render.rs,docs/performance.md`
 - `[ ]` **Y96** T1 light model, commands, card and MCP: Spot plus Blender-like settings (schema bump, settings only)
   Why: Owner directive 2026-12-25: bring Z3L lights to Blender's settings in the final render.
    T1 adds the settings-only model, commands, card, MCP schema and schema bump; final render
@@ -334,6 +314,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **Y95** T0 baseline freeze: final-render light parity fixture, stored quality reference and frozen speed numbers
+  Why: Owner directive 2026-12-25: before any light/render change freeze the current final
+   render's quality AND speed as the etalon and gate every following light task against it.
+   Existing Y82/Y84/Y88/Y90 harness and Y82 four-fixture bench already measure quality and
+   throughput; no light changes may land before the baseline is recorded.
+  Shape: T0 baseline freeze, no behaviour change: add a light-parity fixture scene under
+   app/tests/recipes/render/ with a sun + one point + one rectangular area window (spot joins
+   later) and a fixed parity profile (1920x1080, 512 spp, parity bounce budgets/indirect
+   clamp); store its converged reference image with RMSE limit. Run the existing Y82 parity
+   manifest / four-fixture reference bench and record frozen numbers in plan/notes/<ID>.md:
+   commit, GPU (RTX 5060 Ti), dev profile, samples/s and build/trace/denoise ms for both parity
+   and the four-fixture bench, plus existing byte-golden tests. Establish the gate rule every
+   later task uses: quality within the stored limits, throughput not below 90% of frozen
+   samples/s on the same fixture/profile, byte-identical output for fixtures that only use
+   legacy settings. Do not modify crates/final rendering behaviour.
+  Done: Baseline note and fixture exist; a runnable benchmark/assertion checks the frozen
+   quality limits and throughput floor; legacy byte-golden tests pass; render code is
+   unchanged; numbers and gate command are documented in the note and task note ready for
+   T1-T4.
+  `files: app/tests/recipes/render,crates/final/src/device_tests.rs,app/src/cli/render.rs,docs/performance.md` — `e232485`
 
 - `[x]` **U265** Picker preview shows material colour or hardware model; single click previews only, confirm with Choose button or double-click
   Why: Owner request 2026-12-25: in the picker card add a part where the material colour or
