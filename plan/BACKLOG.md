@@ -47,23 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **X176** End profile: a bottom-only edge profile builds a valid body or is refused before the panel disappears
-  Why: ProfileWindow hides Shift for a new EdgeProfile (shift=0), so a bottom-only radius on a
-   new profile passes validation while profile_inset/profile_levels build the band at face A
-   and can degenerate the body and make the panel disappear; there is no bottom-only regression
-   test.
-  Shape: Add regression tests in param for an 18 mm panel EdgeProfile::postform with (top=0,
-   bottom=3, shift=ZERO), (0, 3, HALF/ONE), (0, 18, ZERO) and (3, 0, ZERO) expecting a valid
-   body or a named ParamError with a clear reason; then fix the model/command validation or
-   normalization for an inconsistent shift/bottom combination and profile_inset/profile_levels
-   for z_low <= EPS and bottom == thickness where needed, and make ProfileWindow expose or
-   derive Shift for new profiles with EN/RU messages; report a profile build refusal in the
-   card/Diagnostics instead of losing the panel. Follow owner answer Q1.
-  Done: Regression tests cover bottom-only profiles with Shift zero/half/one, full-thickness
-   bottom and top+bottom > thickness refusal; a UI test proves a new bottom-only profile does
-   not send a hidden inconsistent shift; existing profile tests stay green; cargo xtask ci
-   --changed green; committed in stream/core.
-  `files: crates/ui/src/panel_card.rs,crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/text/src/messages.rs`
 - `[ ]` **U255** Panel card live validation: show profile, corner and machining input bounds before Apply
   Why: ProfileWindow fields use a global MAX_THICKNESS_MM range and check top+bottom against
    thickness only in commit; CornerWindow checks only positive_length; machining fields show
@@ -453,6 +436,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X176** End profile: a bottom-only edge profile builds a valid body or is refused before the panel disappears
+  Why: ProfileWindow hides Shift for a new EdgeProfile (shift=0), so a bottom-only radius on a
+   new profile passes validation while profile_inset/profile_levels build the band at face A
+   and can degenerate the body and make the panel disappear; there is no bottom-only regression
+   test.
+  Shape: Add regression tests in param for an 18 mm panel EdgeProfile::postform with (top=0,
+   bottom=3, shift=ZERO), (0, 3, HALF/ONE), (0, 18, ZERO) and (3, 0, ZERO) expecting a valid
+   body or a named ParamError with a clear reason; then fix the model/command validation or
+   normalization for an inconsistent shift/bottom combination and profile_inset/profile_levels
+   for z_low <= EPS and bottom == thickness where needed, and make ProfileWindow expose or
+   derive Shift for new profiles with EN/RU messages; report a profile build refusal in the
+   card/Diagnostics instead of losing the panel. Follow owner answer Q1.
+  Done: Regression tests cover bottom-only profiles with Shift zero/half/one, full-thickness
+   bottom and top+bottom > thickness refusal; a UI test proves a new bottom-only profile does
+   not send a hidden inconsistent shift; existing profile tests stay green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/text/src/messages.rs` — `f105174`
 
 - `[x]` **M73** Rayon parallelization for independent body evaluations and content-addressable parameter hashing caches in the mesh/engine layers
   Why: Independent body evaluations run sequentially and repeated parameter derivations/caches

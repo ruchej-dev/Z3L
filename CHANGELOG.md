@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A single-radius end profile now derives its shift from the entered face (bottom-only goes to face B, top-only to face A), the panel card shows the derived face and keeps Shift editable only when both radii are set, and a profile that cannot be built is reported in Diagnostics instead of making the panel disappear (X176).
+
 - Independent body evaluations now run in parallel across CPU workers, and repeated panels or objects with equal content reuse one content-addressed derivation, making batch and repeated geometry evaluation faster (7.6x on the 32-sphere probe) while preserving deterministic order and verifying the full payload so a hash collision never returns another body (M73).
 
 - Curved surfaces now tessellate with curvature-adaptive Delaunay density (flat regions stay coarse, bends become denser within the deflection bound), sliver triangles are flipped or removed and meshes relaxed with boundary and crease vertices pinned and tangential projection preserving the surface, while flat panels keep their minimal triangles; the probe shows 8.3x fewer triangles on a 0.05 mm bumpy surface (F7).
