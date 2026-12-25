@@ -86,7 +86,11 @@ pub struct Settings {
     neural: bool,
     time_budget: f32,
     bounces: u32,
+    diffuse_bounces: u32,
+    glossy_bounces: u32,
+    transmission_bounces: u32,
     sample_clamp: f32,
+    indirect_clamp: f32,
     /// The recorded GPU load value in percent (Y63); kept for metadata/workspace compatibility.
     /// The tracer never pauses and runs at full speed regardless of this value (Y64).
     gpu_load_limit: u32,
@@ -141,7 +145,11 @@ impl Settings {
             neural: false,
             time_budget: 0.0,
             bounces: crate::DEFAULT_BOUNCES,
+            diffuse_bounces: crate::DEFAULT_DIFFUSE_BOUNCES,
+            glossy_bounces: crate::DEFAULT_GLOSSY_BOUNCES,
+            transmission_bounces: crate::DEFAULT_TRANSMISSION_BOUNCES,
             sample_clamp: 0.0,
+            indirect_clamp: crate::DEFAULT_INDIRECT_CLAMP,
             gpu_load_limit: crate::DEFAULT_GPU_LOAD_PERCENT,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
@@ -210,11 +218,11 @@ impl Settings {
         self.time_budget
     }
 
-    /// The same render with a maximum number of light bounces per path.
+    /// The same render with a maximum number of light bounces per path (Y88).
     ///
-    /// The setting is the tracer's path-depth limit: one counts only the surface the camera meets,
-    /// and the default reproduces the twenty-four bounces earlier builds traced. A number outside
-    /// [`crate::MIN_BOUNCES`] to [`crate::MAX_BOUNCES`] is refused by name.
+    /// One counts only the surface the camera meets; the default is the reference profile's 12
+    /// total bounces. A number outside [`crate::MIN_BOUNCES`] to [`crate::MAX_BOUNCES`] is refused
+    /// by name.
     pub fn with_bounces(mut self, bounces: u32) -> Result<Self, FinalError> {
         if !(crate::MIN_BOUNCES..=crate::MAX_BOUNCES).contains(&bounces) {
             return Err(FinalError::Bounces { bounces, min: crate::MIN_BOUNCES, max: crate::MAX_BOUNCES });
@@ -226,6 +234,50 @@ impl Settings {
     /// The most light bounces one path takes.
     pub fn bounces(&self) -> u32 {
         self.bounces
+    }
+
+    /// The same render with a diffuse bounce limit (Y88).
+    ///
+    /// A diffuse scatter past this count ends the path; default 6 matches the reference profile.
+    pub fn with_diffuse_bounces(mut self, bounces: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_BOUNCES..=crate::MAX_BOUNCES).contains(&bounces) {
+            return Err(FinalError::Bounces { bounces, min: crate::MIN_BOUNCES, max: crate::MAX_BOUNCES });
+        }
+        self.diffuse_bounces = bounces;
+        Ok(self)
+    }
+
+    /// The most diffuse bounces one path takes.
+    pub fn diffuse_bounces(&self) -> u32 {
+        self.diffuse_bounces
+    }
+
+    /// The same render with a glossy bounce limit (Y88).
+    pub fn with_glossy_bounces(mut self, bounces: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_BOUNCES..=crate::MAX_BOUNCES).contains(&bounces) {
+            return Err(FinalError::Bounces { bounces, min: crate::MIN_BOUNCES, max: crate::MAX_BOUNCES });
+        }
+        self.glossy_bounces = bounces;
+        Ok(self)
+    }
+
+    /// The most glossy bounces one path takes.
+    pub fn glossy_bounces(&self) -> u32 {
+        self.glossy_bounces
+    }
+
+    /// The same render with a transmission bounce limit (Y88).
+    pub fn with_transmission_bounces(mut self, bounces: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_BOUNCES..=crate::MAX_BOUNCES).contains(&bounces) {
+            return Err(FinalError::Bounces { bounces, min: crate::MIN_BOUNCES, max: crate::MAX_BOUNCES });
+        }
+        self.transmission_bounces = bounces;
+        Ok(self)
+    }
+
+    /// The most transmission bounces one path takes.
+    pub fn transmission_bounces(&self) -> u32 {
+        self.transmission_bounces
     }
 
     /// The same render with a ceiling on one sample's radiance; zero leaves the tracer's own clamp.
@@ -249,6 +301,26 @@ impl Settings {
     /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
     pub fn effective_sample_clamp(&self) -> f32 {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
+    }
+
+    /// The same render with a ceiling on one sample's indirect radiance (Y88); zero leaves only the
+    /// tracer's total ceiling, [crate::DEFAULT_INDIRECT_CLAMP] is the reference firefly clamp.
+    pub fn with_indirect_clamp(mut self, indirect_clamp: f32) -> Result<Self, FinalError> {
+        if !indirect_clamp.is_finite() || !(0.0..=crate::MAX_SAMPLE_CLAMP).contains(&indirect_clamp) {
+            return Err(FinalError::IndirectClamp { value: indirect_clamp, max: crate::MAX_SAMPLE_CLAMP });
+        }
+        self.indirect_clamp = indirect_clamp;
+        Ok(self)
+    }
+
+    /// The requested indirect clamp; zero means off.
+    pub fn indirect_clamp(&self) -> f32 {
+        self.indirect_clamp
+    }
+
+    /// The indirect clamp the shader receives: the requested ceiling, or the tracer's own when zero.
+    pub fn effective_indirect_clamp(&self) -> f32 {
+        if self.indirect_clamp > 0.0 { self.indirect_clamp } else { crate::MAX_SAMPLE_CLAMP }
     }
 
     /// The same render with a legacy GPU load value recorded, in percent (Y63/Y64).
@@ -753,7 +825,11 @@ pub fn run(
             budget,
             min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
+            diffuse_bounces: settings.diffuse_bounces,
+            glossy_bounces: settings.glossy_bounces,
+            transmission_bounces: settings.transmission_bounces,
             sample_clamp: settings.effective_sample_clamp(),
+            indirect_clamp: settings.effective_indirect_clamp(),
             gpu_load_limit: settings.gpu_load_limit,
             batch_target: settings.batch_target,
             batch_tile: None,
@@ -1057,18 +1133,35 @@ mod tests {
     }
 
     #[test]
-    fn bounces_and_a_sample_clamp_are_validated_and_default_to_before() {
+    fn bounces_and_clamps_are_validated_and_default_to_the_reference_profile() {
         let request = Request::new(64, 64, 1).expect("a small request");
         let defaults = Settings::default_for(request).expect("a setting");
-        assert_eq!(defaults.bounces(), crate::DEFAULT_BOUNCES, "the path depth of before");
+        assert_eq!(defaults.bounces(), 12, "Y88: the reference 12 total bounces");
+        assert_eq!(defaults.diffuse_bounces(), 6, "Y88: 6 diffuse bounces");
+        assert_eq!(defaults.glossy_bounces(), 8, "Y88: 8 glossy bounces");
+        assert_eq!(defaults.transmission_bounces(), 12, "Y88: 12 transmission bounces");
+        assert_eq!(defaults.sample_clamp(), 0.0, "the total sample clamp starts off");
         assert_eq!(defaults.effective_sample_clamp(), crate::MAX_SAMPLE_CLAMP);
-        assert_eq!(defaults.sample_clamp(), 0.0, "zero means the tracer's own ceiling");
+        assert_eq!(defaults.indirect_clamp(), 10.0, "Y88: the reference indirect clamp");
+        assert_eq!(defaults.effective_indirect_clamp(), 10.0);
         let shallow = defaults.clone().with_bounces(crate::MIN_BOUNCES).expect("one bounce");
         assert_eq!(shallow.bounces(), crate::MIN_BOUNCES);
+        let six = defaults.clone().with_diffuse_bounces(6).expect("six diffuse");
+        assert_eq!(six.diffuse_bounces(), 6);
+        let eight = defaults.clone().with_glossy_bounces(8).expect("eight glossy");
+        assert_eq!(eight.glossy_bounces(), 8);
+        let twelve = defaults.clone().with_transmission_bounces(12).expect("twelve transmission");
+        assert_eq!(twelve.transmission_bounces(), 12);
         for hostile in [0, crate::MAX_BOUNCES + 1] {
-            let error = defaults.clone().with_bounces(hostile).expect_err("a bounce count out of range");
-            assert!(matches!(error, FinalError::Bounces { .. }), "{hostile} was accepted");
-            assert!(error.to_string().contains("bounce"), "the sentence names the field: {error}");
+            for error in [
+                defaults.clone().with_bounces(hostile).expect_err("total out of range"),
+                defaults.clone().with_diffuse_bounces(hostile).expect_err("diffuse out of range"),
+                defaults.clone().with_glossy_bounces(hostile).expect_err("glossy out of range"),
+                defaults.clone().with_transmission_bounces(hostile).expect_err("transmission out of range"),
+            ] {
+                assert!(matches!(error, FinalError::Bounces { .. }), "{hostile} was accepted");
+                assert!(error.to_string().contains("bounce"), "the sentence names the field: {error}");
+            }
         }
         let clamped = defaults.clone().with_sample_clamp(12.5).expect("a ceiling");
         assert_eq!(clamped.sample_clamp(), 12.5);
@@ -1078,6 +1171,16 @@ mod tests {
             let error = defaults.clone().with_sample_clamp(hostile).expect_err("a hostile clamp");
             assert!(matches!(error, FinalError::SampleClamp { .. }), "{hostile} was accepted");
             assert!(error.to_string().contains("clamp"), "the sentence names the field: {error}");
+        }
+        let indirect = defaults.clone().with_indirect_clamp(12.5).expect("an indirect ceiling");
+        assert_eq!(indirect.indirect_clamp(), 12.5);
+        assert_eq!(indirect.effective_indirect_clamp(), 12.5);
+        let none = defaults.clone().with_indirect_clamp(0.0).expect("off");
+        assert_eq!(none.effective_indirect_clamp(), crate::MAX_SAMPLE_CLAMP);
+        for hostile in [-1.0, crate::MAX_SAMPLE_CLAMP + 1.0, f32::NAN, f32::INFINITY] {
+            let error = defaults.clone().with_indirect_clamp(hostile).expect_err("a hostile indirect clamp");
+            assert!(matches!(error, FinalError::IndirectClamp { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("indirect clamp"), "the sentence names the field: {error}");
         }
     }
 

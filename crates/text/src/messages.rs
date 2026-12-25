@@ -1718,8 +1718,8 @@ messages! {
     RenderQualityFinal = ["Final", "Финал"],
     RenderQualityCustom = ["Custom", "Своё"],
     RenderQualityDraftHint = ["8 samples, 8 bounces", "8 сэмплов, 8 отражений"],
-    RenderQualityGoodHint = ["32 samples, 24 bounces", "32 сэмпла, 24 отражения"],
-    RenderQualityFinalHint = ["512 samples, 24 bounces", "512 сэмплов, 24 отражения"],
+    RenderQualityGoodHint = ["32 samples, 12 bounces", "32 сэмпла, 12 отражений"],
+    RenderQualityFinalHint = ["512 samples, 12 bounces", "512 сэмплов, 12 отражений"],
     RenderQualityCustomHint = ["Advanced values differ from the quality presets", "Параметры «Дополнительно» отличаются от пресетов качества"],
     RenderAdjustDisabled = ["Render first", "Сначала выполните рендер"],
     RenderAdjustDisabledHint = [

@@ -25,7 +25,7 @@ use crate::{FinalError, Look, Settings};
 pub const METADATA_KEY: &str = "z3l:render";
 
 /// The version of the line format [`RenderMetadata::encode`] writes.
-pub const METADATA_VERSION: u32 = 4;
+pub const METADATA_VERSION: u32 = 5;
 
 /// The largest metadata block the reader accepts from a file, in bytes.
 ///
@@ -265,8 +265,16 @@ pub struct RenderMetadata {
     pub environment: EnvironmentMetadata,
     /// The most light bounces a path takes.
     pub bounces: u32,
+    /// The diffuse bounce limit (Y88).
+    pub diffuse_bounces: u32,
+    /// The glossy bounce limit (Y88).
+    pub glossy_bounces: u32,
+    /// The transmission bounce limit (Y88).
+    pub transmission_bounces: u32,
     /// The requested per-sample clamp; zero is off.
     pub sample_clamp: f32,
+    /// The requested indirect radiance clamp; zero is off (Y88).
+    pub indirect_clamp: f32,
     /// Whether the filter ran on the saved picture.
     pub denoise: bool,
     /// How many à-trous filter levels the run asked for.
@@ -373,7 +381,11 @@ impl RenderMetadata {
             global_light: settings.global_light(),
             environment: EnvironmentMetadata::default(),
             bounces: settings.bounces(),
+            diffuse_bounces: settings.diffuse_bounces(),
+            glossy_bounces: settings.glossy_bounces(),
+            transmission_bounces: settings.transmission_bounces(),
             sample_clamp: settings.sample_clamp(),
+            indirect_clamp: settings.indirect_clamp(),
             denoise: settings.denoises(),
             denoise_levels: settings.denoise_levels(),
             denoise_strength: settings.denoise_strength(),
@@ -536,7 +548,11 @@ impl RenderMetadata {
         line("environment_sun_azimuth_deg", self.environment.sun_azimuth_deg.to_string());
         line("environment_turbidity", self.environment.turbidity.to_string());
         line("bounces", self.bounces.to_string());
+        line("diffuse_bounces", self.diffuse_bounces.to_string());
+        line("glossy_bounces", self.glossy_bounces.to_string());
+        line("transmission_bounces", self.transmission_bounces.to_string());
         line("sample_clamp", self.sample_clamp.to_string());
+        line("indirect_clamp", self.indirect_clamp.to_string());
         line("denoise", self.denoise.to_string());
         line("denoise_levels", self.denoise_levels.to_string());
         line("denoise_strength", self.denoise_strength.to_string());
@@ -663,7 +679,11 @@ impl RenderMetadata {
             turbidity: parse_f32(next("environment_turbidity")?, "environment_turbidity")?,
         };
         let bounces = parse_u32(next("bounces")?, "bounces")?;
+        let diffuse_bounces = parse_u32(next("diffuse_bounces")?, "diffuse_bounces")?;
+        let glossy_bounces = parse_u32(next("glossy_bounces")?, "glossy_bounces")?;
+        let transmission_bounces = parse_u32(next("transmission_bounces")?, "transmission_bounces")?;
         let sample_clamp = parse_f32(next("sample_clamp")?, "sample_clamp")?;
+        let indirect_clamp = parse_f32(next("indirect_clamp")?, "indirect_clamp")?;
         let denoise = parse_bool(next("denoise")?, "denoise")?;
         let denoise_levels = parse_u32(next("denoise_levels")?, "denoise_levels")?;
         let denoise_strength = parse_f32(next("denoise_strength")?, "denoise_strength")?;
@@ -748,7 +768,11 @@ impl RenderMetadata {
             global_light,
             environment,
             bounces,
+            diffuse_bounces,
+            glossy_bounces,
+            transmission_bounces,
             sample_clamp,
+            indirect_clamp,
             denoise,
             denoise_levels,
             denoise_strength,
@@ -797,8 +821,9 @@ impl RenderMetadata {
             _ => "no environment".to_owned(),
         };
         format!(
-            "Z3L {}: {}x{} ({}x{} frame), {} of {} samples, exposure {}, studio {}, {}, bounces {}, \
-             denoise {} ({} levels, strength {}), {}, GPU load {}%, backend {}, look {}, area {}",
+            "Z3L {}: {}x{} ({}x{} frame), {} of {} samples, exposure {}, studio {}, {}, bounces {} \
+             ({} diffuse, {} glossy, {} transmission), indirect clamp {}, denoise {} ({} levels, \
+             strength {}), {}, GPU load {}%, backend {}, look {}, area {}",
             self.app_version,
             self.width,
             self.height,
@@ -810,6 +835,10 @@ impl RenderMetadata {
             self.studio,
             environment,
             self.bounces,
+            self.diffuse_bounces,
+            self.glossy_bounces,
+            self.transmission_bounces,
+            self.indirect_clamp,
             self.denoise,
             self.denoise_levels,
             self.denoise_strength,
@@ -1037,6 +1066,10 @@ mod tests {
             .expect("a studio")
             .with_bounces(12)
             .expect("bounces")
+            .with_diffuse_bounces(5)
+            .expect("diffuse bounces")
+            .with_indirect_clamp(9.0)
+            .expect("indirect clamp")
             .with_denoise_levels(1)
             .expect("levels")
             .with_gpu_load_limit(60)
@@ -1095,7 +1128,11 @@ mod tests {
         assert_eq!(parsed, metadata);
         let second = parsed.encode();
         assert_eq!(encoded, second, "encoding the parsed record is byte-identical");
-        assert!(encoded.contains("z3l_render=4\n"));
+        assert!(encoded.contains("z3l_render=5\n"));
+        assert!(encoded.contains("diffuse_bounces=5\n"));
+        assert!(encoded.contains("glossy_bounces=8\n"));
+        assert!(encoded.contains("transmission_bounces=12\n"));
+        assert!(encoded.contains("indirect_clamp=9\n"));
         assert!(encoded.contains("backend=gpu-rt\n"));
         assert!(encoded.contains("adapter_vendor=4098\n"));
         assert!(encoded.contains("ray_query_supported=true\n"));
@@ -1139,9 +1176,9 @@ mod tests {
         let error = RenderMetadata::parse(&bad_number).expect_err("a bad number is refused");
         assert!(error.to_string().contains("bounces"), "{error}");
 
-        let bad_version = encoded.replacen("z3l_render=4", "z3l_render=5", 1);
+        let bad_version = encoded.replacen("z3l_render=5", "z3l_render=6", 1);
         let error = RenderMetadata::parse(&bad_version).expect_err("another version is refused");
-        assert!(error.to_string().contains("version 5") && error.to_string().contains("version 4"), "{error}");
+        assert!(error.to_string().contains("version 6") && error.to_string().contains("version 5"), "{error}");
 
         let extra = format!("{encoded}extra=1\n");
         let error = RenderMetadata::parse(&extra).expect_err("an extra line is refused");

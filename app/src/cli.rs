@@ -77,7 +77,9 @@ usage: z3l                 open the editor
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
-                    [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--bounces <n>] [--diffuse-bounces <n>] [--glossy-bounces <n>]
+                    [--transmission-bounces <n>] [--clamp <radiance>] [--indirect-clamp <radiance>]
+                    [--denoise-strength <percent>]
                     [--denoise-levels <0..3>] [--aov <names>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--reservoir] [--reservoir-lights <n>] [--spectral]
@@ -88,8 +90,9 @@ usage: z3l                 open the editor
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
                     [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
-                    [--bounces <n>]
-                    [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--bounces <n>] [--diffuse-bounces <n>] [--glossy-bounces <n>]
+                    [--transmission-bounces <n>] [--clamp <radiance>] [--indirect-clamp <radiance>]
+                    [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
@@ -195,10 +198,17 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --no-retire        trace every pixel to the full --samples count instead of letting a pixel stop
                      when its error bar converges; off by default, a diagnostic switch for
                      experiments
-  --bounces <n>      the most light bounces a path takes, 1 to 2048; 24 by default, which is the
-                     depth earlier renders traced
-  --clamp <radiance> ceiling on one sample's linear radiance, 0 (off) to 1000000; 0 by default, and
-                     a lower number tames bright fireflies from specular metal and glass
+  --bounces <n>      the most light bounces a path takes, 1 to 2048; 12 by default (Y88)
+  --diffuse-bounces <n>
+                     the most diffuse bounces one path takes, 1 to 2048; 6 by default
+  --glossy-bounces <n>
+                     the most glossy bounces one path takes, 1 to 2048; 8 by default
+  --transmission-bounces <n>
+                     the most transmission bounces one path takes, 1 to 2048; 12 by default
+  --clamp <radiance> ceiling on one sample's total linear radiance, 0 (off) to 1000000; 0 by default
+  --indirect-clamp <radiance>
+                     ceiling on one sample's indirect linear radiance, 0 (off) to 1000000; 10 by
+                     default, matching the reference firefly clamp while leaving direct light whole
   --photon-map       trace a photon pass before the image and gather its diffuse estimate, so glass
                      caustics and glossy paths are carried by photons instead of rare path draws;
                      off by default, which is the tracer of before byte for byte
@@ -256,7 +266,7 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      chosen camera, with the full frame at --size; the output is that rectangle
   The document is read and never written.
   Every picture `render` and `render-batch` write — png, png16 or tiff16 — embeds one deterministic
-  `z3l:render` metadata block recording the size, samples, bounces, clamp, denoiser, spectral mode,
+  `z3l:render` metadata block recording the size, samples, bounces (total and per lobe), clamps, denoiser, spectral mode,
   environment, exposure, look, area, camera and lens, the build that wrote it, and the tracing
   backend (`cpu`, `gpu-software` or `gpu-rt`) with its adapter and ray-query feature facts; no
   timestamp or wall time is recorded, so the same render writes byte-identical files. Runtime
@@ -937,8 +947,16 @@ pub struct RenderArgs {
     pub time_budget: f32,
     /// The most light bounces one path takes.
     pub bounces: u32,
+    /// The most diffuse bounces one path takes.
+    pub diffuse_bounces: u32,
+    /// The most glossy bounces one path takes.
+    pub glossy_bounces: u32,
+    /// The most transmission bounces one path takes.
+    pub transmission_bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub clamp: f32,
+    /// Ceiling on one sample's indirect linear radiance; zero is off.
+    pub indirect_clamp: f32,
     /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
     pub photon_map: bool,
     /// How many photons the pass emits when the map is on.
@@ -1013,8 +1031,16 @@ pub struct RenderBatchArgs {
     pub time_budget: f32,
     /// The most light bounces one path takes for the base variant.
     pub bounces: u32,
+    /// The most diffuse bounces one path takes for the base variant.
+    pub diffuse_bounces: u32,
+    /// The most glossy bounces one path takes for the base variant.
+    pub glossy_bounces: u32,
+    /// The most transmission bounces one path takes for the base variant.
+    pub transmission_bounces: u32,
     /// Ceiling on one sample's linear radiance for the base variant; zero is off.
     pub clamp: f32,
+    /// Ceiling on one sample's indirect linear radiance for the base variant; zero is off.
+    pub indirect_clamp: f32,
     /// Whether the photon pass runs for the base variant (Y26).
     pub photon_map: bool,
     /// How many photons the pass emits for the base variant.
@@ -1516,7 +1542,11 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
+    let mut diffuse_bounces = r#final::DEFAULT_DIFFUSE_BOUNCES;
+    let mut glossy_bounces = r#final::DEFAULT_GLOSSY_BOUNCES;
+    let mut transmission_bounces = r#final::DEFAULT_TRANSMISSION_BOUNCES;
     let mut clamp = 0.0f32;
+    let mut indirect_clamp = r#final::DEFAULT_INDIRECT_CLAMP;
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
@@ -1549,7 +1579,15 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
+            "--diffuse-bounces" => diffuse_bounces = render::parse_bounces(value(&mut words, "--diffuse-bounces")?)?,
+            "--glossy-bounces" => glossy_bounces = render::parse_bounces(value(&mut words, "--glossy-bounces")?)?,
+            "--transmission-bounces" => {
+                transmission_bounces = render::parse_bounces(value(&mut words, "--transmission-bounces")?)?;
+            }
             "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
+            "--indirect-clamp" => {
+                indirect_clamp = render::parse_indirect_clamp(value(&mut words, "--indirect-clamp")?)?
+            }
             "--photon-map" => photon_map = true,
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
@@ -1616,7 +1654,11 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         neural_denoise,
         time_budget,
         bounces,
+        diffuse_bounces,
+        glossy_bounces,
+        transmission_bounces,
         clamp,
+        indirect_clamp,
         photon_map,
         photon_count,
         photon_resolution,
@@ -1673,7 +1715,11 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
+    let mut diffuse_bounces = r#final::DEFAULT_DIFFUSE_BOUNCES;
+    let mut glossy_bounces = r#final::DEFAULT_GLOSSY_BOUNCES;
+    let mut transmission_bounces = r#final::DEFAULT_TRANSMISSION_BOUNCES;
     let mut clamp = 0.0f32;
+    let mut indirect_clamp = r#final::DEFAULT_INDIRECT_CLAMP;
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
@@ -1712,7 +1758,15 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
+            "--diffuse-bounces" => diffuse_bounces = render::parse_bounces(value(&mut words, "--diffuse-bounces")?)?,
+            "--glossy-bounces" => glossy_bounces = render::parse_bounces(value(&mut words, "--glossy-bounces")?)?,
+            "--transmission-bounces" => {
+                transmission_bounces = render::parse_bounces(value(&mut words, "--transmission-bounces")?)?;
+            }
             "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
+            "--indirect-clamp" => {
+                indirect_clamp = render::parse_indirect_clamp(value(&mut words, "--indirect-clamp")?)?
+            }
             "--photon-map" => photon_map = true,
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
@@ -1770,7 +1824,11 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         neural_denoise,
         time_budget,
         bounces,
+        diffuse_bounces,
+        glossy_bounces,
+        transmission_bounces,
         clamp,
+        indirect_clamp,
         photon_map,
         photon_count,
         photon_resolution,
@@ -4341,18 +4399,44 @@ mod tests {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
         assert_eq!(defaults.bounces, r#final::DEFAULT_BOUNCES);
+        assert_eq!(defaults.diffuse_bounces, r#final::DEFAULT_DIFFUSE_BOUNCES);
+        assert_eq!(defaults.glossy_bounces, r#final::DEFAULT_GLOSSY_BOUNCES);
+        assert_eq!(defaults.transmission_bounces, r#final::DEFAULT_TRANSMISSION_BOUNCES);
         assert_eq!(defaults.clamp, 0.0);
-        let named = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--bounces", "7", "--clamp", "12.5"]))
-            .expect("a named render");
+        assert_eq!(defaults.indirect_clamp, r#final::DEFAULT_INDIRECT_CLAMP);
+        let named = parse(&words(&[
+            "render",
+            "scene.z3l",
+            "--out",
+            "plate.png",
+            "--bounces",
+            "7",
+            "--diffuse-bounces",
+            "4",
+            "--glossy-bounces",
+            "6",
+            "--transmission-bounces",
+            "9",
+            "--clamp",
+            "12.5",
+            "--indirect-clamp",
+            "8",
+        ]))
+        .expect("a named render");
         let Command::Render(named) = named else { panic!("a render") };
         assert_eq!(named.bounces, 7);
+        assert_eq!(named.diffuse_bounces, 4);
+        assert_eq!(named.glossy_bounces, 6);
+        assert_eq!(named.transmission_bounces, 9);
         assert_eq!(named.clamp, 12.5);
+        assert_eq!(named.indirect_clamp, 8.0);
         let batch =
             parse(&words(&["render-batch", "scene.z3l", "--out", "out", "--sweep", "bounces=4,8", "--clamp", "25"]))
                 .expect("a batch");
         let Command::RenderBatch(batch) = batch else { panic!("a batch") };
-        assert_eq!(batch.bounces, 24);
+        assert_eq!(batch.bounces, r#final::DEFAULT_BOUNCES);
         assert_eq!(batch.clamp, 25.0);
+        assert_eq!(batch.indirect_clamp, r#final::DEFAULT_INDIRECT_CLAMP);
         assert_eq!(batch.sweeps[0].key, "bounces");
         for hostile in ["0", "2049", "many"] {
             let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--bounces", hostile]))
@@ -4363,6 +4447,9 @@ mod tests {
             let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--clamp", hostile]))
                 .expect_err("a sample clamp out of range is refused");
             assert!(error.to_string().contains("clamp"), "{hostile}: {error}");
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--indirect-clamp", hostile]))
+                .expect_err("an indirect clamp out of range is refused");
+            assert!(error.to_string().contains("indirect clamp"), "{hostile}: {error}");
         }
     }
 
@@ -4500,8 +4587,12 @@ mod tests {
                 aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
-                bounces: 24,
+                bounces: r#final::DEFAULT_BOUNCES,
                 clamp: 0.0,
+                diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -4554,8 +4645,12 @@ mod tests {
                 aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
-                bounces: 24,
+                bounces: r#final::DEFAULT_BOUNCES,
                 clamp: 0.0,
+                diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -4592,8 +4687,12 @@ mod tests {
                 aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
-                bounces: 24,
+                bounces: r#final::DEFAULT_BOUNCES,
                 clamp: 0.0,
+                diffuse_bounces: r#final::DEFAULT_DIFFUSE_BOUNCES,
+                glossy_bounces: r#final::DEFAULT_GLOSSY_BOUNCES,
+                transmission_bounces: r#final::DEFAULT_TRANSMISSION_BOUNCES,
+                indirect_clamp: r#final::DEFAULT_INDIRECT_CLAMP,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,

@@ -674,8 +674,8 @@ impl QualityPreset {
     pub const fn values(self) -> (u32, u32) {
         match self {
             Self::Draft => (8, 8),
-            Self::Good => (32, 24),
-            Self::Final => (512, 24),
+            Self::Good => (32, 12),
+            Self::Final => (512, 12),
         }
     }
     /// The preset the current numbers stand for, or `None` for Custom.
@@ -815,7 +815,7 @@ impl Settings {
             denoise_strength: 100.0,
             neural: false,
             budget_seconds: 0,
-            bounces: 24,
+            bounces: 12,
             sample_clamp: 0.0,
             performance: PerformanceMode::Balanced,
             auto_size: true,
@@ -6252,17 +6252,17 @@ mod tests {
     fn the_bounces_and_clamp_rows_are_in_the_frame_card_and_clamp_their_ranges() {
         let mut page = PageRun::new(Stage::Idle, false);
         page.screen = egui::vec2(1400.0, 5000.0);
-        assert_eq!(page.settings.bounces, 24, "a render opens at the depth earlier builds traced");
+        assert_eq!(page.settings.bounces, 12, "a render opens at the reference profile's depth");
         assert_eq!(page.settings.sample_clamp, 0.0, "and no firefly clamp");
         let bounces_label = Message::RenderBounces.text(text::Lang::En);
         let clamp_label = Message::RenderClamp.text(text::Lang::En);
         page.open_advanced();
         let (_, output) = page.frame(Vec::new());
         let bounces_at = text_center_where(&output, |text| text == bounces_label).expect("the bounces row is drawn");
-        let _ = text_center_near(&output, "24", bounces_at.y).expect("the bounce limit starts at 24");
+        let _ = text_center_near(&output, "12", bounces_at.y).expect("the bounce limit starts at 12");
         let clamp_at = text_center_where(&output, |text| text == clamp_label).expect("the clamp row is drawn");
         let _ = text_center_near(&output, "0", clamp_at.y).expect("the sample clamp starts off");
-        let bounces_field = text_center_near(&output, "24", bounces_at.y).expect("the field");
+        let bounces_field = text_center_near(&output, "12", bounces_at.y).expect("the field");
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -7449,7 +7449,7 @@ mod tests {
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 5000.0);
         assert_eq!(QualityPreset::matching(&page.settings), Some(QualityPreset::Good));
-        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24));
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 12));
         let (_, output) = page.frame(Vec::new());
         assert!(
             text_center_where(&output, |text| text == Message::RenderSamples.text(text::Lang::En)).is_none(),
@@ -7461,9 +7461,9 @@ mod tests {
         assert_eq!(page.click(QualityPreset::Draft.label().text(text::Lang::En)), None);
         assert_eq!((page.settings.samples, page.settings.bounces), (8, 8));
         assert_eq!(page.click(QualityPreset::Final.label().text(text::Lang::En)), None);
-        assert_eq!((page.settings.samples, page.settings.bounces), (512, 24));
+        assert_eq!((page.settings.samples, page.settings.bounces), (512, 12));
         assert_eq!(page.click(QualityPreset::Good.label().text(text::Lang::En)), None);
-        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24));
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 12));
 
         page.open_advanced();
         let (_, output) = page.frame(Vec::new());
@@ -7482,7 +7482,7 @@ mod tests {
         // Size presets touch only width/height; quality stays what the maker chose.
         page.settings.apply(Preset::Print);
         assert_eq!((page.settings.width, page.settings.height), (2480, 3508));
-        assert_eq!((page.settings.samples, page.settings.bounces), (32, 24), "Print size keeps the chosen quality");
+        assert_eq!((page.settings.samples, page.settings.bounces), (32, 12), "Print size keeps the chosen quality");
     }
 
     #[test]
