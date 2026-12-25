@@ -4403,6 +4403,8 @@ messages! {
     PrototypesSaved = ["Saved to the workshop prototype library.", "Сохранено в библиотеку прототипов мастерской."],
     PrototypesInvalid = ["Prototype refused: {}", "Прототип отклонён: {}"],
     PrototypesRefused = ["Refused: {}", "Отказ: {}"],
+    PrototypesStatusLabel = ["Status:", "Статус:"],
+    PrototypesStatusIdle = ["Ready: choose a prototype and create it in the scene.", "Готово: выберите прототип и создайте его в сцене."],
     PrototypesTypeLength = ["Length", "Длина"],
     PrototypesTypeNumber = ["Number", "Число"],
     PrototypesTypeCount = ["Count", "Количество"],

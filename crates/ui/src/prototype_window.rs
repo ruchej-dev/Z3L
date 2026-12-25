@@ -498,34 +498,7 @@ impl PrototypeWindow {
             .resizable(true)
             .default_size([WIDTH, HEIGHT])
             .show(ctx, |ui| {
-                // The refusal/saved banner stays outside the scroll areas so a click is never silent.
-                let status_text = self.status.as_ref().map(|status| {
-                    if self.status_is_error {
-                        Message::PrototypesRefused.with(lang, [status.as_str()])
-                    } else {
-                        status.clone()
-                    }
-                });
-                if let Some(text) = &status_text {
-                    let response = ui.horizontal(|ui| {
-                        if self.status_is_error {
-                            ui.label(egui::RichText::new(text).color(crate::theme::danger(ui)).strong())
-                        } else {
-                            ui.label(text)
-                        }
-                    });
-                    targets::register_field(
-                        ui.ctx(),
-                        "ui.prototypes.status",
-                        Message::PrototypesTitle.text(lang),
-                        text.as_str(),
-                        true,
-                        None,
-                        &response.response,
-                    );
-                    ui.separator();
-                }
-                let body_height = (HEIGHT - 120.0).max(260.0);
+                let body_height = (HEIGHT - 150.0).max(260.0);
                 let mut selected_now = None;
                 let mut new_clicked = false;
                 let mut duplicate_clicked = false;
@@ -670,6 +643,45 @@ impl PrototypeWindow {
                         },
                     );
                 });
+                // The card's status line is pinned below the scroll areas and is always present,
+                // so an instantiate/save refusal stays visible however the card is scrolled.
+                ui.separator();
+                let status_text = match &self.status {
+                    Some(status) if self.status_is_error => Message::PrototypesRefused.with(lang, [status.as_str()]),
+                    Some(status) => status.clone(),
+                    None => Message::PrototypesStatusIdle.text(lang).to_owned(),
+                };
+                let status_is_error = self.status_is_error && self.status.is_some();
+                let status_row = ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(Message::PrototypesStatusLabel.text(lang))
+                                .small()
+                                .color(crate::theme::text_dim(ui)),
+                        );
+                        if status_is_error {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&status_text).color(crate::theme::danger(ui)).strong(),
+                                )
+                                .wrap(),
+                            )
+                        } else {
+                            ui.add(egui::Label::new(&status_text).wrap())
+                        }
+                    },
+                );
+                targets::register_field(
+                    ui.ctx(),
+                    "ui.prototypes.status",
+                    Message::PrototypesStatusLabel.text(lang),
+                    status_text,
+                    true,
+                    None,
+                    &status_row.inner,
+                );
             });
         if let Some(inner) = shown {
             let rect = inner.response.rect;
