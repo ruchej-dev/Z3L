@@ -16,8 +16,8 @@
 
 use catalog::{BoardView, Catalogue, Kind, KindCode, NomenclatureItem, PropertyValue, Query, Sort, ToolClass, Trait};
 use egui::{
-    Align, Align2, Button, Context, Key, Layout, Margin, Modifiers, Order, Rect, RichText, ScrollArea, Stroke,
-    TextEdit, Ui, Vec2,
+    Align, Align2, Button, Context, Key, Layout, Margin, Modifiers, Order, Rect, Response, RichText, ScrollArea, Sense,
+    Stroke, TextEdit, Ui, Vec2,
 };
 use model::ItemId;
 use text::{Lang, Message};
@@ -59,6 +59,17 @@ pub(crate) struct PickerRow {
     pub name: String,
     /// The family the row belongs to, when the source's filters have families.
     pub family: Option<FamilyKey>,
+    /// The small colour or initial chip drawn before the name.
+    pub swatch: Option<PickerSwatch>,
+}
+
+/// A row's or preview's colour chip, from a known decor colour or its first letter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickerSwatch {
+    /// The RGB fill when the source knows one.
+    pub fill: Option<[u8; 3]>,
+    /// The initial drawn on the plain chip when no fill is known.
+    pub initial: Option<String>,
 }
 
 /// One caption and value in the preview column, already in the person's language.
@@ -75,6 +86,8 @@ pub(crate) struct PickerLine {
 pub(crate) struct PickerPreview {
     /// The record's name, drawn strong at the top.
     pub name: String,
+    /// The colour chip drawn beside the name.
+    pub swatch: Option<PickerSwatch>,
     /// The facts under the name, in the source's order.
     pub lines: Vec<PickerLine>,
     /// A closing note, such as a plain board or a temporary band.
@@ -125,6 +138,19 @@ pub(crate) trait PickerSource {
 
     /// The preview facts of one record, or `None` when it is no record of this source.
     fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview>;
+
+    /// Draws this source's own filter bar and answers whether it is shown and changed a filter.
+    fn filter_bar(&mut self, _ui: &mut Ui, _lang: Lang) -> Option<bool> {
+        None
+    }
+
+    /// Whether a source filter is active, so Escape clears it before closing.
+    fn has_filters(&self) -> bool {
+        false
+    }
+
+    /// Clears the source filters.
+    fn clear_filters(&mut self) {}
 }
 
 /// The family key of one catalogue kind.
@@ -147,6 +173,7 @@ pub(crate) struct ItemPicker {
     family: Option<FamilyKey>,
     preview: Option<ItemId>,
     focus_pending: bool,
+    scroll_pending: bool,
     dirty: bool,
     rows: Vec<PickerRow>,
     rect: Option<Rect>,
@@ -162,6 +189,7 @@ impl ItemPicker {
         self.family = None;
         self.preview = current;
         self.focus_pending = true;
+        self.scroll_pending = false;
         self.dirty = true;
         self.rows.clear();
         self.rect = None;
@@ -184,6 +212,7 @@ impl ItemPicker {
         self.preview = None;
         self.dirty = false;
         self.focus_pending = false;
+        self.scroll_pending = false;
         self.target = None;
     }
 
@@ -208,16 +237,17 @@ impl ItemPicker {
         ctx: &Context,
         catalogue: &Catalogue,
         scene: Rect,
-        source: &S,
+        source: &mut S,
     ) -> Option<ItemId> {
         if !self.open {
             self.rect = None;
             return None;
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            if !self.query.trim().is_empty() || self.family.is_some() {
+            if !self.query.trim().is_empty() || self.family.is_some() || source.has_filters() {
                 self.query.clear();
                 self.family = None;
+                source.clear_filters();
                 self.preview = None;
                 self.dirty = true;
                 self.focus_pending = true;
@@ -237,6 +267,22 @@ impl ItemPicker {
             self.rows = source.rows(catalogue, self.family, &self.query);
             self.dirty = false;
         }
+        if !self.rows.is_empty() {
+            let down = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown));
+            let up = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowUp));
+            if down || up {
+                let current = self
+                    .preview
+                    .or(self.current)
+                    .and_then(|id| self.rows.iter().position(|row| row.id == id))
+                    .unwrap_or(0);
+                let next = if up { current.saturating_sub(1) } else { (current + 1).min(self.rows.len() - 1) };
+                if let Some(row) = self.rows.get(next) {
+                    self.preview = Some(row.id);
+                    self.scroll_pending = true;
+                }
+            }
+        }
 
         let outer_width = (scene.width() - 32.0).clamp(MIN_WIDTH.min(scene.width()), MAX_WIDTH);
         let outer_height = (scene.height() - 32.0).clamp(MIN_HEIGHT.min(scene.height()), MAX_HEIGHT);
@@ -246,6 +292,7 @@ impl ItemPicker {
         let mut family = self.family;
         let mut preview = self.preview;
         let mut focus_pending = self.focus_pending;
+        let scroll_pending = std::mem::take(&mut self.scroll_pending);
         let mut rows = std::mem::take(&mut self.rows);
         let mut close = false;
         let mut chosen = None;
@@ -279,6 +326,15 @@ impl ItemPicker {
                         });
                     });
                     ui.separator();
+                    if let Some(changed) = source.filter_bar(ui, lang) {
+                        if changed {
+                            rows = source.rows(catalogue, family, &query);
+                            if preview.is_some_and(|id| !rows.iter().any(|row| row.id == id)) {
+                                preview = None;
+                            }
+                        }
+                        ui.separator();
+                    }
                     let body_height = (ui.available_height()).max(120.0);
                     let has_families = !families.is_empty();
                     let family_width = if has_families { (inner_width * 0.24).clamp(96.0, 160.0) } else { 0.0 };
@@ -365,6 +421,10 @@ impl ItemPicker {
                                 if rows.is_empty() {
                                     ui.label(RichText::new(words.no_match.text(lang)).color(theme::text_dim(ui)));
                                 }
+                                let highlighted = preview
+                                    .filter(|id| rows.iter().any(|row| row.id == *id))
+                                    .or_else(|| self.current.filter(|id| rows.iter().any(|row| row.id == *id)))
+                                    .or_else(|| rows.first().map(|row| row.id));
                                 ScrollArea::vertical()
                                     .id_salt((words.id, "rows"))
                                     .auto_shrink([false, false])
@@ -372,19 +432,36 @@ impl ItemPicker {
                                     .show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         for row in &rows {
-                                            let selected = self.current == Some(row.id);
-                                            let response = ui.add(
-                                                Button::new(RichText::new(row.name.clone()))
-                                                    .selected(selected)
-                                                    .truncate()
-                                                    .min_size(Vec2::new(ui.available_width(), ROW_HEIGHT)),
-                                            );
+                                            let selected = highlighted == Some(row.id);
+                                            let label = RichText::new(row.name.clone());
+                                            let button = |ui: &mut Ui| {
+                                                ui.add(
+                                                    Button::new(label)
+                                                        .selected(selected)
+                                                        .truncate()
+                                                        .min_size(Vec2::new(ui.available_width(), ROW_HEIGHT)),
+                                                )
+                                            };
+                                            let response = match &row.swatch {
+                                                Some(swatch) => {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                                        draw_swatch(ui, swatch);
+                                                        button(ui)
+                                                    })
+                                                    .inner
+                                                }
+                                                None => button(ui),
+                                            };
                                             if selected {
                                                 let bar = Rect::from_min_size(
                                                     response.rect.min,
                                                     Vec2::new(2.0, response.rect.height()),
                                                 );
                                                 ui.painter().rect_filled(bar, 1, theme::accent(ui));
+                                                if scroll_pending {
+                                                    response.scroll_to_me(Some(Align::Center));
+                                                }
                                             }
                                             if response.hovered() {
                                                 preview = Some(row.id);
@@ -437,7 +514,15 @@ pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: 
         ui.label(RichText::new(empty).color(theme::text_dim(ui)));
         return;
     };
-    ui.label(RichText::new(preview.name.clone()).strong());
+    if let Some(swatch) = &preview.swatch {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            draw_swatch(ui, swatch);
+            ui.label(RichText::new(preview.name.clone()).strong());
+        });
+    } else {
+        ui.label(RichText::new(preview.name.clone()).strong());
+    }
     ui.add_space(6.0);
     for line in &preview.lines {
         ui.label(RichText::new(line.caption.clone()).color(theme::text_dim(ui)));
@@ -448,6 +533,33 @@ pub(crate) fn show_preview(ui: &mut Ui, preview: Option<&PickerPreview>, empty: 
         ui.add_space(4.0);
         ui.label(RichText::new(note.clone()).color(theme::text_dim(ui)));
     }
+}
+
+/// Draws a 16 pt colour or initial chip for a picker row or preview, with no picture assets.
+fn draw_swatch(ui: &mut Ui, swatch: &PickerSwatch) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let fill = swatch
+        .fill
+        .map(|[red, green, blue]| egui::Color32::from_rgb(red, green, blue))
+        .unwrap_or_else(|| theme::control(ui));
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS),
+        Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(initial) = &swatch.initial {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            initial,
+            egui::FontId::proportional(10.0),
+            theme::text_dim(ui),
+        );
+    }
+    response
 }
 
 /// The words of the edge-banding configuration.
@@ -502,6 +614,7 @@ impl BandingSource {
                 family: catalogue.item(band.id).map(|item| kind_family(item.kind())),
                 id: band.id,
                 name: band.name,
+                swatch: None,
             })
             .collect();
         banded
@@ -528,7 +641,7 @@ impl BandingSource {
             lines.push(PickerLine { caption: Message::PropertyDecor.text(lang).to_owned(), value: color.clone() });
         }
         let note = band.temporary.then(|| Message::BandingPickerTemporary.text(lang).to_owned());
-        Some(PickerPreview { name: band.name, lines, note })
+        Some(PickerPreview { name: band.name, swatch: None, lines, note })
     }
 }
 
@@ -633,7 +746,12 @@ impl ToolSource {
                 catalogue.item(tool.id).is_some_and(|item| needle.is_empty() || item.search_text().contains(&needle))
             })
             .filter(|tool| catalogue.item(tool.id).is_some_and(|item| (self.predicate)(catalogue, item)))
-            .map(|tool| PickerRow { id: tool.id, name: tool.name, family: Some(tool_class_key(tool.class)) })
+            .map(|tool| PickerRow {
+                id: tool.id,
+                name: tool.name,
+                family: Some(tool_class_key(tool.class)),
+                swatch: None,
+            })
             .collect()
     }
 
@@ -665,7 +783,7 @@ impl ToolSource {
                 value: angle.to_string(),
             });
         }
-        Some(PickerPreview { name: tool.name, lines, note: None })
+        Some(PickerPreview { name: tool.name, swatch: None, lines, note: None })
     }
 }
 
@@ -750,7 +868,7 @@ impl FastenerSource {
             .items_of_kind(kind.code())
             .filter(|item| needle.is_empty() || item.search_text().contains(&needle))
             .filter(|item| (self.predicate)(catalogue, item))
-            .map(|item| PickerRow { id: item.id(), name: item.name().to_owned(), family: Some(key) })
+            .map(|item| PickerRow { id: item.id(), name: item.name().to_owned(), family: Some(key), swatch: None })
             .collect()
     }
 
@@ -777,7 +895,7 @@ impl FastenerSource {
                 value: property_value_text(catalogue, value, lang),
             });
         }
-        Some(PickerPreview { name: item.name().to_owned(), lines, note: None })
+        Some(PickerPreview { name: item.name().to_owned(), swatch: None, lines, note: None })
     }
 }
 
@@ -996,12 +1114,12 @@ mod tests {
         crate::theme::install(&context);
         crate::set_language(&context, Lang::En);
         let mut picker = ItemPicker::default();
-        let source = ToolSource::all();
+        let mut source = ToolSource::all();
         picker.open(None);
 
         let mut chosen = None;
         let mut first = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
-            chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
         });
         first.textures_delta.clear();
         assert!(picker.rect().is_some(), "the shared host drew a rectangle");
@@ -1011,7 +1129,7 @@ mod tests {
         assert_eq!(middle.len(), 1, "exactly one Order::Middle host is drawn: {middle:?}");
         assert!(chosen.is_none());
         let mut settle = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
-            chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
         });
         settle.textures_delta.clear();
 
@@ -1023,7 +1141,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
             },
         );
         typed.textures_delta.clear();
@@ -1041,7 +1159,7 @@ mod tests {
         let mut entered = context.run_ui(
             egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Enter)], ..Default::default() },
             |ui| {
-                chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
             },
         );
         entered.textures_delta.clear();
@@ -1055,7 +1173,7 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, Lang::En);
-        let source = ToolSource::of_class(ToolClass::Router);
+        let mut source = ToolSource::of_class(ToolClass::Router);
         let current = catalogue
             .tools()
             .find(|tool| tool.class == ToolClass::Router && tool.name.contains("3 mm"))
@@ -1070,7 +1188,7 @@ mod tests {
         for events in [vec![], vec![], vec![key_event(Key::Enter)]] {
             let mut output =
                 context.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
-                    chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                    chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
                 });
             output.textures_delta.clear();
         }
@@ -1085,11 +1203,11 @@ mod tests {
         crate::theme::install(&context);
         crate::set_language(&context, Lang::En);
         let mut picker = ItemPicker::default();
-        let source = BandingSource::default();
+        let mut source = BandingSource::default();
         picker.open(None);
         let mut chosen = None;
         let mut first = context.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| {
-            chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+            chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
         });
         first.textures_delta.clear();
         let mut typed = context.run_ui(
@@ -1099,7 +1217,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
             },
         );
         typed.textures_delta.clear();
@@ -1107,7 +1225,7 @@ mod tests {
         let mut reset = context.run_ui(
             egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
             |ui| {
-                chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
             },
         );
         reset.textures_delta.clear();
@@ -1118,7 +1236,7 @@ mod tests {
         let mut closed = context.run_ui(
             egui::RawInput { screen_rect: Some(screen()), events: vec![key_event(Key::Escape)], ..Default::default() },
             |ui| {
-                chosen = picker.show(ui.ctx(), &catalogue, screen(), &source);
+                chosen = picker.show(ui.ctx(), &catalogue, screen(), &mut source);
             },
         );
         closed.textures_delta.clear();

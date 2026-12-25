@@ -83,6 +83,8 @@ pub struct BoardView {
     pub thickness: Length,
     /// The decor's name, when the record says: `oak`, `white`.
     pub color: Option<String>,
+    /// The workshop's stock group or supplier name, when the record carries one.
+    pub group: Option<String>,
     /// The sheet it is bought in, when the record carries one.
     pub sheet: Option<SheetView>,
     /// Whether the record is the program's own plain board rather than a workshop's row (O36).
@@ -310,6 +312,7 @@ impl Catalogue {
             name: item.name().to_owned(),
             thickness,
             color: self.text(item, COLOR_SLUG).map(str::to_owned),
+            group: self.text(item, GROUP_SLUG).map(str::to_owned),
             sheet,
             built_in: id.is_built_in(),
         })
