@@ -6107,6 +6107,9 @@ impl Document {
             if !draft.is_complete() {
                 return None;
             }
+            if let ui::DrawIntent::Cutout(panel) = self.editor.drawing_intent() {
+                return self.cutout_view(panel, lang);
+            }
             return Some(ToolView::actions(
                 Some(draft.tool().label()),
                 ui::ToolCommit::Pair { apply: Message::FinishEnter, cancel: Message::CancelEsc },
@@ -6405,6 +6408,12 @@ impl Document {
             let options = self.insert_options(arm.fitting);
             return Some(self.insert_view(arm, options, lang));
         }
+        if let Some(draft) = self.editor.drawing()
+            && draft.is_complete()
+            && let ui::DrawIntent::Cutout(panel) = self.editor.drawing_intent()
+        {
+            return self.cutout_view(panel, lang);
+        }
         if self.editor.fill_arm().is_some() {
             // A front laid over the frame decides its own depth, so it has no number at all; the
             // fill's choices are the operation's own menu and never a row of this card (U128).
@@ -6430,6 +6439,47 @@ impl Document {
             });
         }
         None
+    }
+
+    /// The armed cutout tool's card: its through/blind choice and, for a blind cutout, its depth
+    /// (X185). The choice and number are view state until the one `panel.cutout.cut` commit.
+    fn cutout_view(&self, panel: Id, lang: ui::Lang) -> Option<ToolView> {
+        let board = self.session.project().panel(panel)?;
+        let thickness = board
+            .geometry_with_fallbacks()
+            .map(|geometry| geometry.thickness())
+            .unwrap_or_else(|_| board.last_known_thickness());
+        let depth = self.editor.cutout_depth();
+        let blind = matches!(depth, model::CutoutDepth::Blind { .. });
+        let mut rows = Vec::new();
+        if let model::CutoutDepth::Blind { depth } = depth {
+            let max = (thickness.micrometres().saturating_sub(1)).max(1) as f64 / 1_000.0;
+            rows.push(ui::ToolRow {
+                param: ToolParam::CutoutDepth,
+                label: Some(ui::FieldLabel::Word(Message::Depth)),
+                value: depth.millimetres_f64(),
+                unit: "mm",
+                range: 0.001..=max,
+                decimals: 3,
+                locked: false,
+                disabled: false,
+                centre: false,
+            });
+        }
+        let note = blind.then(|| Message::CutoutBlindDepthLimit.with(lang, [thickness.millimetres_text()]));
+        Some(ToolView {
+            title: Some(Message::CutoutByContour),
+            choices: vec![ui::ToolChoice {
+                label: Some(Message::Depth),
+                options: vec![Message::Through, Message::Blind],
+                chosen: usize::from(blind),
+            }],
+            records: None,
+            rows,
+            toggle: None,
+            commit: ui::ToolCommit::Pair { apply: Message::FinishEnter, cancel: Message::CancelEsc },
+            note,
+        })
     }
 
     /// The phantom's own keys: `R` turns the line round and the arrows step its mouth along the
@@ -6521,6 +6571,29 @@ impl Document {
             });
             ctx.request_repaint();
         }
+        if let Some(pick) = reported.pick
+            && pick.row == 0
+            && let ui::DrawIntent::Cutout(panel) = self.editor.drawing_intent()
+            && self.editor.drawing().is_some()
+        {
+            if pick.option == 1 {
+                if !matches!(self.editor.cutout_depth(), model::CutoutDepth::Blind { .. })
+                    && let Some(board) = self.session.project().panel(panel)
+                {
+                    let thickness = board
+                        .geometry_with_fallbacks()
+                        .map(|geometry| geometry.thickness())
+                        .unwrap_or_else(|_| board.last_known_thickness());
+                    let half = Length::from_micrometres(thickness.micrometres() / 2);
+                    let depth =
+                        if half.is_positive() { half } else { Length::from_millimetres(1).unwrap_or(Length::ZERO) };
+                    self.editor.set_cutout_depth(model::CutoutDepth::Blind { depth });
+                }
+            } else {
+                self.editor.set_cutout_depth(model::CutoutDepth::Through);
+            }
+            ctx.request_repaint();
+        }
         // A press on the by-points card's class row chooses the role the board will carry; the card
         // has one choice row, so row 0 is the class (U126, ADR 0239).
         if let Some(pick) = reported.pick
@@ -6558,6 +6631,24 @@ impl Document {
                     .as_ref()
                     .map_or((None, None), |measured| (measured.pinned_start(), measured.pinned_gap()));
                 self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, Some(typed), self.fill_gizmo.auto());
+                ctx.request_repaint();
+                continue;
+            }
+            // The drawn cutout's blind depth is view state until the contour closes and commits
+            // (X185): the field changes the armed tool, never the document on its own.
+            if edit.param == ToolParam::CutoutDepth
+                && self.editor.drawing().is_some()
+                && matches!(self.editor.drawing_intent(), ui::DrawIntent::Cutout(_))
+            {
+                if edit.value.is_finite() {
+                    let micrometres = (edit.value * 1_000.0).round();
+                    if micrometres >= 1.0 && micrometres <= i64::MAX as f64 {
+                        let depth = Length::from_micrometres(micrometres as i64);
+                        if depth.is_positive() {
+                            self.editor.set_cutout_depth(model::CutoutDepth::Blind { depth });
+                        }
+                    }
+                }
                 ctx.request_repaint();
                 continue;
             }
@@ -12806,6 +12897,7 @@ mod import_tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use testkit::millimetres;
     use units::Length;
 
     const CABINET: &str = "../crates/import/tests/fixtures/k3/214.k3";
@@ -13953,6 +14045,78 @@ mod import_tests {
             best * 1000.0
         );
         assert_eq!(shapes, lines.len(), "the shell keeps one line per drilling and no bores");
+    }
+
+    #[test]
+    fn the_armed_cutout_card_sets_a_blind_depth_and_commits_the_drawn_ring_once() {
+        // X185: the contour drawing tool carries its through/blind choice and blind depth as view
+        // state, mirrored in the inspector, and its one close commits a blind cutout.
+        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let ctx = egui::Context::default();
+        let panel = model::Id::new(2).expect("the sample shelf");
+        document.editor.select_node(Some(panel));
+        let base_revision = document.session.project().revision().get();
+        document.editor.start_cutout_drawing(panel);
+        document.editor.drawing_point([millimetres(100), millimetres(100)]).expect("first point");
+        document.editor.drawing_point([millimetres(300), millimetres(100)]).expect("second point");
+        let view = document.card_view(Lang::En).expect("the armed cutout card is up");
+        assert_eq!(view.title, Some(ui::Message::CutoutByContour));
+        assert_eq!(view.choices.len(), 1, "one depth choice row");
+        assert_eq!(view.choices[0].options, vec![ui::Message::Through, ui::Message::Blind]);
+        assert_eq!(view.choices[0].chosen, 0, "a fresh cutout is through");
+        assert!(view.rows.is_empty(), "through asks no depth");
+        assert_eq!(document.session.project().revision().get(), base_revision, "arming writes nothing");
+
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome { pick: Some(ui::ToolPick { row: 0, option: 1 }), ..ui::ToolOutcome::default() },
+        );
+        let view = document.card_view(Lang::En).expect("the blind cutout card is up");
+        assert_eq!(view.choices[0].chosen, 1, "the card shows Blind");
+        assert_eq!(view.rows.len(), 1, "Blind asks one depth");
+        assert_eq!(view.rows[0].param, ui::ToolParam::CutoutDepth);
+        assert_eq!(view.rows[0].value, 9.0, "the default is half the 18 mm panel");
+        let mirrored = document.tool_view(Lang::En).expect("the inspector mirrors the cutout card");
+        assert_eq!(mirrored.choices, view.choices);
+        assert_eq!(mirrored.rows, view.rows);
+        assert_eq!(document.session.project().revision().get(), base_revision, "the choice writes nothing");
+
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome {
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::CutoutDepth, value: 6.0, scope: None }],
+                ..ui::ToolOutcome::default()
+            },
+        );
+        assert_eq!(
+            document.editor.cutout_depth(),
+            model::CutoutDepth::Blind { depth: millimetres(6) },
+            "the typed blind depth is armed"
+        );
+        assert_eq!(document.session.project().revision().get(), base_revision, "typing writes nothing");
+
+        for (x, y) in [(300, 250), (100, 250)] {
+            document.editor.drawing_point([millimetres(x), millimetres(y)]).expect("corner");
+        }
+        document
+            .editor
+            .close_and_commit_drawing(&mut document.session, model::Placement::IDENTITY, Lang::En)
+            .expect("the closed blind contour cuts the panel");
+        assert_eq!(document.session.project().revision().get(), base_revision + 1, "one undo entry");
+        let record = document
+            .session
+            .project()
+            .panel(panel)
+            .and_then(|panel| panel.machining().first())
+            .and_then(model::Machining::cutout)
+            .expect("one cutout record");
+        assert_eq!(record.depth(), model::CutoutDepth::Blind { depth: millimetres(6) });
+        document.session.undo().expect("one undo takes the cutout away");
+        assert!(document.session.project().panel(panel).expect("panel").machining().is_empty());
     }
 
     #[test]

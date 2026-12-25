@@ -5358,6 +5358,28 @@ mod tests {
         })
     }
 
+    /// The middle of the painted text whose galley is exactly `text`.
+    fn text_center(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, text: &str, found: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(galley) if galley.galley.text() == text => {
+                    *found = Some(galley.visual_bounding_rect().center());
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, text, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = None;
+        for clipped in &output.shapes {
+            walk(&clipped.shape, text, &mut found);
+        }
+        found
+    }
+
     /// The middle of the number field showing `value`, which publishes the number and no label.
     fn spin_center(output: &egui::FullOutput, value: f64) -> Option<egui::Pos2> {
         let update = output.platform_output.accesskit_update.as_ref()?;
@@ -7340,5 +7362,113 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_panel_cutout_can_be_converted_to_blind_with_a_chosen_depth_in_one_update() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard { category: PanelCategory::Machining, ..Default::default() };
+        let rect = model::PanelRect::new(mm(100), mm(100), mm(100), mm(50)).expect("cutout rect");
+        let created = card
+            .machining
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel,
+                    anchor: MachiningAnchor::face(model::FaceSide::A),
+                    params: MachiningParams::Cutout(model::Cutout::new(
+                        model::CutoutShape::Rectangle(rect),
+                        model::CutoutDepth::Through,
+                    )),
+                },
+            )
+            .expect("seed a through cutout")
+            .expect("a record id");
+        let before = session.project().revision();
+
+        // Open the depth combo and choose Blind: the record becomes a blind cutout in one update.
+        let probe = panel_card_frame(&context, &mut card, &mut session, panel, Vec::new());
+        let combo = text_center(&probe, Message::Through.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the depth combo shows Through: {:?}", painted(&probe)));
+        probe.drop_without_applying_deltas();
+        click_panel_card(&context, &mut card, &mut session, panel, combo);
+        let opened = panel_card_frame(&context, &mut card, &mut session, panel, Vec::new());
+        let blind = text_center(&opened, Message::Blind.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the depth combo offers Blind: {:?}", painted(&opened)));
+        opened.drop_without_applying_deltas();
+        click_panel_card(&context, &mut card, &mut session, panel, blind);
+        let panel_after = session.project().panel(panel).expect("panel");
+        let record = panel_after.machining_by_id(created).expect("record");
+        assert_eq!(
+            record.cutout().map(model::Cutout::depth),
+            Some(model::CutoutDepth::Blind { depth: mm(9) }),
+            "the record stores the default half-thickness blind depth"
+        );
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one machining update");
+        session.undo().expect("one undo restores through");
+        assert_eq!(
+            session
+                .project()
+                .panel(panel)
+                .expect("panel")
+                .machining_by_id(created)
+                .and_then(model::Machining::cutout)
+                .map(model::Cutout::depth),
+            Some(model::CutoutDepth::Through)
+        );
+        session.redo().expect("redo blind");
+        let baseline = session.project().revision().get();
+        let shown = panel_card_frame(&context, &mut card, &mut session, panel, Vec::new());
+        let texts = painted(&shown);
+        assert!(texts.iter().any(|text| text == "9"), "the chosen blind depth is shown: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text.contains("blind depth under 18")),
+            "the card states the blind depth limit: {texts:?}"
+        );
+
+        // Edit the blind depth in the same card: typing 6 mm commits one update and stores 6 mm.
+        let field = spin_center(&shown, 9.0).unwrap_or_else(|| panic!("the blind depth field shows 9 mm: {texts:?}"));
+        shown.drop_without_applying_deltas();
+        click_panel_card(&context, &mut card, &mut session, panel, field);
+        panel_card_frame(&context, &mut card, &mut session, panel, vec![egui::Event::Text("6".to_owned())]);
+        let after_depth = panel_card_frame(&context, &mut card, &mut session, panel, vec![key_event(egui::Key::Enter)]);
+        let record = session.project().panel(panel).expect("panel").machining_by_id(created).expect("record");
+        assert_eq!(
+            record.cutout().map(model::Cutout::depth),
+            Some(model::CutoutDepth::Blind { depth: mm(6) }),
+            "the typed blind depth is stored"
+        );
+        assert_eq!(session.project().revision().get(), baseline + 1, "one update for the depth");
+        let after_texts = painted(&after_depth);
+        assert!(after_texts.iter().any(|text| text == "6"), "the record shows the typed depth: {after_texts:?}");
+
+        // A depth at the panel thickness is refused inline with the readable sentence and no update.
+        let field = spin_center(&after_depth, 6.0)
+            .unwrap_or_else(|| panic!("the blind depth field shows 6 mm: {after_texts:?}"));
+        after_depth.drop_without_applying_deltas();
+        click_panel_card(&context, &mut card, &mut session, panel, field);
+        panel_card_frame(&context, &mut card, &mut session, panel, vec![egui::Event::Text("18".to_owned())]);
+        let invalid = panel_card_frame(&context, &mut card, &mut session, panel, vec![key_event(egui::Key::Enter)]);
+        let invalid_texts = painted(&invalid);
+        assert!(
+            invalid_texts.iter().any(|text| text.as_str() == Message::CutoutDepthTooDeep.with(crate::Lang::En, ["18"])),
+            "the card states the thickness limit: {invalid_texts:?}"
+        );
+        assert_eq!(session.project().revision().get(), baseline + 1, "an invalid depth dispatches nothing");
+        assert_eq!(
+            session
+                .project()
+                .panel(panel)
+                .expect("panel")
+                .machining_by_id(created)
+                .and_then(model::Machining::cutout)
+                .map(model::Cutout::depth),
+            Some(model::CutoutDepth::Blind { depth: mm(6) }),
+            "the record keeps its valid depth"
+        );
     }
 }

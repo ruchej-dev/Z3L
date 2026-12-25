@@ -2040,6 +2040,33 @@ mod tests {
     }
 
     #[test]
+    fn a_blind_cutout_meshes_a_pocket_and_a_through_cutout_opens_the_board() {
+        let rect = model::PanelRect::new(millimetres(100), millimetres(100), millimetres(100), millimetres(50))
+            .expect("a cutout rectangle");
+        for (depth, removed) in [
+            (model::CutoutDepth::Through, 100.0 * 50.0 * 18.0),
+            (model::CutoutDepth::Blind { depth: millimetres(8) }, 100.0 * 50.0 * 8.0),
+        ] {
+            let mut project = testkit::sample_project();
+            let panel_id = Id::new(2).expect("the sample panel");
+            project
+                .add_cutout(panel_id, model::CutoutShape::Rectangle(rect), depth, model::FaceSide::A)
+                .expect("the cutout lands on the panel");
+            let panel = project.panel(panel_id).expect("panel").clone();
+            let geometry = panel.geometry_with_fallbacks().expect("geometry");
+            let mut kernel = TruckKernel::new();
+            let body = build_panel(&mut kernel, &panel, &geometry, &no_cutter).expect("panel body");
+            let mesh = tessellate_panel(&kernel, body, &TessOptions::default()).expect("panel mesh");
+            let volume = mesh_volume(&mesh);
+            let expected = 700.0 * 500.0 * 18.0 - removed;
+            assert!(
+                (volume - expected).abs() < 1.0,
+                "{depth:?}: the mesh volume was {volume}, expected {expected} (blind pocket, not a through opening)"
+            );
+        }
+    }
+
+    #[test]
     fn a_bent_panel_deforms_its_body_cutout_and_band_along_the_arc() {
         let thickness = millimetres(18);
         let width = millimetres(400);

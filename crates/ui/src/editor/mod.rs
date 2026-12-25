@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use model::{Id, Project};
+use model::{CutoutDepth, Id, Project};
 
 use crate::box_tool::BoxDraft;
 use crate::camera_card::{CameraCard, CameraFocusRequest, ViewCameraRequest, ViewCameraState};
@@ -89,6 +89,8 @@ pub struct Editor {
     /// What the running draft will become: a path of its own, a board cut to its ring, a body's
     /// profile, a drawn primitive or a frame's base.
     drawing_intent: DrawIntent,
+    /// The depth the next drawn cutout will cut, when it is blind; `None` means through (X185).
+    cutout_depth: Option<CutoutDepth>,
     /// The base a product frame's height is pulled from, and the height, before its one command.
     ///
     /// The base arrives from the drawing: the frame cell arms the sketch's rectangle or its free

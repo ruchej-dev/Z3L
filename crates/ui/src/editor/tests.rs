@@ -4349,6 +4349,58 @@ fn a_cutout_drawn_on_a_panel_face_cuts_one_cutout_in_one_undo_entry() {
 }
 
 #[test]
+fn a_blind_cutout_drawn_on_a_panel_face_stores_the_chosen_depth_and_refuses_an_impossible_one() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let panel = Id::new(2).expect("sample panel");
+    editor.select_node(Some(panel));
+    let revision = session.project().revision();
+    editor.start_cutout_drawing(panel);
+    editor.set_cutout_depth(model::CutoutDepth::Blind { depth: millimetres(6) });
+    let points = [(100, 100), (300, 100), (300, 250), (100, 250)];
+    for (x, y) in points {
+        editor.drawing_point([millimetres(x), millimetres(y)]).expect("cutout point");
+    }
+    let drawn = editor
+        .close_and_commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+        .expect("the closed blind contour cuts the panel");
+    assert_eq!(drawn.intent, DrawIntent::Cutout(panel));
+    assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+    let machining = session.project().panel(panel).expect("panel").machining();
+    assert_eq!(machining.len(), 1, "one cutout");
+    let CutoutShape::Contour(ring) = machining[0].cutout().expect("cutout").shape() else {
+        panic!("a contour cutout");
+    };
+    assert_eq!(ring.bounds_micrometres(), ([100_000, 100_000], [300_000, 250_000]));
+    assert_eq!(
+        machining[0].cutout().expect("cutout").depth(),
+        model::CutoutDepth::Blind { depth: millimetres(6) },
+        "the chosen blind depth is stored on the cutout"
+    );
+    session.undo().expect("one undo removes the cutout");
+    assert!(session.project().panel(panel).expect("panel").machining().is_empty());
+    assert!(!session.can_undo(), "the cutout was one undo entry");
+
+    // A depth at the panel thickness is refused with the readable sentence and leaves no record.
+    editor.start_cutout_drawing(panel);
+    editor.set_cutout_depth(model::CutoutDepth::Blind { depth: millimetres(18) });
+    for (x, y) in points {
+        editor.drawing_point([millimetres(x), millimetres(y)]).expect("cutout point");
+    }
+    let revision = session.project().revision();
+    let refusal = editor
+        .close_and_commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+        .expect_err("a blind cutout as deep as the board is refused");
+    assert!(
+        refusal.contains(&text::Message::CutoutDepthTooDeep.with(crate::Lang::En, ["18"])),
+        "the refusal states the thickness limit: {refusal}"
+    );
+    assert_eq!(session.project().revision(), revision, "the refusal writes nothing");
+    assert!(session.project().panel(panel).expect("panel").machining().is_empty());
+    assert!(editor.drawing().is_some(), "the refused draft stays editable");
+}
+
+#[test]
 fn the_interior_asset_section_saves_and_inserts_without_touching_the_document() {
     use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
     let project = sample_project();

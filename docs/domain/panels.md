@@ -544,10 +544,13 @@ cutout removes a volume from the panel body:
   test, a ring takes part as its sampled chord polygon. Bounds alone are not enough. Two through
   cutouts may overlap and merge; any other pair may not share area.
 - A **cut by contour** command (`panel.cutout.cut`) takes a closed `Path` in nominal panel-local
-  coordinates and writes one ordinary cutout through the same validation; the panel card's *Cut by
-  contour* button draws that closed ring on the panel face (H4, ADR 0365). A mounted contact plane's
-  cutline derives the same kind of cutout on its host panel and keeps a `contact.cutout` link on the
-  item, so the body, the card and the order package read one record.
+  coordinates and one `CutoutDepth` and writes one ordinary cutout through the same validation; the
+  panel card's *Cut by contour* button draws that closed ring on the panel face (H4, ADR 0365). While
+  the cutout tool is armed its card and inspector offer the Through/Blind choice and, for Blind, a
+  depth below the panel thickness; the panel card's cutout record edits the same mode and depth, and
+  an out-of-range depth is refused with a readable sentence rather than written (X185). A mounted
+  contact plane's cutline derives the same kind of cutout on its host panel and keeps a
+  `contact.cutout` link on the item, so the body, the card and the order package read one record.
 - The core is traced exactly: the union of every through cutout, rectangle or ring, is subtracted from
   the core region and the remaining material must have positive area and one connected component. A
   ring stays a ring in that trace, so a hole, a notch and a cut corner are read without sampling.

@@ -86,6 +86,8 @@ pub enum ToolParam {
     ArraySpacingY,
     /// The array's spacing on the Z axis (U222).
     ArraySpacingZ,
+    /// The blind depth of a cutout drawn by the contour tool (X185).
+    CutoutDepth,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.
