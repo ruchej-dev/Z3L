@@ -48,34 +48,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **X187** Gizmo regression: selected light does not rotate and rotation ring starts rubber-band selection; move plane squares non-functional
-  Why: Owner report 2026-12-25 (screenshot /home/alx/Pictures/Screenshots/Screenshot from
-   2026-12-25 23-23-46.png): the transform manipulators regressed. A selected light does not
-   rotate: dragging the rotation ring starts a rubber-band selection rectangle instead. The
-   move manipulator's axis-plane squares (added in U263) are visible around the arrows but are
-   not functional: dragging them does not move in the two-axis plane.
-  Shape: Reproduce both in the real frame with a selected authored light (point and directed
-   sun/area) and with a panel: (1) in Rotate/ObjectRotate mode, rings must be drawn and
-   hit-tested for a light, a press on a ring must grab the drag (not trigger
-   update_band/overlay empty-space selection), the light placement must rotate live and commit
-   in one undo entry, and a point light or directed sun/area must visibly show the changed
-   orientation (arrow/glyph or preview); check move_targets/pivot_world for lights, ring hit
-   radius vs drawn ring, pointer hover_pos during press, and
-   band_starts/over_empty_space/consumed_click priority so a gizmo handle always beats the
-   rubber band. (2) in free Move mode, each plane square between two axis arrows must be hit
-   over its whole drawn square (hover highlight and active accent, no band/axis stealing), drag
-   constrained to its two axes, step snapping, Escape cancel and one undo for panels and lights
-   alike; compare paint and hit-test shapes and the click/press path. Add headless frame
-   regression tests for a light ring rotation and for dragging each plane square on a light
-   (and panel), keeping the U263 tests green; inspect a running/screenshot result.
-  Done: Frame tests prove a selected light rotates live by dragging its rotation ring in one
-   undo entry with no selection band appearing, and dragging each move plane square moves a
-   light/panel on exactly its two axes in one undo entry with hover/active feedback; pressing
-   any drawn gizmo handle never starts the rubber-band selection; U263 and existing gizmo tests
-   stay green; the result is visually checked against the and screenshot; cargo xtask ci
-   --changed is green (no render tests run by core).
-  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/transform.rs`
-
 - `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
   Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
    until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
@@ -362,6 +334,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **X187** Gizmo regression: selected light does not rotate and rotation ring starts rubber-band selection; move plane squares non-functional
+  Why: Owner report 2026-12-25 (screenshot /home/alx/Pictures/Screenshots/Screenshot from
+   2026-12-25 23-23-46.png): the transform manipulators regressed. A selected light does not
+   rotate: dragging the rotation ring starts a rubber-band selection rectangle instead. The
+   move manipulator's axis-plane squares (added in U263) are visible around the arrows but are
+   not functional: dragging them does not move in the two-axis plane.
+  Shape: Reproduce both in the real frame with a selected authored light (point and directed
+   sun/area) and with a panel: (1) in Rotate/ObjectRotate mode, rings must be drawn and
+   hit-tested for a light, a press on a ring must grab the drag (not trigger
+   update_band/overlay empty-space selection), the light placement must rotate live and commit
+   in one undo entry, and a point light or directed sun/area must visibly show the changed
+   orientation (arrow/glyph or preview); check move_targets/pivot_world for lights, ring hit
+   radius vs drawn ring, pointer hover_pos during press, and
+   band_starts/over_empty_space/consumed_click priority so a gizmo handle always beats the
+   rubber band. (2) in free Move mode, each plane square between two axis arrows must be hit
+   over its whole drawn square (hover highlight and active accent, no band/axis stealing), drag
+   constrained to its two axes, step snapping, Escape cancel and one undo for panels and lights
+   alike; compare paint and hit-test shapes and the click/press path. Add headless frame
+   regression tests for a light ring rotation and for dragging each plane square on a light
+   (and panel), keeping the U263 tests green; inspect a running/screenshot result.
+  Done: Frame tests prove a selected light rotates live by dragging its rotation ring in one
+   undo entry with no selection band appearing, and dragging each move plane square moves a
+   light/panel on exactly its two axes in one undo entry with hover/active feedback; pressing
+   any drawn gizmo handle never starts the rubber-band selection; U263 and existing gizmo tests
+   stay green; the result is visually checked against the and screenshot; cargo xtask ci
+   --changed is green (no render tests run by core).
+  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/transform.rs` — `e450fdb`
 
 - `[x]` **X184** Panel disappears when an edge profile has both top and bottom radius
   Why: Owner report 2026-12-25: if a panel gets edge profiles and one edge is given upper and

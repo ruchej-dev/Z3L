@@ -317,6 +317,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:furniture-knowledge-base` | map | Furniture Knowledge Base | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
+| `map:gizmo-press-point-hit-testing` | map | Gizmo press-point hit testing | `plan/map.md` |
 | `map:gpu-device-probe-and-ray-query` | map | GPU device probe and ray query | `plan/map.md` |
 | `map:gpu-test-lock-and-task-scoped-gate` | map | GPU test lock and task-scoped gate | `plan/map.md` |
 | `map:ground-shadow` | map | Ground shadow | `plan/map.md` |
