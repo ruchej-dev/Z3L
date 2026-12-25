@@ -426,6 +426,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:project-envelope` | map | Project envelope | `plan/map.md` |
 | `map:project-knowledge-base` | map | Project knowledge base | `plan/map.md` |
 | `map:project-queries-and-errors` | map | Project queries and errors | `plan/map.md` |
+| `map:prototype-window-catalogue-pickers-and-json-editor` | map | Prototype window catalogue pickers and JSON editor | `plan/map.md` |
 | `map:real-contact-shapes-and-cutline-cutout` | map | Real contact shapes and cutline cutout | `plan/map.md` |
 | `map:rectangular-light-area-emitter` | map | Rectangular light (area emitter) | `plan/map.md` |
 | `map:render-crop-and-region-one-window-plan` | map | Render crop and region (one window plan) | `plan/map.md` |
