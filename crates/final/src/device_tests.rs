@@ -6187,6 +6187,69 @@ fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map(
 }
 
 #[test]
+#[ignore = "GPU benchmark; run with `cargo test -p final --lib -- --ignored --nocapture`"]
+fn the_render_benchmark_measures_phases_samples_per_second_and_quality() {
+    // Y82: one fixed fixture at the reference bench's working sample count, timed over the same
+    // render the quality gate measures, so a speed number always arrives with its own quality
+    // number and per-phase attribution. The wall time and process CPU are measured by the shell's
+    // CLI benchmark; here the tracer's own build/trace/denoise phases are checked and printed.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to run the render benchmark on");
+        return;
+    };
+    let (name, frame, camera) = bench_fixtures().remove(0);
+    let request = bench_request(BENCH_SAMPLES);
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let started = std::time::Instant::now();
+    tracer.prepare(&device, &frame, 311).expect("the benchmark frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let watch = Watch::new(&progress, &snapshots);
+    let accumulation =
+        tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the benchmark frame renders");
+    let wall = started.elapsed();
+    let timing = tracer.last_timing();
+    let batches = tracer.last_batch_report();
+    let reference = bench_reference(name);
+    let metrics = crate::error_metrics(accumulation.denoised(), &reference).expect("the bench pictures match");
+    let pixels = u64::from(BENCH_WIDTH) * u64::from(BENCH_HEIGHT);
+    let samples_per_second = f64::from(BENCH_SAMPLES) * pixels as f64 / wall.as_secs_f64();
+    let trace_seconds = timing.trace().as_secs_f64();
+    let trace_rate = if trace_seconds > 0.0 { f64::from(BENCH_SAMPLES) * pixels as f64 / trace_seconds } else { 0.0 };
+    println!(
+        "render benchmark {name}: {BENCH_WIDTH}x{BENCH_HEIGHT} at {BENCH_SAMPLES} spp, wall {:.3} s, \
+         build {:.1} ms, trace {:.1} ms, denoise {:.1} ms, {} batches (p95 {:.2} ms, max {:.2} ms), \
+         {:.0} samples/s wall ({:.0} samples/s trace), rmse {:.6} (limit {:.4})",
+        wall.as_secs_f64(),
+        timing.build().as_secs_f64() * 1000.0,
+        timing.trace().as_secs_f64() * 1000.0,
+        timing.denoise().as_secs_f64() * 1000.0,
+        batches.batches(),
+        batches.p95_ms(),
+        batches.max_ms(),
+        samples_per_second,
+        trace_rate,
+        metrics.rmse,
+        bench_limit(name),
+    );
+    assert!(timing.build() > std::time::Duration::ZERO, "the build phase is measured");
+    assert!(timing.trace() > std::time::Duration::ZERO, "the trace phase is measured");
+    assert!(timing.denoise() > std::time::Duration::ZERO, "the denoise phase is measured");
+    assert!(samples_per_second.is_finite() && samples_per_second > 0.0, "{samples_per_second}");
+    assert!(trace_rate.is_finite() && trace_rate > 0.0, "{trace_rate}");
+    assert!(
+        timing.total() <= wall + std::time::Duration::from_millis(500),
+        "the measured phases {timing:?} do not exceed the run's wall time {wall:?}"
+    );
+    assert!(
+        metrics.rmse <= bench_limit(name),
+        "{name} at {BENCH_SAMPLES} spp has rmse {:.6}, above its limit {:.4}",
+        metrics.rmse,
+        bench_limit(name)
+    );
+}
+
+#[test]
 #[ignore = "writes the stored reference bench pictures; set Z3L_BENCH_REFRESH=1 and run with --ignored"]
 fn refresh_bench_reference_images() {
     if std::env::var_os("Z3L_BENCH_REFRESH").is_none() {

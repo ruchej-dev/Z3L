@@ -264,7 +264,10 @@ render-info prints the render metadata embedded in a PNG or TIFF picture, one ke
 field; a file without a Z3L record is refused with a sentence naming the file.
 
 render-batch renders several variants of one scene into numbered PNGs, a contact sheet and a JSON
-metadata file, with the scene read once and the frame evaluated once:
+metadata file, with the scene read once and the frame evaluated once. Each variant's entry in
+metadata.json carries a `timing` record (wall, process CPU on Linux, GPU batch total, sample rate
+and build/trace/denoise phases in milliseconds), and the same numbers print as one line per render;
+`z3l render` prints its own timing line after the picture size:
   --out <dir>        the output folder: variant-001.png, variant-002.png, ...,
                      contact-sheet.png and metadata.json
   --sweep <key>=<v1>,<v2>,...

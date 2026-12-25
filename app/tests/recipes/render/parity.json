@@ -1,0 +1,14 @@
+{
+  "base": {
+    "size": [1920, 1080],
+    "samples": 512,
+    "studio": 0,
+    "exposure": 1.0,
+    "global_light": false,
+    "camera": "scene",
+    "bounces": 12,
+    "clamp": 10,
+    "no_denoise": false,
+    "no_retire": false
+  }
+}
