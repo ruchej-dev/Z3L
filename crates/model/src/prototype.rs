@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
@@ -149,7 +150,7 @@ impl Numeric {
 }
 
 /// What kind of value a parameter carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrototypeParameterType {
     /// A physical length in micrometres.
@@ -167,7 +168,7 @@ pub enum PrototypeParameterType {
 }
 
 /// A typed parameter value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum PrototypeValue {
     /// A physical length in micrometres.
@@ -606,6 +607,39 @@ impl PrototypeParameter {
         Ok(())
     }
 
+    /// Checks one value against this parameter's type and inclusive range.
+    pub fn check_value(&self, value: &PrototypeValue) -> Result<(), PrototypeError> {
+        if value.parameter_type() != self.ty {
+            return Err(PrototypeError::Parameter {
+                key: self.key.clone(),
+                reason: format!(
+                    "the value is {} but the parameter is {}",
+                    type_name(value.parameter_type()),
+                    type_name(self.ty)
+                ),
+            });
+        }
+        if let Some(number) = value.ordering() {
+            if let Some(min) = self.min.as_ref().and_then(PrototypeValue::ordering)
+                && number < min
+            {
+                return Err(PrototypeError::Parameter {
+                    key: self.key.clone(),
+                    reason: format!("{number} is below min {min}"),
+                });
+            }
+            if let Some(max) = self.max.as_ref().and_then(PrototypeValue::ordering)
+                && number > max
+            {
+                return Err(PrototypeError::Parameter {
+                    key: self.key.clone(),
+                    reason: format!("{number} is above max {max}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     const fn ty_ordered(&self) -> bool {
         matches!(
             self.ty,
@@ -808,6 +842,20 @@ fn validate_params(
     match value {
         serde_json::Value::Object(map) => {
             if map.len() == 1 {
+                if let Some(flag) = map.get("$root") {
+                    if *flag != serde_json::Value::Bool(true) {
+                        return Err(fail("`$root` must be `true`".to_owned()));
+                    }
+                    *depth -= 1;
+                    return Ok(());
+                }
+                if let Some(flag) = map.get("$parent") {
+                    if *flag != serde_json::Value::Bool(true) {
+                        return Err(fail("`$parent` must be `true`".to_owned()));
+                    }
+                    *depth -= 1;
+                    return Ok(());
+                }
                 if let Some(name) = map.get("$param").and_then(serde_json::Value::as_str) {
                     if !known.contains(name)
                         && !derived.contains(name)
