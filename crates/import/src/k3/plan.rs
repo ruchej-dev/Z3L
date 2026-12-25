@@ -32,8 +32,11 @@
 //! box — the union of everything the dimensions stretch — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
-use model::{Bore, BoreDepth, ClassCode, DrillingSpec, Envelope, Mesh, Placement};
-use units::Length;
+use model::{
+    Bore, BoreDepth, ClassCode, DrillingSpec, EndCut, EndTreatment, Envelope, Mesh, Path, Placement, ProfileEnds,
+    ProfileGuide, ProfileMember, SectionPlacement,
+};
+use units::{Degrees, Length};
 
 use crate::error::ImportError;
 use crate::k3::class::{PanelType, Recipe};
@@ -136,7 +139,12 @@ fn check_source_names(nodes: &mut [Planned]) -> usize {
             .is_some_and(|name| model::naming::machine_like(name) || super::name::contradicts(name, node));
         let replacement = match source.as_deref() {
             Some(_) if contradicted => Some(node.geometry_name(&counts)),
-            None if node.parent.is_none() && matches!(node.kind, PlannedKind::Component) => {
+            None if node.parent.is_none()
+                && matches!(
+                    node.kind,
+                    PlannedKind::Component | PlannedKind::Panel { .. } | PlannedKind::Profile { .. }
+                ) =>
+            {
                 Some(node.geometry_name(&counts))
             }
             _ => None,
@@ -254,9 +262,16 @@ impl Builder<'_> {
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
         match &node.kind {
             Kind::Group { unit, children, .. } => {
+                // A linear member (kind 75) wraps the panel or profile entity it is; the wrapper is
+                // not a node of its own, and the child member becomes the object the file states.
+                if unit.as_ref().is_some_and(|unit| unit.kind == 75) {
+                    return self.long_member(node, children, parent, parent_world);
+                }
                 // A unit that states a board's position is a board: its blank's ring and thickness
                 // become one panel, and the solid the file drew for it is replaced rather than made.
-                if unit.as_ref().is_some_and(Unit::is_board) && self.board(node, children, parent, parent_world)? {
+                if unit.as_ref().is_some_and(Unit::is_board)
+                    && self.board(node, children, parent, parent_world, None)?
+                {
                     return Ok(());
                 }
                 if matches!(node.kind, Kind::Group { panel: true, .. }) {
@@ -424,6 +439,121 @@ impl Builder<'_> {
         Ok(true)
     }
 
+    /// Plans a linear member (unit kind `75`): the panel or profile it wraps becomes the entity
+    /// the file states, and the wrapper itself is not a node.
+    fn long_member(
+        &mut self,
+        node: &Node,
+        children: &[Node],
+        parent: Option<usize>,
+        parent_world: Transform,
+    ) -> Result<(), ImportError> {
+        let long = match &node.kind {
+            Kind::Group { unit: Some(unit), .. } => unit.long,
+            _ => None,
+        };
+        let Some(long) = long else {
+            for child in children {
+                self.node(child, parent, parent_world)?;
+            }
+            return Ok(());
+        };
+        for child in children {
+            match &child.kind {
+                Kind::Group { unit: Some(unit), children: grand, .. } if unit.kind == 61 => {
+                    if self.board(child, grand, parent, parent_world, Some(long.kind))? {
+                        continue;
+                    }
+                }
+                Kind::Group { unit: Some(unit), .. }
+                    if unit.kind == 65 && self.profile_member(child, parent, parent_world, long.kind)? =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            self.node(child, parent, parent_world)?;
+        }
+        Ok(())
+    }
+
+    /// Plans a K3 profile linear member (child unit kind `65`) as the document's furniture
+    /// profile: its section is the rectangle its prototype solid occupies across the member, its
+    /// guide the length the unit states, and its end cuts the angles the profile block states.
+    fn profile_member(
+        &mut self,
+        node: &Node,
+        parent: Option<usize>,
+        parent_world: Transform,
+        long_type: u32,
+    ) -> Result<bool, ImportError> {
+        let Some(unit) = (match &node.kind {
+            Kind::Group { unit: Some(unit), .. } => Some(*unit),
+            _ => None,
+        }) else {
+            return Ok(false);
+        };
+        let Some(profile) = unit.profile else { return Ok(false) };
+        let Some(instance) = first_instance(node) else { return Ok(false) };
+        let Kind::Instance { block, .. } = &instance.kind else { return Ok(false) };
+        let Some(body) = self.bodies.get(*block as usize) else { return Ok(false) };
+        let (low, high) = body.mesh().bounds_micrometres();
+        let span = |axis: usize| -> f64 {
+            high.get(axis).copied().unwrap_or(0).saturating_sub(low.get(axis).copied().unwrap_or(0)) as f64 / 1_000.0
+        };
+        let world = world_of(instance)?;
+        let length_mm = if profile.length.is_finite() && profile.length > 0.0 { profile.length } else { span(0) };
+        let width_mm = span(1) * world.scale[1];
+        let height_mm = span(2) * world.scale[2];
+        if !(length_mm > 0.0 && width_mm > 0.0 && height_mm > 0.0) {
+            return Ok(false);
+        }
+        let length = Length::from_millimetres_f64(length_mm);
+        let width = Length::from_millimetres_f64(width_mm);
+        let height = Length::from_millimetres_f64(height_mm);
+        let (Some(length), Some(width), Some(height)) = (
+            length.filter(|length| length.is_positive()),
+            width.filter(|width| width.is_positive()),
+            height.filter(|height| height.is_positive()),
+        ) else {
+            return Ok(false);
+        };
+        let Ok(section) = Path::rectangle([Length::ZERO, Length::ZERO], [width, height]) else { return Ok(false) };
+        let Ok(guide) = ProfileGuide::straight(length) else { return Ok(false) };
+        let ends = ProfileEnds {
+            start: EndTreatment { trim: Length::ZERO, cut: end_cut(profile.start) },
+            end: EndTreatment { trim: Length::ZERO, cut: end_cut(profile.end) },
+        };
+        let Ok(member) = ProfileMember::new(section, None, guide, SectionPlacement::IDENTITY, ends) else {
+            return Ok(false);
+        };
+        let origin = DVec3::new(
+            low.first().copied().unwrap_or(0) as f64 / 1_000.0 * world.scale[0],
+            low.get(1).copied().unwrap_or(0) as f64 / 1_000.0 * world.scale[1],
+            low.get(2).copied().unwrap_or(0) as f64 / 1_000.0 * world.scale[2],
+        );
+        // The profile's local section `XY` and guide `Z` correspond to K3's local `(Y, Z, X)`.
+        let perm = DMat3::from_cols(DVec3::Y, DVec3::Z, DVec3::X);
+        let at = world.at + world.turn * origin;
+        let turn = world.turn * perm;
+        let placement = placement_of(
+            Transform { at, turn, scale: [1.0; 3], mirrored: world.mirrored },
+            parent_world.turn,
+            parent_world.at,
+        )?;
+        let name = self.name_of(&node.kind);
+        self.push(Planned {
+            offset: node.offset,
+            parent,
+            name,
+            source_name: None,
+            class: long_member_class(long_type),
+            placement,
+            kind: PlannedKind::Profile { member },
+        });
+        Ok(true)
+    }
+
     /// Plans a board's panel in place of the parametric solid K3 draws for it.
     ///
     /// Answers whether the node became a panel. The blank is the first part of the board's own solid
@@ -436,6 +566,7 @@ impl Builder<'_> {
         children: &[Node],
         parent: Option<usize>,
         parent_world: Transform,
+        long_type: Option<u32>,
     ) -> Result<bool, ImportError> {
         // The board is written down before it can be refused: a product's block of the element list
         // holds one record per board the tree states, so a board that does not become a panel still
@@ -543,7 +674,9 @@ impl Builder<'_> {
         let at = world.at + world.turn * DVec3::from_array(found.corner);
         let panel_world = Transform { at, turn: world.turn * axes, scale: world.scale, mirrored: world.mirrored };
         let placement = placement_of(panel_world, parent_world.turn, parent_world.at)?;
-        let class = self.states_class(node).filter(|class| !class.is_product_class());
+        let class = long_type
+            .and_then(long_member_class)
+            .or_else(|| self.states_class(node).filter(|class| !class.is_product_class()));
         self.skipped.panels = self.skipped.panels.saturating_add(1);
         self.skipped.bands = self.skipped.bands.saturating_add(unplaced);
         self.skipped.bores = self.skipped.bores.saturating_add(found.bores);
@@ -567,6 +700,7 @@ impl Builder<'_> {
                 machining: Vec::new(),
                 material: None,
                 decor_direction: None,
+                bend: None,
             },
         });
         for (at, child) in children.iter().enumerate() {
@@ -751,6 +885,42 @@ fn is_carcass(node: &Node) -> bool {
 /// The class a unit states, when the unit is a board with a position code.
 fn unit_class(unit: Option<&Unit>) -> Option<ClassCode> {
     unit.and_then(|unit| unit.position).and_then(|position| position.class())
+}
+
+/// The class a K3 long member's `LongType` names, when the registry has one.
+fn long_member_class(kind: u32) -> Option<ClassCode> {
+    let code = match kind {
+        0 => 200_100, // worktop
+        1 => 200_300, // cornice
+        2 => 200_400, // wall panel
+        4 => 200_300, // cornice profile
+        5 => 200_200, // plinth
+        6 => 200_200, // bottom profile
+        _ => return None,
+    };
+    ClassCode::from_code(code)
+}
+
+/// A K3 profile end cut from its stored kind (`0` none, `1` width, `2` height) and radian angle.
+fn end_cut((kind, angle): (u32, f64)) -> EndCut {
+    if !angle.is_finite() {
+        return EndCut::None;
+    }
+    let degrees = Degrees::from_millidegrees((angle.to_degrees() * 1_000.0).round() as i64);
+    match kind {
+        1 => EndCut::Width { angle: degrees },
+        2 => EndCut::Height { angle: degrees },
+        _ => EndCut::None,
+    }
+}
+
+/// The first placed prototype under a node.
+fn first_instance(node: &Node) -> Option<&Node> {
+    match &node.kind {
+        Kind::Instance { .. } => Some(node),
+        Kind::Group { children, .. } => children.iter().find_map(first_instance),
+        _ => None,
+    }
 }
 
 /// A node's world transform: its translation, its turn with any mirror taken out, the scale the
@@ -1667,6 +1837,7 @@ mod tests {
                 machining: Vec::new(),
                 material: None,
                 decor_direction: None,
+                bend: None,
             },
         };
         let mut nodes = vec![panel(1), panel(2)];

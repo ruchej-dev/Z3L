@@ -13,8 +13,8 @@
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
 use model::{
-    BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, ItemId, Mesh,
-    PanelNominalSize, PanelOutline, Placement,
+    BentForm, BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, ItemId, Mesh,
+    PanelNominalSize, PanelOutline, Placement, ProfileMember,
 };
 use units::{Degrees, Length};
 
@@ -140,9 +140,10 @@ impl Contents {
     pub fn of(node: &Planned) -> Self {
         match &node.kind {
             PlannedKind::Panel { .. } => Self { panels: 1, ..Self::default() },
-            PlannedKind::Body { .. } | PlannedKind::Primitive { .. } | PlannedKind::Constructive { .. } => {
-                Self { parts: 1, ..Self::default() }
-            }
+            PlannedKind::Body { .. }
+            | PlannedKind::Primitive { .. }
+            | PlannedKind::Constructive { .. }
+            | PlannedKind::Profile { .. } => Self { parts: 1, ..Self::default() },
             PlannedKind::Drilling { .. } => Self { drillings: 1, ..Self::default() },
             PlannedKind::Guide { .. } => Self { guides: 1, ..Self::default() },
             PlannedKind::Product { .. } | PlannedKind::Component => Self::default(),
@@ -379,6 +380,7 @@ impl Planned {
                 let depth = Length::from_micrometres(max[1].saturating_sub(min[1]));
                 model::naming::extruded(width, depth, profile.height)
             }
+            PlannedKind::Profile { member } => model::naming::profile_member(member),
         }
     }
 }
@@ -434,6 +436,8 @@ pub enum PlannedKind {
         material: Option<Material>,
         /// The texture direction the file states for the board, when it states one.
         decor_direction: Option<model::DecorDirection>,
+        /// The bend the file applies to the panel's developed body, when it states one.
+        bend: Option<BentForm>,
     },
     /// A guide line, in the frame of the container it is created in.
     Guide {
@@ -474,6 +478,11 @@ pub enum PlannedKind {
         material: Option<Material>,
         /// Whether the file mirrors this body, so its vertices were reflected to keep the world.
         mirrored: bool,
+    },
+    /// A furniture profile linear member: its section swept along a straight or bent guide.
+    Profile {
+        /// The member the file's numbers describe.
+        member: ProfileMember,
     },
 }
 
@@ -635,6 +644,7 @@ mod tests {
                 machining: Vec::new(),
                 material: None,
                 decor_direction: None,
+                bend: None,
             },
         );
         assert_eq!(panel.fallback_name("kitchen.k3"), "Panel 600 × 400 × 18 mm");

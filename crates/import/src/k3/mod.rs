@@ -50,7 +50,7 @@ pub use end_treatment::Operation25;
 
 pub use pool::Prototype;
 pub use pool::{Block, MeshRecord};
-pub use scene::{Banding, Counts, Kind, Node, Part, Scene};
+pub use scene::{Banding, Counts, Kind, LongMember, Node, Part, ProfileUnit, Scene};
 
 /// The extension a shell's file manager filters K3 projects by, without the dot.
 pub const EXTENSIONS: &[&str] = &["k3"];
@@ -674,12 +674,57 @@ mod tests {
             plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
         assert_eq!(panels.len(), 127, "the kitchen's boards");
         assert_eq!(panels.iter().filter(|node| node.name.is_some()).count(), 88, "the boards it names");
+        // I9: the thirteen linear members (kind 75) wrap eleven panel members and two profile
+        // members; the profile members become furniture profiles with the file's length, section
+        // and end cut, and the panel plinths are the panels the boards already were.
+        let profiles: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Profile { .. })).collect();
+        assert_eq!(profiles.len(), 2, "the kitchen's two profile linear members");
+        let width_angle = |cut: model::EndCut| match cut {
+            model::EndCut::Width { angle } => Some(angle.millidegrees()),
+            _ => None,
+        };
+        type ProfileFacts = (i64, i64, i64, Option<i64>, Option<i64>);
+        let mut profile_facts: Vec<ProfileFacts> = profiles
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Profile { member } => {
+                    let (lo, hi) = member.section().bounds_micrometres();
+                    let length = match member.guide() {
+                        model::ProfileGuide::Straight { length } => length.micrometres(),
+                        _ => return None,
+                    };
+                    Some((
+                        length,
+                        hi[0] - lo[0],
+                        hi[1] - lo[1],
+                        width_angle(member.ends().start.cut),
+                        width_angle(member.ends().end.cut),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        profile_facts.sort_by_key(|(length, ..)| *length);
+        assert_eq!(
+            profile_facts,
+            vec![(1_364_000, 27_000, 40_000, None, Some(45_000)), (2_288_000, 27_000, 40_000, Some(-45_000), None)],
+            "both profile linear members keep their length, 27 x 40 mm section and 45 degree end cuts"
+        );
+        assert_eq!(
+            panels
+                .iter()
+                .filter(|node| node.class == Some(model::ClassCode::from_code(200_200).expect("plinth")))
+                .count(),
+            5,
+            "the five panel plinth members take the plinth class"
+        );
         assert_eq!(plan.skipped().unnamed, 39, "the boards the list leaves unnamed");
         assert_eq!(plan.skipped().solids, 946, "the parts drawn from parameters");
         // K29: the kitchen's 2 230 names stand beside 626 sizes whose rows carry no binding to a
         // node, so no placed part is named from them; the 2 382 stay the shell's `Part N` and are
         // counted rather than wearing a shifted row's name.
-        assert_eq!(plan.skipped().unnamed_parts, 903, "the placed parts with no provable name");
+        assert_eq!(plan.skipped().unnamed_parts, 901, "the placed parts with no provable name");
         assert!(
             project.elements().iter().all(|element| element.size.is_none()),
             "a ragged size column claims no size to name or show"
@@ -687,7 +732,11 @@ mod tests {
         // I8: the file names many nodes falsely, and its first-level groups carry no name of their
         // own, so the geometry names them: the worktops called `Карниз` and `Цоколь` become panels
         // with the file's words kept as aliases, and no root is called `81_1` any more.
-        assert_eq!(plan.corrected_names(), 10, "the kitchen names the geometry alone can correct");
+        assert_eq!(
+            plan.corrected_names(),
+            12,
+            "the kitchen names the geometry alone can correct, the two false trim names on the profile members included"
+        );
         for name in ["Карниз", "Цоколь", "Задняя стенка", "Стол открытый угловой"]
         {
             assert!(
@@ -698,7 +747,9 @@ mod tests {
         }
         for root in plan.nodes().iter().filter(|node| node.parent.is_none()) {
             let resolved = root.resolved_name("81_1");
-            assert!(resolved.starts_with("Group · "), "a first-level group summarizes its contents: {resolved}");
+            if matches!(root.kind, PlannedKind::Component | PlannedKind::Product { .. }) {
+                assert!(resolved.starts_with("Group · "), "a first-level group summarizes its contents: {resolved}");
+            }
             assert_ne!(resolved, "81_1", "no root wears the file's own name");
         }
     }

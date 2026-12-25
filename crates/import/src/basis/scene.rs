@@ -33,7 +33,10 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use geom::{DQuat, DVec3};
-use model::{BooleanOp, Bore, BoreDepth, Contour, DrillingSpec, Mesh, PanelNominalSize, PanelOutline, Placement};
+use model::{
+    BendAxis, BentForm, BooleanOp, Bore, BoreDepth, Contour, DrillingSpec, Mesh, PanelNominalSize, PanelOutline,
+    Placement,
+};
 use units::{Degrees, Length};
 
 use crate::basis::contour::{self, Record};
@@ -389,13 +392,6 @@ impl<'a> Builder<'a> {
             self.count("panel with no contour");
             return Ok(None);
         };
-        if node.flag("Bent") == Some(true) || node.child("BentContour").is_some() {
-            // A bent board is a shape this document has no field for, and flattening it would be a
-            // lie about what the shop must cut: the shape is named and not made (I1's question).
-            self.count("bent panel");
-            self.refuse("a bent panel", node);
-            return Ok(None);
-        }
         let thickness = node.number("Thick").and_then(length);
         let Some(thickness) = thickness.filter(|thickness| *thickness > Length::ZERO) else {
             // 62 of 812 measured panels state a thickness of zero: a panel of no board is not a
@@ -446,6 +442,39 @@ impl<'a> Builder<'a> {
                 [outline_shape.bounds[0], outline_shape.bounds[1]],
             ),
         };
+        let bent = node.flag("Bent") == Some(true) || node.child("BentContour").is_some();
+        let (bend, size) = if bent {
+            match self.bent_form(node, size) {
+                Some(form) => {
+                    let nominal = match form.nominal_size() {
+                        Ok(nominal) => nominal,
+                        Err(error) => {
+                            self.count("bent panel");
+                            self.refuse(&format!("a bent panel with an unsupported bend ({error})"), node);
+                            return Ok(None);
+                        }
+                    };
+                    if nominal != size {
+                        if matches!(outline, Some(PanelOutline::Rect { .. })) {
+                            (Some(form), nominal)
+                        } else {
+                            self.count("bent panel");
+                            self.refuse("a bent panel whose bend does not match its outline", node);
+                            return Ok(None);
+                        }
+                    } else {
+                        (Some(form), size)
+                    }
+                }
+                None => {
+                    self.count("bent panel");
+                    self.refuse("a bent panel with an unsupported bend", node);
+                    return Ok(None);
+                }
+            }
+        } else {
+            (None, size)
+        };
         let ring = if outline_shape.shift == shift {
             ring
         } else {
@@ -468,8 +497,110 @@ impl<'a> Builder<'a> {
                 machining,
                 material,
                 decor_direction,
+                bend,
             },
         }))
+    }
+
+    /// The bend a Basis board states in `BentContour`, mapped to the document's bend form.
+    ///
+    /// A `BentContour` is the side profile of the bend in the board's own plane: one arc is K3's
+    /// arc form (chord and sagitta), and a line-arc-line chain is its wall form (two straight legs
+    /// joined by an arc). Any other profile or a sweep past a semicircle is a shape the document's
+    /// bend form cannot express and answers `None`, which the caller refuses by the node's name.
+    fn bent_form(&mut self, node: &Node, size: PanelNominalSize) -> Option<BentForm> {
+        let raw = node.blob("BentContour")?;
+        let records = contour::records(raw, self.block).ok()?;
+        let bent_direction = node.int("BentDirection");
+        let concave_for = |counter_clockwise: bool| -> bool {
+            match bent_direction {
+                Some(direction) => direction != 1,
+                None => counter_clockwise,
+            }
+        };
+        let axis_width = |axis: BendAxis| match axis {
+            BendAxis::Y => size.width(),
+            BendAxis::X => size.length(),
+        };
+        if let [Record::Arc { center, start, end, counter_clockwise }] = records.as_slice() {
+            let chord_vec = [end[0] - start[0], end[1] - start[1]];
+            let axis = if chord_vec[0].abs() >= chord_vec[1].abs() { BendAxis::Y } else { BendAxis::X };
+            let radius = ((start[0] - center[0]).powi(2) + (start[1] - center[1]).powi(2)).sqrt();
+            let chord = (chord_vec[0].powi(2) + chord_vec[1].powi(2)).sqrt();
+            if !(radius > 0.0 && chord > 0.0) {
+                return None;
+            }
+            let from = (start[1] - center[1]).atan2(start[0] - center[0]);
+            let to = (end[1] - center[1]).atan2(end[0] - center[0]);
+            let sweep = if *counter_clockwise {
+                (to - from).rem_euclid(std::f64::consts::TAU)
+            } else {
+                (from - to).rem_euclid(std::f64::consts::TAU)
+            };
+            if sweep <= 1.0e-9 || sweep >= std::f64::consts::PI - 1.0e-6 {
+                return None;
+            }
+            let mid = [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5];
+            let centre_to_mid = ((mid[0] - center[0]).powi(2) + (mid[1] - center[1]).powi(2)).sqrt();
+            let sagitta = radius - centre_to_mid;
+            if !(sagitta > 0.0 && sagitta < chord * 0.5) {
+                return None;
+            }
+            let form = BentForm::Arc {
+                chord: length(chord)?,
+                sagitta: length(sagitta)?,
+                width: axis_width(axis),
+                shift: Length::ZERO,
+                axis,
+                concave: concave_for(*counter_clockwise),
+            };
+            form.shape().ok()?;
+            return Some(form);
+        }
+        if let [
+            Record::Line { start: first, end: first_end },
+            Record::Arc { center, start, end, counter_clockwise },
+            Record::Line { end: last_end, .. },
+        ] = records.as_slice()
+        {
+            let joined = (first_end[0] - start[0]).abs() < 1.0e-3
+                && (first_end[1] - start[1]).abs() < 1.0e-3
+                && (last_end[0] - end[0]).abs() < 1.0e-3
+                && (last_end[1] - end[1]).abs() < 1.0e-3;
+            if !joined {
+                return None;
+            }
+            let leg_a = ((first_end[0] - first[0]).powi(2) + (first_end[1] - first[1]).powi(2)).sqrt();
+            let leg_b = ((last_end[0] - end[0]).powi(2) + (last_end[1] - end[1]).powi(2)).sqrt();
+            let radius = ((start[0] - center[0]).powi(2) + (start[1] - center[1]).powi(2)).sqrt();
+            let from = (start[1] - center[1]).atan2(start[0] - center[0]);
+            let to = (end[1] - center[1]).atan2(end[0] - center[0]);
+            let sweep = if *counter_clockwise {
+                (to - from).rem_euclid(std::f64::consts::TAU)
+            } else {
+                (from - to).rem_euclid(std::f64::consts::TAU)
+            };
+            if !(leg_a > 0.0 && leg_b > 0.0 && radius > 0.0 && sweep > 1.0e-9 && sweep < std::f64::consts::TAU - 1.0e-6)
+            {
+                return None;
+            }
+            let chord_dir = [start[0] - center[0] + end[0] - center[0], start[1] - center[1] + end[1] - center[1]];
+            let axis = if chord_dir[0].abs() >= chord_dir[1].abs() { BendAxis::Y } else { BendAxis::X };
+            let angle = Degrees::from_millidegrees((sweep.to_degrees() * 1000.0).round() as i64);
+            let form = BentForm::Wall {
+                leg_a: length(leg_a)?,
+                leg_b: length(leg_b)?,
+                angle,
+                radius: length(radius)?,
+                width: axis_width(axis),
+                symmetric: false,
+                axis,
+                concave: concave_for(*counter_clockwise),
+            };
+            form.shape().ok()?;
+            return Some(form);
+        }
+        None
     }
 
     /// The machining the file puts on the board, recognised by its own geometry.
@@ -1272,7 +1403,9 @@ mod tests {
     use super::*;
     use crate::basis::Kind;
     use crate::basis::fixtures;
-    use crate::basis::fixtures::{ContourRecord, MeshPart, blob, contour, object, raw, real, text, tridata, zlib};
+    use crate::basis::fixtures::{
+        ContourRecord, MeshPart, blob, byte, contour, object, raw, real, text, tridata, zlib,
+    };
     use crate::plan::{PlannedEdge, PlannedKind, StepShape};
     use model::{ContourSegment, RectEdge};
 
@@ -1308,6 +1441,9 @@ mod tests {
         "FastID",
         "TriData",
         "Bent",
+        "BentContour",
+        "BentDirection",
+        "InterlayerThickness",
         "Header",
         "Version",
         "Thumbnail",
@@ -1987,20 +2123,62 @@ mod tests {
     }
 
     #[test]
-    fn a_bent_panel_and_a_panel_of_no_board_are_named_and_never_flattened() {
-        let bent =
-            panel("Гнутая", 16.0, "ДВП\r1", &rectangle(0.0, 0.0, 100.0, 50.0), &[fixtures::flag(at("Bent"), true)]);
+    fn a_bent_panel_reads_as_the_documents_bent_panel() {
+        // One circular arc in `BentContour`: chord 1000, sagitta 133.974596 (radius 1000, 60° arc,
+        // developed length 1047.197551 mm). The flat `Contour` is the developed rectangle and states
+        // the width (400) and length (1047.198). The arc is minor and its profile maps to `Arc`.
+        let arc = [ContourRecord::Arc([500.0, -866.025403784], [0.0, 0.0], [1000.0, 0.0], false)];
+        let bent = panel(
+            "Гнутая",
+            16.0,
+            "ДВП\r1",
+            &rectangle(0.0, 0.0, 1047.198, 400.0),
+            &[
+                fixtures::flag(at("Bent"), true),
+                blob(at("BentContour"), &contour(&arc, false)),
+                byte(at("BentDirection"), 1),
+            ],
+        );
+        let document = document(1, &[bent], &[]);
+        let plan = document.plan().expect("the document plans");
+        assert!(plan.refused().is_empty(), "the bend is one the document carries: {:?}", plan.refused());
+        assert_eq!(plan.nodes().len(), 1, "one bent panel");
+        let PlannedKind::Panel { bend, size, .. } = &plan.nodes()[0].kind else { panic!("a panel") };
+        let Some(model::BentForm::Arc { chord, sagitta, width, axis, .. }) = bend else {
+            panic!("a bent panel with an arc: {bend:?}");
+        };
+        assert_eq!(*chord, Length::from_millimetres(1000).expect("1000 mm"));
+        assert!((sagitta.millimetres_f64() - 133.974596).abs() < 0.002, "the sagitta from the arc: {sagitta:?}");
+        assert_eq!(*width, Length::from_millimetres(400).expect("400 mm"));
+        assert_eq!(*axis, model::BendAxis::Y);
+        assert!((size.length().millimetres_f64() - 1047.198).abs() < 0.002);
+        assert_eq!(plan.nodes()[0].class, None, "the panel create with a bend sets its bent class");
+    }
+
+    #[test]
+    fn a_bent_panel_this_build_cannot_express_is_still_refused_by_name() {
+        // Two arcs in one profile are no single K3 bent form this document stores; the board is
+        // neither flattened nor baked, and the sentence names it.
+        let arcs = [
+            ContourRecord::Arc([50.0, 0.0], [0.0, 0.0], [100.0, 0.0], true),
+            ContourRecord::Arc([150.0, 0.0], [100.0, 0.0], [200.0, 0.0], true),
+        ];
+        let bent = panel(
+            "Сложная гнутaя",
+            16.0,
+            "ДВП\r1",
+            &rectangle(0.0, 0.0, 100.0, 50.0),
+            &[fixtures::flag(at("Bent"), true), blob(at("BentContour"), &contour(&arcs, false))],
+        );
         let nothing = panel("Без доски", 0.0, "ДСП", &rectangle(0.0, 0.0, 100.0, 50.0), &[]);
         let document = document(1, &[bent, nothing], &[]);
         let plan = document.plan().expect("the document plans");
         assert!(plan.nodes().is_empty(), "neither board becomes a panel");
         let kinds: Vec<(&str, usize)> = plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect();
         assert_eq!(kinds, [("bent panel", 1), ("panel with no board", 1)]);
-        assert_eq!(plan.not_carried(), 2);
-        // The count says an import was partial; the sentence says which board the shop will not find.
         assert_eq!(
             plan.refused(),
-            ["a bent panel `Гнутая`", "a panel of no board `Без доски`"],
+            ["a bent panel with an unsupported bend `Сложная гнутaя`", "a panel of no board `Без доски`"],
             "each board is named by its own name"
         );
     }

@@ -214,7 +214,7 @@ pub enum Kind {
 /// states the length of its own block, the kind of thing the unit is, the material or bought record it
 /// names, and — on a board — the position code from which the classifier's type and the document's
 /// class both follow (`docs/domain/k3-file.md` › The furniture classifier).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unit {
     /// The kind the header states: 61 a board, 65 a rail, 68 a hinge, and so on.
     pub kind: u16,
@@ -224,6 +224,34 @@ pub struct Unit {
     pub position: Option<PanelType>,
     /// The finish the header states, `100` on a board.
     pub finish: u32,
+    /// What a linear member (kind 75) states about its type and material family.
+    pub long: Option<LongMember>,
+    /// What a profile member (kind 65) states in its own block.
+    pub profile: Option<ProfileUnit>,
+}
+
+/// The numbers a K3 linear-member unit (`75`) states: its long type (`LongType`, 0..7) and the
+/// material family (`1` panel, `2` profile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongMember {
+    /// `LongType`: 0 worktop, 1 cornice, 2 wall panel, 3 splashback, 4 cornice profile, 5 plinth,
+    /// 6 bottom profile, 7 baluster.
+    pub kind: u32,
+    /// The material family the child member is: `1` a panel, `2` a profile.
+    pub material_type: u32,
+}
+
+/// The numbers a K3 profile linear member's own unit (`65`) states in its block: its length and
+/// the cuts on its two ends. Each end is a cut kind (`0` none, `1` width, `2` height) and an angle
+/// in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfileUnit {
+    /// The member's length in millimetres.
+    pub length: f64,
+    /// The start end's cut kind and angle.
+    pub start: (u32, f64),
+    /// The end end's cut kind and angle.
+    pub end: (u32, f64),
 }
 
 impl Unit {
@@ -953,7 +981,17 @@ fn unit_of(section: &[u8], start: usize, matrix_at: usize) -> Option<Unit> {
         _ => None,
     };
     let finish = bytes::u32_at(prefix, UNIT_FINISH).unwrap_or(0);
-    Some(Unit { kind, record, position, finish })
+    let body = prefix.get(UNIT_KIND..UNIT_KIND.checked_add(block)?)?;
+    let long = (kind == 75 && body.len() >= 22).then(|| LongMember {
+        kind: bytes::u32_at(body, 2).unwrap_or(0),
+        material_type: bytes::u32_at(body, 14).unwrap_or(0),
+    });
+    let profile = (kind == 65 && body.len() >= 118).then(|| ProfileUnit {
+        length: bytes::f64_at(body, 14).unwrap_or(0.0),
+        start: (bytes::u32_at(body, 70).unwrap_or(0), bytes::f64_at(body, 74).unwrap_or(0.0)),
+        end: (bytes::u32_at(body, 106).unwrap_or(0), bytes::f64_at(body, 110).unwrap_or(0.0)),
+    });
+    Some(Unit { kind, record, position, finish, long, profile })
 }
 
 /// Walks one node, gathering its instances with the path that names them.
