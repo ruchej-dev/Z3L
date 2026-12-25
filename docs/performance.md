@@ -1702,3 +1702,17 @@ single-process run; GPU gates stay paused under ADR 0417). The stored reference 
 all four limits (interior 0.295154, glossy 0.011730, caustic 0.008678, wood 0.001441); the
 32×24@64 spp benchmark probe prints trace 22.7 ms, RMSE 0.295154.
 
+
+### 1.33 Adaptive sampling retirement threshold (Y89)
+
+`RETIRE_RELATIVE_ERROR` moved from 0.01 to 0.12 with the 1.5-sigma bound unchanged
+(`RETIRE_ERROR_BAR = 0.08`). On the Y82 parity scene at 1920×1080, 512 samples, same RTX 5060 Ti,
+Vulkan, dev profile, single process: `--no-retire` took wall 117.4 s / trace 111.4 s, while the
+default retired 74.5 % of pixels to a mean of 349.58 samples/pixel and took wall 103.9 s / trace
+98.06 s (11.5 % less wall, 12.0 % less trace, 31.7 % fewer pixel-samples). The 8-bit mean luminance
+moved 82.361→81.511 (−1.03 %) with PSNR 44.36 dB against the full render; raw linear means stay
+within 1.2 % per channel. At a bar of 0.10 the trace fell to 81.2 s but the mean moved 2.65 % and
+PSNR fell to 39.24 dB, so the 0.08 bar is the measured balance. The opt-in GPU test
+`early_retirement_stops_a_distribution_of_pixels_without_moving_the_picture_mean` (96×72×64
+two-board fixture, single process) reports floor 5 610 / middle 969 / complete 333 pixels, 44.5 %
+samples saved, raw mean +0.05 %, RMSE 2.684 (47.27 dB) against the full render.

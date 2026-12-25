@@ -2358,6 +2358,108 @@ fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
 
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
+fn early_retirement_stops_a_distribution_of_pixels_without_moving_the_picture_mean() {
+    // Y89: on a stochastic fixture the retirement threshold must actually mature pixels at a
+    // range of sample counts, not all at the floor or none at all, and the retired picture's raw
+    // linear mean must stay close to the full no-retire render.
+    let (frame, camera) = two_boards();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure retirement on");
+        return;
+    };
+    let request = Request::new(96, 72, 64).expect("a small noisy request");
+    let render = |retire: bool| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.retire = retire;
+        watch.batch_target = crate::FINAL_BATCH_TARGET;
+        let started = std::time::Instant::now();
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the fixture renders");
+        let elapsed = started.elapsed();
+        let report = tracer.last_batch_report();
+        (accumulation, elapsed, report)
+    };
+    let (retired, retired_time, retired_batches) = render(true);
+    let (full, full_time, full_batches) = render(false);
+    let width = request.width();
+    let height = request.height();
+    let mut floor = 0u32;
+    let mut middle = 0u32;
+    let mut complete = 0u32;
+    let mut total_samples = 0u64;
+    let mut retired_lum = 0.0f64;
+    let mut full_lum = 0.0f64;
+    for y in 0..height {
+        for x in 0..width {
+            let count = retired.sample_count(x, y).expect("a pixel inside the frame");
+            assert!((crate::denoise::MIN_SAMPLES..=request.samples()).contains(&count), "sample count {count}");
+            if count == crate::denoise::MIN_SAMPLES {
+                floor += 1;
+            } else if count == request.samples() {
+                complete += 1;
+            } else {
+                middle += 1;
+            }
+            total_samples += u64::from(count);
+            assert_eq!(
+                full.sample_count(x, y),
+                Some(request.samples()),
+                "no-retire traced every pixel through the whole request"
+            );
+            let retired_pixel = retired.sums()[usize::try_from(y * width + x).expect("index")];
+            let full_pixel = full.sums()[usize::try_from(y * width + x).expect("index")];
+            let retired_mean = [
+                f64::from(retired_pixel[0] / retired_pixel[3]),
+                f64::from(retired_pixel[1] / retired_pixel[3]),
+                f64::from(retired_pixel[2] / retired_pixel[3]),
+            ];
+            let full_mean = [
+                f64::from(full_pixel[0] / full_pixel[3]),
+                f64::from(full_pixel[1] / full_pixel[3]),
+                f64::from(full_pixel[2] / full_pixel[3]),
+            ];
+            retired_lum += luminance_of(retired_mean);
+            full_lum += luminance_of(full_mean);
+        }
+    }
+    let pixels = f64::from(width * height);
+    retired_lum /= pixels;
+    full_lum /= pixels;
+    let saved = 1.0 - total_samples as f64 / (pixels * f64::from(request.samples()));
+    let bias = (retired_lum - full_lum) / full_lum.max(f64::MIN_POSITIVE) * 100.0;
+    println!(
+        "Y89 retirement 96x72x64: floor {floor} middle {middle} complete {complete}; samples saved {:.1}%; \
+         raw mean luminance {retired_lum:.6} vs full {full_lum:.6} ({bias:+.2}%); \
+         time {:.1} ms vs {:.1} ms; batches {} vs {}",
+        saved * 100.0,
+        retired_time.as_secs_f64() * 1000.0,
+        full_time.as_secs_f64() * 1000.0,
+        retired_batches.batches(),
+        full_batches.batches(),
+    );
+    assert!(floor > 0, "at least some smooth pixels retire at the floor");
+    assert!(middle > 0, "and some retire between the floor and the requested count");
+    assert!(saved > 0.10, "retirement actually spends fewer samples: {:.1}% saved", saved * 100.0);
+    assert!(bias.abs() < 2.5, "the picture mean stays within 2.5% of the full render: {bias:+.2}%");
+    let retired_raw = linear_of(&retired);
+    let full_raw = linear_of(&full);
+    let metrics = crate::error_metrics(&retired_raw, &full_raw).expect("same size pictures");
+    println!("Y89 retirement raw RMSE {:.6} (PSNR {:.2} dB) against the full render", metrics.rmse, metrics.psnr);
+    assert!(
+        metrics.rmse / full_lum.max(f64::MIN_POSITIVE) < 0.05,
+        "the early-stopped raw picture stays within 5% of the full render's mean: {:.6} against {:.6}",
+        metrics.rmse,
+        full_lum
+    );
+    assert!(metrics.psnr > 35.0, "and its PSNR against the full render is high: {:.2} dB", metrics.psnr);
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
 fn a_no_retire_render_traces_every_pixel_to_the_full_requested_count() {
     // Y39: the diagnostic switch turns early retirement off. The deterministic white room retires
     // every pixel at the floor under the default; with `retire = false` every pixel must reach the
