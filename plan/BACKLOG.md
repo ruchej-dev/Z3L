@@ -352,6 +352,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    T0 baseline quality and >=90% throughput gate holds for legacy fixtures; render tests and
    cargo xtask ci --changed green.
   `files: crates/scene/src/lib.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,crates/final/src/volume.rs,app/src/scene_build.rs,crates/model/src/light.rs`
+- `[ ]` **Q4** Prototype window: visible refusals, catalogue pickers/defaults, unclassified K3 mechanism support and UI targets
+  Why: Owner tried to add a built-in prototype in the live app and nothing appeared. Live MCP
+   reproduction: the instance command refuses because the active K3 catalogue at
+   ~/.config/z3l/nomenclature/packages/k3 has 5880 records all with class None (52 component
+   'Направляющая…' like 1-4816 and 35 'Петля…' like 1-487, none with class 50.03.02/50.02.01 or
+   property extension; boards start at 1-7897, not the built-in default 1-2). The refusal is
+   drawn at the bottom of the scrollable record form and is not visible, so the click looks
+   like a no-op; the Prototypes window also registers no UI targets for ui_inspect.
+  Shape: Fix prototype instantiation and its window UX. (1) Show the instantiate refusal
+   prominently at the top of the Prototypes window and mirror it in the window status bar so a
+   refused click is never silent. (2) Choose the board and mechanism record from the active
+   catalogue through pickers/defaults instead of typing hardcoded ids: default board is a real
+   board from the active catalogue; mechanism picker lists candidate records from the active
+   catalogue; do not require the built-in ids 1-2/1-305/1-304. (3) Decision for real workshop
+   catalogues: accept a mechanism record without a class when the catalogue carries no classed
+   record for that binding (class check only when the record has a class), and let the built-in
+   drawer/door derive the needed length from a stated card parameter and/or the record's
+   width/extension when 'extension' is absent, so built-ins can be created against the K3
+   unclassified catalogue; keep refusal readable when a record truly has no usable number. (4)
+   Register the Prototypes window controls/rows/fields as UI targets so ui_inspect/ui_action
+   see and operate the window. Add tests with an unclassified K3-like catalogue (no class,
+   width instead of extension) proving built-in drawer and door instantiate or give a visible
+   readable refusal, update surfaces/UI audit, CHANGELOG and plan note.
+  Done: Live/MCP or headless tests prove: clicking Create with the K3-like unclassified
+   catalogue creates the drawer/door prototype from a real catalogue board and mechanism record
+   (or shows a prominent readable refusal at the top and status bar, never silent); board and
+   mechanism are picked from the active catalogue, defaults are valid; class check accepts
+   unclassed catalogue records; the Prototypes window exposes UI targets visible in ui_inspect;
+   existing Q3 tests stay green; cargo xtask ci --changed green.
+  `files: crates/ui/src/prototype_window.rs,app/src/main.rs,crates/engine/src/prototype_cmds.rs,crates/model/src/prototype.rs,crates/ui/src/targets.rs,app/src/main.rs`
 
 ## Bugs
 
