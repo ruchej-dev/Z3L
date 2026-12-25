@@ -66,15 +66,20 @@ is, a product envelope aside), 0022 (a closed container is one object), 0123 (wo
 ## Viewport display styles, shadows, edges, strengths
 
 **Owner:** `crates/ui/src/display.rs` (`shading_*`, `display_strength` , `contact_shadows` , `floor_opacity` ), `crates/scene/src/lib.rs` (`ShadingStyle`,
-`ContactShadows` , `Grid::ink_strength` , `SceneFrame::edge_strength` , `SceneFrame::floor_opacity` ), `crates/render/src/lib.rs` (`ViewSpec::shadows`,
-`shadow_uniform` , `sanitize_opacity` ), `crates/render/src/geometry.rs` (`grid_vertices`, `edge_ink` ), `crates/render/src/pipelines.rs`
+`ShadingStyle::Simple`, `ContactShadows` , `Grid::ink_strength` , `SceneFrame::edge_strength` , `SceneFrame::floor_opacity` ), `crates/render/src/lib.rs` (`ViewSpec::shadows`,
+`ViewSpec::flat` , `CameraUniform::flat` , `shadow_uniform` , `sanitize_opacity` ), `crates/render/src/scene.wgsl` (`flat_encode`, `board_of`, `fs_mesh_source`),
+`crates/render/src/geometry.rs` (`grid_vertices`, `edge_ink` ), `crates/render/src/pipelines.rs`
 (`create_line_pipeline`, `floor_depth_state` , `floor_target` ), `app/src/view_layout.rs` (`Leaf::style`, `Leaf::shadows` ), `app/src/document.rs`
-(`Display`)
+(`Display`), `assets/icons/view/simple.svg`
 
 **Decisions:** ADR 0059, 0070, 0071, 0087, 0142, 0144; the style and the shadow switch are the view's, the three display strengths (grid, outlines, shadow) and the floor's
 opacity are workspace values read at draw time and edited in Settings › View under one *Reset display*, while the shadow's per-view switch is the ribbon's
 cell (U63, U64, U107, U108, U109, U110, X64); the outline ink is black on both variants, and the plate is blended after the opaque bodies with no depth
-write, so it tints a part under the floor and keeps its shadow
+write, so it tints a part under the floor and keeps its shadow; Y93 adds `ShadingStyle::Simple` as the explicit simple view mode in the
+six-entry style list (cluster popover and Settings combo, `simple` icon) and resolves `ViewSpec::flat` when the style is `Simple` or the
+view's shadow switch is off: the shader writes the clamped sRGB base albedo plus emission with no lighting, specular, shadow map, ground
+shadow, AO or tone curve, and the AO pass is skipped for that view while a frame of only flat views rebuilds neither shadow map nor
+ground mask; both switches stay per-leaf view state with no document revision or undo
 
 ## Assistant panel (`Ctrl+J`)
 

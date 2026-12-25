@@ -17,6 +17,7 @@ pub const fn shading_caption(style: ShadingStyle, lang: Lang) -> &'static str {
     match style {
         ShadingStyle::ShadedWithEdges => Message::ShadingEdgesCaption,
         ShadingStyle::Shaded => Message::ShadingShadedCaption,
+        ShadingStyle::Simple => Message::ShadingSimpleCaption,
         ShadingStyle::Wireframe => Message::ShadingWireCaption,
         ShadingStyle::ShadedWithHiddenEdges => Message::ShadingHiddenCaption,
         ShadingStyle::Translucent => Message::ShadingGhostCaption,
@@ -32,6 +33,7 @@ pub const fn shading_message(style: ShadingStyle) -> Message {
     match style {
         ShadingStyle::ShadedWithEdges => Message::ShadingShadedWithEdges,
         ShadingStyle::Shaded => Message::ShadingShaded,
+        ShadingStyle::Simple => Message::ShadingSimple,
         ShadingStyle::Wireframe => Message::ShadingWireframe,
         ShadingStyle::ShadedWithHiddenEdges => Message::ShadingHiddenEdges,
         ShadingStyle::Translucent => Message::ShadingTranslucent,
@@ -48,6 +50,7 @@ pub const fn shading_icon(style: ShadingStyle) -> icons::Icon {
     match style {
         ShadingStyle::ShadedWithEdges => icons::view::SHADED_EDGES,
         ShadingStyle::Shaded => icons::view::SHADED,
+        ShadingStyle::Simple => icons::view::SIMPLE,
         ShadingStyle::Wireframe => icons::view::WIREFRAME,
         ShadingStyle::ShadedWithHiddenEdges => icons::view::XRAY,
         ShadingStyle::Translucent => icons::view::TRANSLUCENT,

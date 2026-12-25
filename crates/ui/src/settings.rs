@@ -4042,6 +4042,21 @@ mod tests {
     }
 
     #[test]
+    fn the_simple_view_style_round_trips_through_the_workspace_file() {
+        // Y93: the explicit simple view mode persists in the workspace's viewport style, under the
+        // snake_case name the enum serialises.
+        let mut settings = Settings::default();
+        settings.viewport.style = ShadingStyle::Simple;
+        let text = settings.to_json().expect("the settings serialise");
+        assert!(text.contains("\"simple\""), "the workspace file stores the style by name: {text}");
+        let restored = Settings::from_json(&text).expect("the workspace parses");
+        assert_eq!(restored.viewport.style, ShadingStyle::Simple);
+        let old =
+            Settings::from_json(r#"{"version":1,"viewport":{"style":"wireframe"}}"#).expect("an older style parses");
+        assert_eq!(old.viewport.style, ShadingStyle::Wireframe, "the existing style names still work");
+    }
+
+    #[test]
     fn the_roll_step_defaults_to_one_and_is_clamped_to_the_ring_range() {
         assert_eq!(ViewportSettings::default().roll_step_degrees, 1);
         let json = r#"{"version":1,"viewport":{"roll_step_degrees":100}}"#;

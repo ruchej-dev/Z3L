@@ -42,6 +42,9 @@ struct Camera {
     // x = 0 for the Narkowicz ACES fit (`final::look::Curve::Filmic`), 1 for the AgX-like curve
     // (`Curve::Agx`); the rest is unused (Y80)
     tone: vec4<f32>,
+    // x = 1 for the simple flat view (no lighting, shadow map, ground shadow, AO or tone curve),
+    // 0 for the lit view; the rest is unused (Y93)
+    flat: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -322,7 +325,14 @@ fn board_of(
     emission: vec4<f32>,
     uv: vec2<f32>,
 ) -> vec3<f32> {
-    let rgb = display_encode(shade_surface(normal, front_facing, world_position, color, emission));
+    var rgb: vec3<f32>;
+    if (camera.flat.x > 0.5) {
+        // The simple flat view writes the base colour itself: no lamps, specular, shadow map or
+        // tone curve can darken or shift it (Y93).
+        rgb = flat_encode(color.rgb + emission_of(emission));
+    } else {
+        rgb = display_encode(shade_surface(normal, front_facing, world_position, color, emission));
+    }
     let guide = decor_tiling(uv) * camera.decor_grid.x * decor_layer.x;
     return mix(rgb, camera.decor_grid_ink.rgb, guide * camera.decor_grid_ink.a);
 }
@@ -428,6 +438,13 @@ fn display_encode(rgb: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(srgb_encode(mapped.x), srgb_encode(mapped.y), srgb_encode(mapped.z));
 }
 
+// The simple flat view's output: the base albedo (with its decor) and emission written through the
+// sRGB transfer alone, with no filmic/AgX curve and no dependence on the view's tone setting (Y93).
+fn flat_encode(albedo: vec3<f32>) -> vec3<f32> {
+    let base = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec3<f32>(srgb_encode(base.x), srgb_encode(base.y), srgb_encode(base.z));
+}
+
 @fragment
 fn fs_mesh(fragment: MeshIn) -> @location(0) vec4<f32> {
     let color = vec4<f32>(albedo_of(fragment.color, fragment.uv), fragment.color.a);
@@ -461,7 +478,14 @@ fn fs_mesh_source(fragment: MeshIn) -> @location(0) vec4<f32> {
     if (!fragment.front_facing) {
         discard;
     }
-    return vec4<f32>(display_encode(albedo_of(fragment.color, fragment.uv)), fragment.color.a);
+    let albedo = albedo_of(fragment.color, fragment.uv);
+    var rgb: vec3<f32>;
+    if (camera.flat.x > 0.5) {
+        rgb = flat_encode(albedo);
+    } else {
+        rgb = display_encode(albedo);
+    }
+    return vec4<f32>(rgb, fragment.color.a);
 }
 
 struct LineOut {

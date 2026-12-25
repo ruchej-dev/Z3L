@@ -5105,6 +5105,44 @@ fn the_shadow_is_per_view_and_the_view_tab_carries_both_controls() {
 }
 
 #[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/flat-view-*.png"]
+fn the_simple_view_mode_is_flat_in_both_themes() {
+    // Y93: the Simple style draws every face in its flat base colour in both themes, with no
+    // lighting, shadow, ambient occlusion or tone curve; the cluster cell names the mode.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("flat-view-{name}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.viewport.style = ui::display::ShadingStyle::Simple;
+        let session = crate::scene_build::demo_session().expect("the sample session builds");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("flat-view-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the {name} Simple view is in {}", path.display());
+    }
+}
+
+#[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/band-*.png"]
 fn the_rubber_band_is_painted_offscreen_in_both_themes() {
     let render_state = match render_state() {

@@ -10057,11 +10057,13 @@ impl Document {
         open_product_card
     }
 
-    /// Turns the ground shadow of the active view on or off (U107).
+    /// Turns the ground shadow and flat view of the active view on or off (U107, Y93).
     ///
     /// The switch is the view's, so the neighbour keeps drawing what it drew; the frame's fallback
     /// follows the active leaf and the per-view specs are built from each leaf at draw time, so the
-    /// change costs no upload.
+    /// change costs no upload. With the switch off the view draws flat base colours (no lighting,
+    /// shadow, ambient occlusion or tone curve), as [`render::ViewSpec::flat`] derives; the leaf
+    /// keeps its chosen display style for when the switch returns on.
     pub(crate) fn toggle_shadows(&mut self) {
         self.layout.toggle_active_shadows();
         self.layout.apply_frame_display(&mut self.scene);
@@ -10111,6 +10113,8 @@ impl Document {
                     region: view_region(area, *view_rect, points_per_pixel),
                     shading: leaf.style(),
                     shadows: ui::display::contact_shadows(shadow_strength, leaf.shadows()),
+                    // The style and the shadow switch travel whole; the renderer derives the flat
+                    // view from `Simple` or an off shadow switch (Y93).
                     decor_grid: leaf.decor_grid().then(|| {
                         render::DecorGrid::new(
                             ui::theme::DECOR_GRID_STROKE * points_per_pixel,
@@ -11567,13 +11571,34 @@ mod tests {
         document.toggle_shadows();
         assert!(!document.layout.leaf(first).expect("first").shadows(), "the active view lost its shadow");
         assert!(document.layout.leaf(second).expect("second").shadows(), "its neighbour still draws one");
+        assert_eq!(
+            document.layout.leaf(first).expect("first").style(),
+            ui::display::ShadingStyle::default(),
+            "Shadows off never rewrites the display style"
+        );
         assert!(!document.frame().contact_shadows.visible, "the frame's fallback follows the active view");
         assert!(document.frame().contact_shadows.strength > 0.0, "the switch never rewrites the intensity");
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert_eq!(specs.len(), 2);
+        assert!(specs[0].flat(), "Shadows off makes the active view flat (Y93)");
+        assert!(!specs[1].flat(), "the neighbour with its shadow switch on stays lit");
 
         document.layout.set_active(second);
         document.toggle_shadows();
         assert!(!document.layout.leaf(second).expect("second").shadows());
         assert_eq!(document.session.project().revision(), revision, "a view switch is never an edit");
+
+        // The Simple view mode is its own per-view style and makes the view flat with the shadow
+        // switch still on, while another leaf keeps the lit style.
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert!(specs.iter().all(|spec| spec.flat()), "both leaves lost their shadows");
+        document.toggle_shadows();
+        document.layout.set_active(first);
+        document.layout.set_active_style(ui::display::ShadingStyle::Simple);
+        let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
+        assert!(specs[0].flat(), "the Simple style is flat with its shadow switch on");
+        assert!(!specs[1].flat(), "the neighbour keeps its lit view");
+        assert_eq!(document.session.project().revision(), revision, "a style change is never an edit");
     }
 
     #[test]
