@@ -88,6 +88,14 @@ pub(crate) struct MeshVertex {
     pub(crate) color: [f32; 4],
 }
 
+/// One depth-tested marker vertex in clip space, with its gamma-space ink.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct MarkerVertex {
+    pub(crate) clip_position: [f32; 4],
+    pub(crate) color: [f32; 4],
+}
+
 /// One triangle vertex: a [`MeshVertex`], the texture coordinate its decor is read at and the
 /// emission its surface carries.
 ///

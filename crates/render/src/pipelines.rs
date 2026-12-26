@@ -23,7 +23,7 @@ use scene::ShadingStyle;
 
 use crate::{
     COLOR_FORMAT, DEPTH_FORMAT, SHADOW_FORMAT,
-    geometry::{FaceVertex, MeshVertex},
+    geometry::{FaceVertex, MarkerVertex, MeshVertex},
 };
 
 /// The multisample state of every pipeline that draws into the scene target.
@@ -75,6 +75,17 @@ pub(crate) fn face_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
         array_stride: std::mem::size_of::<FaceVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &FACE_VERTEX_ATTRIBUTES,
+    }
+}
+
+const MARKER_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+
+/// The vertex layout of a depth-tested scene marker: a clip-space position and its ink.
+pub(crate) fn marker_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<MarkerVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &MARKER_VERTEX_ATTRIBUTES,
     }
 }
 
@@ -239,6 +250,47 @@ pub(crate) fn create_line_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_line"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: std::slice::from_ref(&face_target(Some(wgpu::BlendState::ALPHA_BLENDING))),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// One depth-tested marker pipeline: screen-widened scene marks drawn over the depth-tested image.
+///
+/// The vertices are already in clip space and the fragments carry their gamma-space ink; the pass
+/// tests depth and writes none, so a mark behind a body stays hidden while a visible one draws over
+/// the surface it marks.
+pub(crate) fn create_marker_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Z3L marker pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_marker"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(marker_vertex_layout())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(line_depth_state()),
+        multisample: scene_multisample(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_marker"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: std::slice::from_ref(&face_target(Some(wgpu::BlendState::ALPHA_BLENDING))),
         }),

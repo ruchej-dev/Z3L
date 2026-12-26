@@ -18,13 +18,12 @@
 use std::collections::HashSet;
 
 use eframe::egui;
-use egui::{Pos2, Ui};
+use egui::Pos2;
 use geom::DVec3;
 use model::Id;
 use scene::{Camera, ProductEnvelope, ProductEnvelopeState};
-use ui::theme;
 
-use crate::gizmo_math::{Preview, screen_point};
+use crate::gizmo_math::{Preview, plane_point, screen_point};
 use crate::scene_build::LevelBounds;
 
 /// An arm takes a fifth of the shortest box edge that meets its corner.
@@ -120,26 +119,36 @@ fn envelope_corners(envelope: &ProductEnvelope) -> [DVec3; 8] {
     corners
 }
 
-/// Paints the brackets of the open levels for one view and returns what it drew.
+/// The depth-tested marker segments of the open levels' brackets for one view.
 ///
-/// `viewport` is that view's own rectangle: a split layout paints one set of brackets per view, with
-/// that view's camera, so a bracket lands where the pass under it drew the model.
-pub(crate) fn show(ui: &Ui, viewport: egui::Rect, camera: Camera, boxes: &OpenBoxes) -> Vec<Bracket> {
-    let brackets = brackets(camera, viewport, boxes);
-    let stroke = egui::Stroke::new(theme::HELPER_OPEN_STROKE, theme::helper(ui));
-    let painter = ui.painter().with_clip_rect(viewport);
-    for bracket in &brackets {
+/// The bracket arms keep their screen-space share and clamps, then each screen arm is unprojected
+/// onto the plane through its world corner facing the camera, so the renderer draws and depth-tests
+/// the marks the same function used to paint over the image.
+pub(crate) fn marker_segments(camera: Camera, viewport: egui::Rect, boxes: &OpenBoxes) -> Vec<(DVec3, DVec3)> {
+    let mut segments = Vec::new();
+    for (bracket, corner) in bracket_entries(camera, viewport, boxes) {
         for end in bracket.arms {
-            painter.line_segment([bracket.corner, end], stroke);
+            if end.distance(bracket.corner) < f32::EPSILON {
+                continue;
+            }
+            let Some(world_end) = plane_point(end, viewport, camera, corner, camera.forward()) else {
+                continue;
+            };
+            segments.push((corner, world_end));
         }
     }
-    brackets
+    segments
 }
 
 /// The brackets of every box, projected through `camera` into `viewport`.
 ///
 /// A corner behind the camera draws nothing, exactly like a camera or light glyph that is behind it.
-fn brackets(camera: Camera, viewport: egui::Rect, boxes: &OpenBoxes) -> Vec<Bracket> {
+pub(crate) fn brackets(camera: Camera, viewport: egui::Rect, boxes: &OpenBoxes) -> Vec<Bracket> {
+    bracket_entries(camera, viewport, boxes).into_iter().map(|(bracket, _)| bracket).collect()
+}
+
+/// Each screen bracket with the world corner it belongs to.
+fn bracket_entries(camera: Camera, viewport: egui::Rect, boxes: &OpenBoxes) -> Vec<(Bracket, DVec3)> {
     let mut brackets = Vec::new();
     for corners in &boxes.0 {
         for (index, corner) in corners.iter().enumerate() {
@@ -172,7 +181,7 @@ fn brackets(camera: Camera, viewport: egui::Rect, boxes: &OpenBoxes) -> Vec<Brac
                 Some(end) if end.distance(centre) >= EDGE_MIN => centre + (end - centre).normalized() * length,
                 _ => centre,
             });
-            brackets.push(Bracket { corner: centre, arms, length });
+            brackets.push((Bracket { corner: centre, arms, length }, *corner));
         }
     }
     brackets
@@ -326,31 +335,19 @@ mod tests {
     }
 
     #[test]
-    fn every_arm_takes_the_guide_ink_at_the_open_level_width() {
-        // ADR 0111: a guide takes the one amber and one of the three widths, so a bracket invents
-        // neither and a colour literal never appears in this module.
+    fn every_arm_becomes_one_world_marker_segment() {
+        // Brackets are depth-tested marker geometry now: three arms on each of the eight corners,
+        // each ending on the corner's world plane facing the view.
         let camera = camera(2000.0);
         let boxes = one_box();
-        let ctx = egui::Context::default();
-        let mut ink = egui::Color32::TRANSPARENT;
-        let mut drawn = Vec::new();
-        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            ink = theme::helper(ui);
-            drawn = show(ui, viewport(), camera, &boxes);
-        });
-        let strokes: Vec<egui::Stroke> = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::LineSegment { stroke, .. } => Some(*stroke),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(strokes.len(), drawn.len() * 3, "three arms on every one of the eight corners");
-        for stroke in strokes {
-            assert_eq!(stroke.color, ink, "the bracket is the guide ink");
-            assert_eq!(stroke.width, theme::HELPER_OPEN_STROKE, "at the width of the open level (U83)");
+        let segments = marker_segments(camera, viewport(), &boxes);
+        assert_eq!(segments.len(), 24, "three arms on every one of the eight corners");
+        for (from, to) in segments {
+            assert!(from.is_finite() && to.is_finite(), "the marker endpoints are finite");
+            let on_screen = screen_point(camera, viewport(), from).expect("corner projects");
+            let end_screen = screen_point(camera, viewport(), to).expect("arm end projects");
+            assert!((end_screen - on_screen).length() > 0.1, "the arm has visible length");
         }
-        output.drop_without_applying_deltas();
+        assert!(marker_segments(camera, viewport(), &OpenBoxes(Vec::new())).is_empty());
     }
 }

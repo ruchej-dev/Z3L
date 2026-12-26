@@ -808,6 +808,9 @@ fn evaluate_eye(
         frame.lighting = lighting;
     }
     add_light_panes(&mut frame, project, flags);
+    if camera_size_mm.is_some() {
+        add_light_glyphs(&mut frame, project, flags);
+    }
     attach_portals(&mut frame);
     Ok(EvaluatedScene { frame, bounds: scene_bounds, levels, failures })
 }
@@ -1044,6 +1047,78 @@ fn add_light_panes(frame: &mut SceneFrame, project: &Project, flags: &ViewFlags)
         let ring: Arc<[DVec3]> =
             Arc::from(corners.iter().chain(corners.first()).map(|[x, y]| DVec3::new(*x, *y, 0.0)).collect::<Vec<_>>());
         frame.polylines.push(Polyline::in_ink(id, ring, transform));
+    }
+}
+
+/// The gamma-space ink of an authored light's wire glyph, the same amber the old screen-space
+/// icon wore.
+pub(crate) const LIGHT_GLYPH_COLOR: [f32; 4] = [1.0, 198.0 / 255.0, 92.0 / 255.0, 1.0];
+
+/// The fixed world size of an authored light's glyph, in millimetres, so zooming the viewport
+/// grows and recedes it like the camera figure instead of holding one screen size.
+pub(crate) const LIGHT_GLYPH_SIZE_MM: f64 = 200.0;
+
+/// The local-space wire chains and optional direction tip of an authored light's glyph.
+///
+/// Every light wears a three-plane star so it reads from any view angle; a sun, a window and a spot
+/// also wear a dashed arrow along the local `-Z` they emit along, so their rotation is readable
+/// (the old screen-space glyph's shape, now depth-tested world geometry). A point light radiates
+/// everywhere and has no arrow.
+pub(crate) fn light_wire(kind: LightKind) -> (Vec<Vec<DVec3>>, Option<DVec3>) {
+    let size = LIGHT_GLYPH_SIZE_MM;
+    let inner = size * (8.0 / 30.0);
+    let outer = size * (12.0 / 30.0);
+    let mut chains = Vec::new();
+    let planes = [(DVec3::X, DVec3::Y), (DVec3::X, DVec3::Z), (DVec3::Y, DVec3::Z)];
+    for (u, v) in planes {
+        for step in 0..8 {
+            let angle = std::f64::consts::TAU * (step as f64) / 8.0;
+            let direction = u * angle.cos() + v * angle.sin();
+            chains.push(vec![direction * inner, direction * outer]);
+        }
+    }
+    let tip_local = match kind {
+        LightKind::Point => None,
+        LightKind::Sun | LightKind::Area | LightKind::Spot => {
+            let tip = -DVec3::Z * size;
+            let start = -DVec3::Z * (outer + size * 0.1);
+            let cycle = size * 0.08;
+            let dash = cycle * 0.55;
+            let delta = tip - start;
+            let length = delta.length();
+            if length > f64::EPSILON {
+                let direction = delta / length;
+                let mut along = 0.0;
+                while along < length {
+                    let dash_end = (along + dash).min(length);
+                    chains.push(vec![start + direction * along, start + direction * dash_end]);
+                    along += cycle;
+                }
+            }
+            let base = tip + DVec3::Z * (size * 0.2);
+            let half = size * 0.1;
+            chains.push(vec![tip, base + DVec3::X * half]);
+            chains.push(vec![tip, base - DVec3::X * half]);
+            Some(tip)
+        }
+    };
+    (chains, tip_local)
+}
+
+/// Draws every authored light's glyph as depth-tested frame polylines, so geometry in front hides
+/// it. Hidden lights draw nothing; the final render passes no viewport camera size and omits them.
+fn add_light_glyphs(frame: &mut SceneFrame, project: &Project, flags: &ViewFlags) {
+    for id in project.query(&NodeQuery::any().with_kind(StructuralKind::Light)) {
+        let Some(light) = project.light(id) else { continue };
+        if flags.hides(project, id) {
+            continue;
+        }
+        let Some(world) = project.world_placement(id) else { continue };
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let (chains, _) = light_wire(light.kind());
+        for chain in chains {
+            frame.polylines.push(Polyline::new(id, Arc::from(chain), transform, LIGHT_GLYPH_COLOR));
+        }
     }
 }
 
@@ -3512,6 +3587,67 @@ mod tests {
     }
 
     #[test]
+    fn an_authored_light_draws_depth_tested_glyph_lines_and_follows_a_preview() {
+        // X188: a light's glyph is frame polyline geometry, drawn depth-tested in the source pass like
+        // the camera figure, so a wall in front of it hides it; it is omitted from the final render,
+        // hidden with its node, and moves with the frame's drag preview.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let sun = project
+            .add_light(
+                root,
+                "Sun",
+                Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY).expect("placement"),
+                LightSpec::sun([1.0; 3], 1.0),
+            )
+            .expect("sun");
+        let point =
+            project.add_light(root, "Fill", Placement::IDENTITY, LightSpec::point([1.0; 3], 1.0)).expect("point light");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let frame =
+            evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials, Some(200.0))
+                .expect("the scene evaluates");
+        let sun_lines: Vec<&Polyline> = frame.frame.polylines().iter().filter(|line| line.id == sun).collect();
+        let point_lines: Vec<&Polyline> = frame.frame.polylines().iter().filter(|line| line.id == point).collect();
+        assert!(sun_lines.len() > point_lines.len(), "a sun adds its dashed direction arrow to the star");
+        assert!(!point_lines.is_empty(), "a point light draws its star");
+        assert!(
+            sun_lines.iter().chain(point_lines.iter()).all(|line| line.color == Some(LIGHT_GLYPH_COLOR)),
+            "the glyph wears the light ink"
+        );
+        let moved = frame.frame.with_world_translation(&[sun], DVec3::new(50.0, 0.0, 0.0));
+        let moved_lines: Vec<&Polyline> = moved.polylines().iter().filter(|line| line.id == sun).collect();
+        assert_eq!(moved_lines.len(), sun_lines.len());
+        for (before, after) in sun_lines.iter().zip(moved_lines.iter()) {
+            let a = before.world_transform.transform_point3(before.points[0]);
+            let b = after.world_transform.transform_point3(after.points[0]);
+            assert!((b - (a + DVec3::new(50.0, 0.0, 0.0))).length() < 1.0e-6, "the glyph follows the preview");
+        }
+        let mut flags = ViewFlags::default();
+        flags.set_hidden(sun, true);
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let hidden = evaluate_with(&mut cache, &mut kernel, &session, &flags, None, materials, Some(200.0))
+            .expect("the hidden-light frame evaluates");
+        assert!(
+            hidden.frame.polylines().iter().all(|line| line.id != sun),
+            "a hidden light draws no glyph and takes no click"
+        );
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let render = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials, None)
+            .expect("the final render frame evaluates");
+        assert!(
+            render.frame.polylines().iter().all(|line| line.id != sun && line.id != point),
+            "the final render omits the viewport glyphs"
+        );
+    }
+
+    #[test]
     fn the_camera_wireframe_is_a_pyramid_with_a_flat_up_triangle() {
         let chains = Evaluation::camera_wire(200.0, 16.0 / 9.0);
         assert_eq!(chains.len(), 6, "the lens outline, four pyramid edges and the up marker");
@@ -3995,7 +4131,8 @@ mod tests {
         // A click on the pane's face reaches the board behind it: a source is drawn over the scene
         // and is not a solid, so it neither answers a click nor hides what stands behind it (X157).
         // The light is selected by its own glyph or its outline, never by clicking the whole pane.
-        let eye = DVec3::new(0.0, 500.0, 3_000.0);
+        // A ray inside the pane away from the light's own glyph lines (X188) meets the board behind.
+        let eye = DVec3::new(300.0, 500.0, 3_000.0);
         let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray at the pane");
         assert_eq!(frame.pick_surface(ray, 1_000.0), Some(id(2).expect("id")), "the board behind the pane is picked");
         // A ray past the face's edge meets something else, or nothing: the pane is its own rectangle.
