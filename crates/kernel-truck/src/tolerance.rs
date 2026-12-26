@@ -74,6 +74,34 @@ impl TolerancePolicy {
         }
     }
 
+    /// Builds the cleanup policy of one solid from its own bounds.
+    pub(crate) fn for_solid(solid: &tm::Solid) -> Self {
+        let stats = SolidBounds::of(solid);
+        let coordinate = stats.magnitude();
+        let feature = stats.smallest_extent().max(MIN_BOOLEAN_TOLERANCE);
+        let mut policy = Self::from_metrics(coordinate, feature);
+        // Face cleanup needs a far tighter plane test than the boolean's own tolerance: two truly
+        // coplanar faces agree to floating noise, while a curved faceted surface (a grown sphere's
+        // rings) is only nearly coplanar and must stay faceted. The distance stays two thousand
+        // times below the document's micrometre resolution.
+        policy.coplanar_distance = (coordinate * 1.0e-9).clamp(1.0e-9, 1.0e-4);
+        policy.coplanar_angle = 1.0e-9;
+        policy.target_bounds = stats;
+        policy.tool_bounds = stats;
+        policy
+    }
+
+    /// Builds the cleanup policy of one boolean result.
+    ///
+    /// A boolean that touched coplanar faces leaves the tool expanded by `perturbation`; its planar
+    /// pieces stand beside the target's within that nudge and must still merge into one face. The
+    /// distance stays far below the document's micrometre resolution.
+    pub(crate) fn for_boolean_result(solid: &tm::Solid) -> Self {
+        let mut policy = Self::for_solid(solid);
+        policy.coplanar_distance = policy.coplanar_distance.max(policy.boolean).max(policy.perturbation * 2.0);
+        policy
+    }
+
     /// Effective tessellation deflection for a requested one and the coordinate magnitude.
     pub(crate) fn tessellation(deflection: f64, coordinate: f64) -> f64 {
         let floor = (coordinate.max(1.0) * 1.0e-9).max(MIN_TESSELLATION_TOLERANCE);
