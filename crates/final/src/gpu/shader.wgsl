@@ -205,6 +205,7 @@ struct Uniform {
     denoise: vec4<f32>,
     // xyz: the key light's irradiance; w: one when it exists.
     key: vec4<f32>,
+    // xyz: unit direction towards the key; w: the sun's angular diameter in radians (0 = delta, Y98).
     key_direction: vec4<f32>,
     point_position: array<vec4<f32>, 8>,
     // rgb: linear colour; a: radiant power in watts.
@@ -3524,6 +3525,53 @@ fn sample_spot_direction(direction: vec3<f32>, half_angle: f32, u: vec2<f32>) ->
     return to_world(frame, vec3<f32>(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta));
 }
 
+// A uniform point on the unit sphere (Y98), the shader's mirror of `light::sample_sphere`.
+fn sample_sphere_point(u: vec2<f32>) -> vec3<f32> {
+    let z = 1.0 - 2.0 * clamp(u.x, 0.0, 1.0);
+    let radius = sqrt(max(1.0 - z * z, 0.0));
+    let phi = 2.0 * PI * clamp(u.y, 0.0, 1.0);
+    return vec3<f32>(radius * cos(phi), radius * sin(phi), z);
+}
+
+// The solid angle of a cone with half-angle `half_angle`, in steradians (Y98). Computed from
+// sin^2(half/2) so a small sun angle does not lose its precision to 1 - cos.
+fn cone_solid_angle(half_angle: f32) -> f32 {
+    if (!(half_angle > 0.0) || half_angle > PI) {
+        return 0.0;
+    }
+    let sine = sin(0.5 * half_angle);
+    return 4.0 * PI * sine * sine;
+}
+
+// The radiance scale of a uniform cone whose irradiance along the axis is one (Y98).
+fn cone_radiance_scale(half_angle: f32) -> f32 {
+    if (!(half_angle > 0.0) || half_angle > PI) {
+        return 0.0;
+    }
+    let sine = sin(half_angle);
+    let squared = sine * sine;
+    if (!(squared > 0.0)) {
+        return 0.0;
+    }
+    return 1.0 / (PI * squared);
+}
+
+// One uniform direction inside a cone around `axis`, uniform in solid angle (Y98).
+fn sample_cone_direction(axis: vec3<f32>, half_angle: f32, u: vec2<f32>) -> vec3<f32> {
+    let unit_axis = safe_normalize(axis);
+    if (!(dot(unit_axis, unit_axis) > 0.5) || !(half_angle > 0.0)) {
+        return unit_axis;
+    }
+    let clamped = min(half_angle, PI);
+    let sine_half = sin(0.5 * clamped);
+    let t = clamp(u.x, 0.0, 1.0) * 2.0 * sine_half * sine_half;
+    let cos_theta = 1.0 - t;
+    let sin_theta = sqrt(max(t * (2.0 - t), 0.0));
+    let phi = 2.0 * PI * clamp(u.y, 0.0, 1.0);
+    let frame = frame_of(unit_axis);
+    return safe_normalize(to_world(frame, vec3<f32>(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta)));
+}
+
 fn area_ies_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
     if (index >= 4u) {
         return 1.0;
@@ -4240,9 +4288,34 @@ fn key_light_term(
     geometric: vec3<f32>,
     hit_distance: f32,
     probability: f32,
+    size_uv: vec2<f32>,
 ) -> vec3<f32> {
     if (!(camera.key.w > 0.5) || !(probability > 0.0)) {
         return vec3<f32>(0.0);
+    }
+    if (camera.key_direction.w > 0.0) {
+        let half_angle = 0.5 * min(camera.key_direction.w, PI);
+        let axis = safe_normalize(camera.key_direction.xyz);
+        let direction = sample_cone_direction(axis, half_angle, size_uv);
+        let local = to_local(frame, direction);
+        if (!(local.z > 0.0)) {
+            return vec3<f32>(0.0);
+        }
+        let omega = cone_solid_angle(half_angle);
+        if (!(omega > 0.0)) {
+            return vec3<f32>(0.0);
+        }
+        let light_pdf = probability / omega;
+        if (!(light_pdf > 0.0)) {
+            return vec3<f32>(0.0);
+        }
+        let value = bsdf_eval(material, wo, local, inside);
+        let origin = position + surface_offset(geometric, hit_distance);
+        let through = visibility(origin, direction, 1.0e7, inside, medium_absorption(material, inside));
+        let bsdf_density = bsdf_pdf(material, wo, local, inside);
+        let mis = select(balance(light_pdf, bsdf_density), 1.0, direct_only(material));
+        let radiance_scale = cone_radiance_scale(half_angle);
+        return value * through * local.z * spectral_colour(camera.key.xyz) * radiance_scale * mis / light_pdf;
     }
     let local = to_local(frame, camera.key_direction.xyz);
     if (!(local.z > 0.0)) {
@@ -4265,11 +4338,17 @@ fn point_light_term(
     inside: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
+    size_uv: vec2<f32>,
 ) -> vec3<f32> {
     if (picked >= camera.counts.w || !(probability > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let to_light = camera.point_position[picked].xyz - position;
+    let radius = max(camera.point_spot[picked].z, 0.0);
+    var light_position = camera.point_position[picked].xyz;
+    if (radius > 0.0) {
+        light_position = light_position + sample_sphere_point(size_uv) * radius;
+    }
+    let to_light = light_position - position;
     let distance_squared = dot(to_light, to_light);
     if (!(distance_squared > 0.0)) {
         return vec3<f32>(0.0);
@@ -4519,6 +4598,7 @@ fn direct_light(
     wo: vec3<f32>,
     position: vec3<f32>,
     source_u: f32,
+    size_uv: vec2<f32>,
     area_uv: vec2<f32>,
     portal_pick: f32,
     portal_uv: vec2<f32>,
@@ -4546,6 +4626,7 @@ fn direct_light(
             geometric,
             hit_distance,
             choice.probability,
+            size_uv,
         );
         return DirectLight(term, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), camera.mix.y);
     }
@@ -4560,6 +4641,7 @@ fn direct_light(
             inside,
             geometric,
             hit_distance,
+            size_uv,
         );
         let channel = camera.point_mix[choice.index / 4u][choice.index % 4u];
         return DirectLight(vec3<f32>(0.0), term, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), channel);
@@ -5342,7 +5424,12 @@ fn reservoir_target(
         if (!(share > 0.0) || !(source > 0.0)) {
             return zero;
         }
-        let to_light = camera.point_position[index].xyz - position;
+        let radius = max(camera.point_spot[index].z, 0.0);
+        var light_position = camera.point_position[index].xyz;
+        if (radius > 0.0) {
+            light_position = light_position + sample_sphere_point(uv) * radius;
+        }
+        let to_light = light_position - position;
         let distance_squared = dot(to_light, to_light);
         if (!(distance_squared > 0.0)) {
             return zero;
@@ -5408,7 +5495,8 @@ fn reservoir_candidate(position: vec3<f32>, class_u: f32, pick_u: f32, uv: vec2<
         if (picked == NO_LIGHT || picked >= camera.counts.w) {
             return invalid;
         }
-        return ReservoirCandidate(picked + 1u, vec2<f32>(0.0));
+        let point_uv = select(vec2<f32>(0.0), uv, camera.point_spot[picked].z > 0.0);
+        return ReservoirCandidate(picked + 1u, point_uv);
     }
     let picked = pick_area_light(vec2<f32>(pick_u, 0.0));
     if (picked == NO_LIGHT || picked >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
@@ -5650,7 +5738,16 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     if (class_u < c_key && p_key > 0.0) {
         let u = sample_pair(1u, index, seed) * 2.0 - vec2<f32>(1.0);
         origin = camera.photon_key_origin.xyz + camera.photon_key_u.xyz * u.x + camera.photon_key_v.xyz * u.y;
-        direction = -camera.key_direction.xyz;
+        var key_travel = -camera.key_direction.xyz;
+        if (camera.key_direction.w > 0.0) {
+            let cone_u = sample_pair(2u, index, seed);
+            key_travel = sample_cone_direction(
+                safe_normalize(key_travel),
+                0.5 * min(camera.key_direction.w, PI),
+                cone_u,
+            );
+        }
+        direction = key_travel;
         flux = camera.key.xyz * (camera.photon_weights.w / (total * p_key));
         valid = true;
     } else if (class_u < c_area && p_area > 0.0) {
@@ -5675,7 +5772,13 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
         if (picked != NO_LIGHT && picked < camera.counts.w) {
             let share = point_share(picked);
             if (share > 0.0) {
-                origin = camera.point_position[picked].xyz;
+                var point_origin = camera.point_position[picked].xyz;
+                let radius = max(camera.point_spot[picked].z, 0.0);
+                if (radius > 0.0) {
+                    let offset_u = sample_pair(2u, index, seed);
+                    point_origin = point_origin + sample_sphere_point(offset_u) * radius;
+                }
+                origin = point_origin;
                 let u = sample_pair(1u, index, seed);
                 var spot_spread = 1.0;
                 if (camera.point_direction[picked].w > 0.5) {
@@ -6006,6 +6109,42 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (mix_count > 0u) {
                 mix_add(&mix_sums, 0u, term);
             }
+            // A finite sun is a cone of directions the BSDF sample can land in; its radiance is
+            // weighted against the light strategy at the previous vertex (Y98). A zero-angle sun
+            // stays a delta and never reaches this branch.
+            if (camera.key.w > 0.5 && camera.key_direction.w > 0.0) {
+                let half_angle = 0.5 * min(camera.key_direction.w, PI);
+                let axis = safe_normalize(camera.key_direction.xyz);
+                if (dot(ray.direction, axis) >= cos(half_angle)) {
+                    let omega = cone_solid_angle(half_angle);
+                    var sun_weight = 1.0;
+                    if (bounce > 0u) {
+                        let reduced = reservoir_active && bounce <= reservoir_slots;
+                        let probability = light_source_probability(
+                            SOURCE_KEY,
+                            0u,
+                            last_position,
+                            last_normal,
+                            !reduced,
+                        );
+                        let light_pdf = select(0.0, probability / omega, omega > 0.0 && probability > 0.0);
+                        sun_weight = select(0.0, balance(previous_pdf, light_pdf), light_pdf > 0.0);
+                    }
+                    if (sun_weight > 0.0) {
+                        let sun_term = throughput * spectral_colour(camera.key.xyz)
+                            * cone_radiance_scale(half_angle) * sun_weight;
+                        radiance = radiance + sun_term;
+                        if (indirect_path) {
+                            indirect_sum = indirect_sum + sun_term;
+                        } else {
+                            direct_sum = direct_sum + sun_term;
+                        }
+                        if (mix_count > 0u) {
+                            mix_add(&mix_sums, camera.mix.y, sun_term);
+                        }
+                    }
+                }
+            }
             break;
         }
         if (bounce == 0u) {
@@ -6062,6 +6201,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // from its own dimension (Y90).
         let area_point_uv = sample_pair(bounce_pair + 3u, sample, bounce_seed);
         let source_u = sample_1d(4u, sample, bounce_seed);
+        // The finite sun cone and the finite point/spot sphere draw from their own pair under their
+        // own seed (Y98); a delta source never reads it, so a legacy frame keeps every draw.
+        let size_seed = hash(bounce_seed ^ 0x9b1dc3a7u);
+        let size_uv = sample_pair(bounce_pair + 2u, sample, size_seed);
         // The emitting face's draws are their own pair under their own seed (Y18).
         let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
         let emitter_pick = sample_pair(bounce_pair + 0u, sample, emitter_seed);
@@ -6099,6 +6242,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             wo,
             position,
             source_u,
+            size_uv,
             area_point_uv,
             portal_pick,
             portal_uv,

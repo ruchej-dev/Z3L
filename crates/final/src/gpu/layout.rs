@@ -373,7 +373,8 @@ pub(crate) struct Uniform {
     pub(crate) denoise: [f32; 4],
     /// `xyz` the key light's colour as irradiance on a surface facing it, `w` one when it exists.
     pub(crate) key: [f32; 4],
-    /// `xyz` the unit direction from a surface towards the key light.
+    /// `xyz` the unit direction from a surface towards the key light, `w` its angular diameter in
+    /// radians (zero for the exact delta path, Y98).
     pub(crate) key_direction: [f32; 4],
     /// The point lights' world positions, `w` unused.
     pub(crate) point_position: [[f32; 4]; MAX_POINT_LIGHTS],
@@ -1766,6 +1767,9 @@ pub(crate) fn uniform_quality(
     if !lighting.key_direction.is_finite() || lighting.key_direction.length() <= 0.0 {
         return Err(refuse("the key light's direction is not a unit vector"));
     }
+    if !lighting.key_angle.is_finite() || lighting.key_angle < 0.0 || lighting.key_angle > std::f64::consts::PI {
+        return Err(refuse("the key light's angle is not a finite angle"));
+    }
     let (face_count, node_count) = counts;
     let direction = lighting.key_direction;
     let Ok(light_count) = u32::try_from(point_count) else {
@@ -1833,7 +1837,7 @@ pub(crate) fn uniform_quality(
             if key_lit { lighting.key_color[2] } else { 0.0 },
             if key_lit { 1.0 } else { 0.0 },
         ],
-        key_direction: [direction.x as f32, direction.y as f32, direction.z as f32, 0.0],
+        key_direction: [direction.x as f32, direction.y as f32, direction.z as f32, lighting.key_angle as f32],
         point_position,
         point_colour,
         point_direction,
@@ -2336,6 +2340,7 @@ mod tests {
             "a lit point after a dead light and a proxy is packed into slot one, with no gap"
         );
         assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
+        assert_eq!(uniform.key_direction[3], 0.0, "the built-in key is a delta sun by default");
         assert_eq!(uniform.point_direction[0][3], 0.0, "a point light carries no cone");
         assert_eq!(uniform.point_spot[0], [0.0; 4], "and no cone parameters");
     }
@@ -2363,6 +2368,20 @@ mod tests {
         frame.lighting.points[0].spot = Some(scene::SpotCone { direction: DVec3::ZERO, half_angle: 0.5, blend: 0.0 });
         let error = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect_err("a zero direction");
         assert!(matches!(error, FinalError::Device { .. }), "the refusal names the cone: {error}");
+    }
+
+    #[test]
+    fn the_uniform_packs_a_finite_sun_angle_and_refuses_a_hostile_one() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let mut lighting = scene::Lighting { key_angle: 0.5, ..scene::Lighting::default() };
+        let packed = uniform(camera, &lighting, request(), (0, 0), (0, 10), 0).expect("a uniform");
+        assert_eq!(packed.key_direction[3], 0.5, "the sun angle rides in the key direction's spare channel");
+        for hostile in [-0.1, std::f64::consts::PI + 0.1, f64::NAN, f64::INFINITY] {
+            lighting.key_angle = hostile;
+            let error =
+                uniform(camera, &lighting, request(), (0, 0), (0, 10), 0).expect_err("a hostile sun angle is refused");
+            assert!(matches!(error, FinalError::Device { .. }), "{hostile}: {error}");
+        }
     }
 
     #[test]

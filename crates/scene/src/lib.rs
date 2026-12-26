@@ -731,6 +731,9 @@ pub struct Lighting {
     pub key_direction: DVec3,
     /// Linear RGB intensity of the key light.
     pub key_color: [f32; 3],
+    /// The sun's angular diameter in radians: zero for the exact delta path, positive for a finite
+    /// cone sampled around [`Lighting::key_direction`] (Y98).
+    pub key_angle: f64,
     /// Whether the key light is the built-in default rather than an authored sun.
     ///
     /// A final render treats the built-in key as global light: the render place can switch it off
@@ -776,6 +779,7 @@ impl Default for Lighting {
         Self {
             key_direction: DVec3::new(-0.35, 0.55, 0.75).try_normalize().unwrap_or(DVec3::Z),
             key_color: [1.0, 0.97, 0.92],
+            key_angle: 0.0,
             key_is_default: true,
             ambient: 0.32,
             points: Vec::new(),
