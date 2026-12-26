@@ -29,7 +29,8 @@ pub enum Family {
     Geometry,
     /// The tree every node lives in: rename, move, place, group, delete — `node.*`.
     Tree,
-    /// What is drawn and from where: `scene.*`, `camera.*` and `light.*`.
+    /// What is drawn and from where: `scene.*`, `camera.*`, `light.*` and the drafting
+    /// `dimension.*`/`annotation.*` records drawn over the scene.
     Scene,
 }
 
@@ -75,7 +76,7 @@ impl Family {
             | "skill_card" => Some(Self::Furniture),
             "object" | "contour" | "area" | "mesh" => Some(Self::Geometry),
             "node" => Some(Self::Tree),
-            "scene" | "camera" | "light" => Some(Self::Scene),
+            "scene" | "camera" | "light" | "dimension" | "annotation" => Some(Self::Scene),
             _ => None,
         }
     }

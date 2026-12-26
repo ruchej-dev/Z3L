@@ -30,6 +30,7 @@ mod contour;
 mod contour_edit;
 mod contour_frames;
 mod decor;
+mod drafting;
 mod drilling;
 mod environment;
 #[cfg(test)]
@@ -97,6 +98,14 @@ pub use contour_frames::{ArcFrame, CircleFrame, PolygonFrame, RectangleFrame};
 pub use decor::{
     DecorDirection, DecorDirectionError, DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, MAX_DIRECTION_MILLIDEGREES,
     MIN_DIRECTION_MILLIDEGREES, Turns,
+};
+pub use drafting::{
+    Anchor, Annotation, AnnotationDraft, AnnotationKind, AnnotationStyle, DEFAULT_DIMENSION_OFFSET,
+    DEFAULT_LEADER_ANGLE, DEFAULT_TEXT_HEIGHT, Dimension, DimensionDraft, DimensionKind, DimensionMeasurement,
+    DimensionPlacement, DimensionStyle, DimensionTerminators, DimensionUnit, DraftingError, DraftingMark,
+    DraftingSegment, DraftingText, EXTENSION_GAP_MM, EXTENSION_OVERSHOOT_MM, LinearArrangement, LinearOrientation,
+    LocalCurve, MAX_ANNOTATION_TEXT_CHARS, MAX_DIMENSION_ANCHORS, MAX_DIMENSION_PRECISION, MAX_TEXT_HEIGHT,
+    ResolvedAnchor, ResolvedCurve, ResolvedEdge, ResolvedPoint, TextAlign, format_measurement,
 };
 pub use drilling::{
     Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,

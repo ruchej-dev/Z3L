@@ -18,6 +18,7 @@ mod connection_cmds;
 mod contact_cmds;
 mod contact_cutline;
 mod contact_shape;
+mod drafting_cmds;
 mod drilling_cmds;
 mod error;
 pub(crate) mod fill;
@@ -89,6 +90,12 @@ pub struct Project {
     /// The scene's lighting environment: none, an HDRI picture or a physical sky (Y32).
     #[serde(default, skip_serializing_if = "Environment::is_none")]
     environment: Environment,
+    /// The drafting dimensions the document records, in the order they were authored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dimensions: Vec<Dimension>,
+    /// The drafting text and leader-note annotations, in the order they were authored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<Annotation>,
     /// Where every node below the root hangs, so a lookup costs a lookup and not a walk (K19).
     ///
     /// Derived from `root` and never written: the tree is the document, and this map is what makes
@@ -104,7 +111,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 65;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 66;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -127,6 +134,8 @@ impl Project {
             active_camera: None,
             connections: Vec::new(),
             environment: Environment::None,
+            dimensions: Vec::new(),
+            annotations: Vec::new(),
             parents,
         })
     }
@@ -217,6 +226,8 @@ impl Project {
         self.active_camera = snapshot.active_camera;
         self.connections.clone_from(&snapshot.connections);
         self.environment = snapshot.environment.clone();
+        self.dimensions.clone_from(&snapshot.dimensions);
+        self.annotations.clone_from(&snapshot.annotations);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -239,6 +250,8 @@ impl Project {
             && self.active_camera == other.active_camera
             && self.connections == other.connections
             && self.environment == other.environment
+            && self.dimensions == other.dimensions
+            && self.annotations == other.annotations
     }
 
     /// A container's child list for mutation, the root included, with its depth.

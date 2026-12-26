@@ -15,6 +15,7 @@ use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::connection_cmds;
 use crate::contour_cmds;
+use crate::drafting_cmds;
 use crate::drilling_cmds;
 use crate::loft_cmds;
 use crate::mesh_cmds;
@@ -488,6 +489,14 @@ static COMMANDS: &[CommandSpec] = &[
     connection_cmds::CONNECTION_PLUG_SET,
     connection_cmds::CONNECTION_PATCH_SET,
     connection_cmds::CONNECTION_REMOVE,
+    drafting_cmds::DIMENSION_CREATE,
+    drafting_cmds::DIMENSION_SET,
+    drafting_cmds::DIMENSION_REMOVE,
+    drafting_cmds::DIMENSION_CONVERT,
+    drafting_cmds::ANNOTATION_CREATE,
+    drafting_cmds::ANNOTATION_SET,
+    drafting_cmds::ANNOTATION_REMOVE,
+    drafting_cmds::ANNOTATION_CONVERT,
     catalogue_cmds::INSERT,
     catalogue_cmds::FITTING_CREATE,
     catalogue_cmds::DETACH,
@@ -1168,7 +1177,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 150);
+        assert_eq!(registry.specs().len(), 158);
     }
 
     #[test]

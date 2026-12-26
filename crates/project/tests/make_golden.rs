@@ -413,6 +413,41 @@ fn scene() -> SceneFile {
         .create_array(id(2), [2, 1, 1], [millimetres(800), Length::ZERO, Length::ZERO], model::ArrayMode::Linked)
         .expect("an array around the shelf");
 
+    // Drafting records round-trip with the document: a dimension anchored to a node and a free
+    // point, a text annotation and a leader note with a node anchor (Z1, ADR 0427).
+    project
+        .add_dimension(model::DimensionDraft {
+            kind: model::DimensionKind::Linear {
+                orientation: model::LinearOrientation::Horizontal,
+                arrangement: model::LinearArrangement::Single,
+            },
+            anchors: vec![
+                model::Anchor::NodePoint { node: id(2), local: [Length::ZERO, Length::ZERO, Length::ZERO] },
+                model::Anchor::Free { point: [millimetres(700), Length::ZERO, Length::ZERO] },
+            ],
+            style: model::DimensionStyle::default(),
+            placement: model::DimensionPlacement::default(),
+            value_override: None,
+        })
+        .expect("a drafting dimension");
+    project
+        .add_annotation(model::AnnotationDraft {
+            kind: model::AnnotationKind::Text { text: "Shelf 18 mm".to_owned(), multiline: false },
+            style: model::AnnotationStyle::default(),
+            position: [Length::ZERO, Length::ZERO, millimetres(100)],
+        })
+        .expect("a text annotation");
+    project
+        .add_annotation(model::AnnotationDraft {
+            kind: model::AnnotationKind::LeaderNote {
+                text: "Edge banded".to_owned(),
+                anchor: model::Anchor::NodePoint { node: id(2), local: [Length::ZERO, Length::ZERO, Length::ZERO] },
+            },
+            style: model::AnnotationStyle::default(),
+            position: [millimetres(50), millimetres(50), millimetres(100)],
+        })
+        .expect("a leader note");
+
     let mut extra = BTreeMap::new();
     extra.insert("generator".to_owned(), Value::String("z3l golden".to_owned()));
     SceneFile::new(project).with_extra(extra)

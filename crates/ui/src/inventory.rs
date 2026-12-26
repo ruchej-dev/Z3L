@@ -771,6 +771,64 @@ pub const ROWS: &[Row] = &[
     // A fastener joint is a project record and not a node, so neither the tree nor a card draws it
     // yet: the seven rows below are the API's door until the card and the gesture that author one
     // land (K13, `plan/debt.md`).
+    // Drafting dimensions and annotations are project-level records; their creation controls land
+    // with Z2 and Z4, so until then the commands are the API's and the command line's door (Z1, ADR 0427).
+    Row {
+        id: "dimension.create",
+        label: Message::CmdCreateDimension,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "dimension.set",
+        label: Message::CmdSetDimension,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "dimension.remove",
+        label: Message::CmdRemoveDimension,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "dimension.convert",
+        label: Message::CmdConvertDimension,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "annotation.create",
+        label: Message::CmdCreateAnnotation,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "annotation.set",
+        label: Message::CmdSetAnnotation,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "annotation.remove",
+        label: Message::CmdRemoveAnnotation,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "annotation.convert",
+        label: Message::CmdConvertAnnotation,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "connection.create",
         label: Message::CmdCreateConnection,

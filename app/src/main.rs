@@ -38,6 +38,7 @@ mod contact_mate;
 mod contact_shapes;
 mod contour_gizmo;
 mod document;
+mod drafting_scene;
 mod draw_gizmo;
 mod drill_copy;
 mod drilling_gizmo;

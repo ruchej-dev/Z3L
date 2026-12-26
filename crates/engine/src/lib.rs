@@ -23,6 +23,7 @@ mod commands;
 mod connection_cmds;
 mod contour_cmds;
 mod diagnostics;
+mod drafting_cmds;
 mod drilling_cmds;
 mod family;
 mod guide;
@@ -82,6 +83,13 @@ pub use contour_cmds::{
     is_contour_operand,
 };
 pub use diagnostics::{MaterialRole, PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
+pub use drafting_cmds::{
+    ANNOTATION_CONVERT_ID, ANNOTATION_CONVERT_LABEL, ANNOTATION_CREATE_ID, ANNOTATION_CREATE_LABEL,
+    ANNOTATION_REMOVE_ID, ANNOTATION_REMOVE_LABEL, ANNOTATION_SET_ID, ANNOTATION_SET_LABEL, AnnotationConvert,
+    AnnotationCreate, AnnotationRemove, AnnotationSet, DIMENSION_CONVERT_ID, DIMENSION_CONVERT_LABEL,
+    DIMENSION_CREATE_ID, DIMENSION_CREATE_LABEL, DIMENSION_REMOVE_ID, DIMENSION_REMOVE_LABEL, DIMENSION_SET_ID,
+    DIMENSION_SET_LABEL, DimensionConvert, DimensionCreate, DimensionRemove, DimensionSet,
+};
 pub use drilling_cmds::{
     DRILLING_APPLY_ID, DRILLING_APPLY_LABEL, DRILLING_BLANK_APPLY_ID, DRILLING_BLANK_APPLY_LABEL, DRILLING_CREATE_ID,
     DRILLING_CREATE_LABEL, DRILLING_REMOVE_ID, DRILLING_REMOVE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL,
