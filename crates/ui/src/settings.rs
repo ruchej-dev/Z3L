@@ -1210,6 +1210,112 @@ pub struct CatalogueSettings {
     pub preferred_source: Option<String>,
 }
 
+/// The Render place's dust/volume settings remembered between runs (Y94).
+///
+/// These are workspace state, not scene data: the earlier Y76 volume controls lived only in the live
+/// Render place and vanished when the window closed. Every field mirrors
+/// [`crate::render_page::Settings`], kept separate here because the render page's settings are a
+/// transient draft and this is its persisted subset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderVolumeSettings {
+    /// Whether the dust shafts are on.
+    pub enabled: bool,
+    /// Extinction coefficient in `1/m`.
+    pub density: f32,
+    /// Linear RGB scattering albedo.
+    pub color: [f32; 3],
+    /// In-scatter brightness in percent (100 is the tracer's 1.0).
+    pub brightness: f32,
+    /// Henyey-Greenstein anisotropy in percent.
+    pub anisotropy: f32,
+    /// Dust noise cell size in metres.
+    pub noise_scale: f32,
+    /// Band modulation depth in percent.
+    pub band_depth: f32,
+    /// Distance/height falloff in metres.
+    pub falloff: f32,
+    /// Whether emitting faces contribute dust shafts.
+    pub emitters: bool,
+    /// Whether the environment/HDRI and sky dome contribute dust shafts.
+    pub environment: bool,
+}
+
+impl Default for RenderVolumeSettings {
+    fn default() -> Self {
+        let draft = crate::render_page::Settings::draft();
+        Self {
+            enabled: draft.volume_enabled,
+            density: draft.volume_density,
+            color: draft.volume_color,
+            brightness: draft.volume_brightness,
+            anisotropy: draft.volume_anisotropy,
+            noise_scale: draft.volume_noise_scale,
+            band_depth: draft.volume_band_depth,
+            falloff: draft.volume_falloff,
+            emitters: draft.volume_emitters,
+            environment: draft.volume_environment,
+        }
+    }
+}
+
+impl RenderVolumeSettings {
+    /// Keeps every field inside the Render page's own bounds.
+    pub fn sanitize(&mut self) {
+        use crate::render_page::{
+            DEFAULT_VOLUME_ANISOTROPY_PERCENT, DEFAULT_VOLUME_BAND_DEPTH_PERCENT, DEFAULT_VOLUME_BRIGHTNESS_PERCENT,
+            DEFAULT_VOLUME_DENSITY, DEFAULT_VOLUME_FALLOFF, DEFAULT_VOLUME_NOISE_SCALE, MAX_VOLUME_ANISOTROPY_PERCENT,
+            MAX_VOLUME_BAND_DEPTH_PERCENT, MAX_VOLUME_BRIGHTNESS_PERCENT, MAX_VOLUME_DENSITY, MAX_VOLUME_FALLOFF,
+            MAX_VOLUME_NOISE_SCALE, MIN_VOLUME_ANISOTROPY_PERCENT, MIN_VOLUME_DENSITY, MIN_VOLUME_FALLOFF,
+            MIN_VOLUME_NOISE_SCALE,
+        };
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        self.density = finite(self.density, DEFAULT_VOLUME_DENSITY).clamp(MIN_VOLUME_DENSITY, MAX_VOLUME_DENSITY);
+        for channel in &mut self.color {
+            *channel = finite(*channel, 1.0).clamp(0.0, 1.0);
+        }
+        self.brightness =
+            finite(self.brightness, DEFAULT_VOLUME_BRIGHTNESS_PERCENT).clamp(0.0, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        self.anisotropy = finite(self.anisotropy, DEFAULT_VOLUME_ANISOTROPY_PERCENT)
+            .clamp(MIN_VOLUME_ANISOTROPY_PERCENT, MAX_VOLUME_ANISOTROPY_PERCENT);
+        self.noise_scale =
+            finite(self.noise_scale, DEFAULT_VOLUME_NOISE_SCALE).clamp(MIN_VOLUME_NOISE_SCALE, MAX_VOLUME_NOISE_SCALE);
+        self.band_depth =
+            finite(self.band_depth, DEFAULT_VOLUME_BAND_DEPTH_PERCENT).clamp(0.0, MAX_VOLUME_BAND_DEPTH_PERCENT);
+        self.falloff = finite(self.falloff, DEFAULT_VOLUME_FALLOFF).clamp(MIN_VOLUME_FALLOFF, MAX_VOLUME_FALLOFF);
+    }
+
+    /// Copies the remembered volume settings into a Render place's live settings.
+    pub fn apply_to(&self, settings: &mut crate::render_page::Settings) {
+        settings.volume_enabled = self.enabled;
+        settings.volume_density = self.density;
+        settings.volume_color = self.color;
+        settings.volume_brightness = self.brightness;
+        settings.volume_anisotropy = self.anisotropy;
+        settings.volume_noise_scale = self.noise_scale;
+        settings.volume_band_depth = self.band_depth;
+        settings.volume_falloff = self.falloff;
+        settings.volume_emitters = self.emitters;
+        settings.volume_environment = self.environment;
+    }
+
+    /// Reads the live Render place's volume settings into the remembered form.
+    pub fn from_page(settings: &crate::render_page::Settings) -> Self {
+        Self {
+            enabled: settings.volume_enabled,
+            density: settings.volume_density,
+            color: settings.volume_color,
+            brightness: settings.volume_brightness,
+            anisotropy: settings.volume_anisotropy,
+            noise_scale: settings.volume_noise_scale,
+            band_depth: settings.volume_band_depth,
+            falloff: settings.volume_falloff,
+            emitters: settings.volume_emitters,
+            environment: settings.volume_environment,
+        }
+    }
+}
+
 /// Everything the workspace remembers between runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1243,6 +1349,8 @@ pub struct Settings {
     /// The preview performance mode for Render places (Y68); view state, never document data.
     /// Fresh workspaces default to Balanced, and an explicit Final Render keeps full quality.
     pub render_performance: crate::render_page::PerformanceMode,
+    /// The Render place's dust/volume settings shared across scenes and runs (Y94).
+    pub render_volume: RenderVolumeSettings,
 }
 
 impl Default for Settings {
@@ -1262,6 +1370,7 @@ impl Default for Settings {
             assistant: AssistantSettings::default(),
             catalogue: CatalogueSettings::default(),
             render_performance: crate::render_page::PerformanceMode::Balanced,
+            render_volume: RenderVolumeSettings::default(),
         }
     }
 }
@@ -1390,6 +1499,7 @@ impl Settings {
             }
             fresh
         });
+        self.render_volume.sanitize();
         self.recent.truncate(MAX_RECENT);
     }
 
@@ -3399,6 +3509,18 @@ mod tests {
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
             render_performance: crate::render_page::PerformanceMode::Maximum,
+            render_volume: RenderVolumeSettings {
+                enabled: true,
+                density: 0.33,
+                color: [0.8, 0.9, 1.0],
+                brightness: 175.0,
+                anisotropy: 40.0,
+                noise_scale: 1.25,
+                band_depth: 60.0,
+                falloff: 9.0,
+                emitters: false,
+                environment: false,
+            },
         }
     }
 
@@ -3492,6 +3614,60 @@ mod tests {
         let old = Settings::from_json(r#"{"version":1,"snaps":{"planes":true}}"#).expect("parse");
         assert_eq!(old.snaps.mode, model::SnapMode::Foot, "2.5D is the reading a fresh workspace starts in");
         assert_eq!(old.snaps.mode.target(), model::SnapTarget::Foot);
+    }
+
+    #[test]
+    fn the_render_volume_settings_default_off_and_survive_a_restart() {
+        let fresh = Settings::default();
+        assert!(!fresh.render_volume.enabled, "the dust volume starts off");
+        assert_eq!(fresh.render_volume.density, crate::render_page::DEFAULT_VOLUME_DENSITY);
+        assert_eq!(fresh.render_volume.brightness, crate::render_page::DEFAULT_VOLUME_BRIGHTNESS_PERCENT);
+        assert_eq!(fresh.render_volume.falloff, crate::render_page::DEFAULT_VOLUME_FALLOFF);
+        assert!(fresh.render_volume.emitters && fresh.render_volume.environment, "sources default on");
+        let mut edited = fresh.clone();
+        edited.render_volume = RenderVolumeSettings {
+            enabled: true,
+            density: 0.25,
+            color: [0.8, 0.9, 1.0],
+            brightness: 150.0,
+            anisotropy: 30.0,
+            noise_scale: 1.25,
+            band_depth: 60.0,
+            falloff: 9.0,
+            emitters: false,
+            environment: false,
+        };
+        let json = edited.to_json().expect("serialise");
+        assert!(json.contains("\"render_volume\""), "{json}");
+        let restored = Settings::from_json(&json).expect("parse");
+        assert_eq!(restored.render_volume, edited.render_volume);
+        let mut page = crate::render_page::Settings::draft();
+        restored.render_volume.apply_to(&mut page);
+        assert!(page.volume_enabled);
+        assert_eq!(page.volume_density, 0.25);
+        assert_eq!(page.volume_falloff, 9.0);
+        assert!(!page.volume_emitters && !page.volume_environment);
+        assert_eq!(RenderVolumeSettings::from_page(&page), restored.render_volume);
+        let hostile = RenderVolumeSettings {
+            density: 999.0,
+            color: [2.0, -1.0, 999.0],
+            brightness: 999.0,
+            anisotropy: -500.0,
+            noise_scale: 999.0,
+            band_depth: 999.0,
+            falloff: 0.0,
+            ..RenderVolumeSettings::default()
+        };
+        let repaired = Settings { render_volume: hostile, ..Settings::default() }
+            .to_json()
+            .and_then(|json| Settings::from_json(&json))
+            .expect("repaired");
+        assert_eq!(repaired.render_volume.density, crate::render_page::MAX_VOLUME_DENSITY);
+        assert_eq!(repaired.render_volume.color, [1.0, 0.0, 1.0]);
+        assert_eq!(repaired.render_volume.noise_scale, crate::render_page::MAX_VOLUME_NOISE_SCALE);
+        assert_eq!(repaired.render_volume.brightness, crate::render_page::MAX_VOLUME_BRIGHTNESS_PERCENT);
+        assert_eq!(repaired.render_volume.anisotropy, crate::render_page::MIN_VOLUME_ANISOTROPY_PERCENT);
+        assert_eq!(repaired.render_volume.falloff, crate::render_page::MIN_VOLUME_FALLOFF);
     }
 
     #[test]

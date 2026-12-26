@@ -1862,3 +1862,32 @@ The gate rule for T1–T4 is: quality within the stored reference limits (the ne
 limit and the four-fixture bench limits), throughput not below 90 % of the frozen 30 890 330
 trace samples/s on the same fixture and profile, and byte-identical output for fixtures that only
 use legacy settings.
+
+### 1.38 Dust shafts from every light source and persisted volume settings (Y94)
+
+Y94 extends the dust medium (`crates/final/src/volume.rs`, `cpu.rs`, `gpu/shader.wgsl`) from
+key/sun/sky-sun/point to every light class: rectangular area lights/windows, emitting faces, the
+physical sky dome, HDRI environment maps and the uniform studio environment, with the same
+glass-aware visibility, plus per-light `volume_scatter` and world `emitters`/`environment` gates.
+The new sources each add one sampled shadow evaluation per camera sample (area face, emitter
+triangle, sky/HDRI/environment direction); the existing key/sun/point path and the OFF path are
+unchanged, and a volume whose sources are gated off is byte-identical to volume off. The volume
+uniform keeps its three `vec4` words: the two previously unused `w` lanes now carry the
+environment and emitter gates, so no binding or buffer changed. The Render place's volume settings
+(enabled, density, colour, brightness, anisotropy, noise scale, band depth, falloff and both
+gates) are persisted in workspace settings (`RenderVolumeSettings`), so they survive restarts and
+apply across scenes.
+
+Measured 2026-12-26, dev profile, CPU backend, single process:
+`cargo test -p final --lib dust_source_cost_probe -- --ignored --nocapture` on a 64×64, 8-sample
+frame with a rectangular window light and an emitting face over a floor, uniform dust (density
+0.5 1/m, band depth 0, falloff 50 m), best of three after one warmup: volume off 97.9 ms, volume
+on 164.5 ms, **+68.0 %** (two new sources, eight penumbra visibility taps per sample). The GPU
+volume cost probe remains the Y72/Y76 probe (`volume_cost_probe_reports_overhead_against_volume_off`,
+budget ≤20 % preview / ≤25 % final); GPU suites are paused by ADR 0417 in this stream, so the new
+GPU source cost and the energy/runtime of the opt-in GPU parity test
+`dust_sources_match_between_gpu_and_cpu_and_respect_gates` are left for the primary's unpaused
+run. CPU tests (`cpu::tests::dust_scatters_*`) cover area, emitting face, uniform environment, sky
+dome and HDRI scattering plus their gates and off identity; `device_tests` carries the opt-in GPU
+CPU-parity and gate test; `ui::settings` covers the workspace round trip; the model/engine/card
+tests cover `volume_scatter` persistence and undo.

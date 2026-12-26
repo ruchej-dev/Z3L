@@ -775,6 +775,10 @@ pub struct Settings {
     pub volume_band_depth: f32,
     /// The dust distance/height falloff in metres (Y76).
     pub volume_falloff: f32,
+    /// Whether emitting faces contribute dust shafts (Y94).
+    pub volume_emitters: bool,
+    /// Whether the environment/HDRI and sky dome contribute dust shafts (Y94).
+    pub volume_environment: bool,
     /// Which part of the camera frame the render outputs (Y28).
     pub area: RenderArea,
     /// The crop rectangle's first column, in whole pixels of the frame.
@@ -838,6 +842,8 @@ impl Settings {
             volume_noise_scale: DEFAULT_VOLUME_NOISE_SCALE,
             volume_band_depth: DEFAULT_VOLUME_BAND_DEPTH_PERCENT,
             volume_falloff: DEFAULT_VOLUME_FALLOFF,
+            volume_emitters: true,
+            volume_environment: true,
             area: RenderArea::Full,
             crop_x: 0,
             crop_y: 0,
@@ -1178,6 +1184,8 @@ pub struct RenderInputs {
     volume_noise_scale: f32,
     volume_band_depth: f32,
     volume_falloff: f32,
+    volume_emitters: bool,
+    volume_environment: bool,
     area: RenderArea,
     crop: Option<FrameRect>,
     region: Option<model::Id>,
@@ -1208,6 +1216,8 @@ impl RenderInputs {
             volume_noise_scale: settings.volume_noise_scale,
             volume_band_depth: settings.volume_band_depth,
             volume_falloff: settings.volume_falloff,
+            volume_emitters: settings.volume_emitters,
+            volume_environment: settings.volume_environment,
             area: settings.area,
             crop: (settings.area == RenderArea::Crop).then_some(FrameRect {
                 x: settings.crop_x,
@@ -4037,6 +4047,10 @@ fn volume_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
     if !settings.volume_enabled {
         return;
     }
+    ui.checkbox(&mut settings.volume_emitters, Message::RenderVolumeEmitters.text(lang))
+        .on_hover_text(Message::RenderVolumeEmittersHint.text(lang));
+    ui.checkbox(&mut settings.volume_environment, Message::RenderVolumeEnvironment.text(lang))
+        .on_hover_text(Message::RenderVolumeEnvironmentHint.text(lang));
     ui.add_space(theme::STEP);
     egui::Grid::new("render.volume").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
         ui.label(Message::RenderVolumeDensity.text(lang)).on_hover_text(Message::RenderVolumeDensityHint.text(lang));
@@ -5579,6 +5593,7 @@ mod tests {
         assert_eq!(page.settings.volume_noise_scale, DEFAULT_VOLUME_NOISE_SCALE);
         assert_eq!(page.settings.volume_band_depth, DEFAULT_VOLUME_BAND_DEPTH_PERCENT);
         assert_eq!(page.settings.volume_falloff, DEFAULT_VOLUME_FALLOFF);
+        assert!(page.settings.volume_emitters && page.settings.volume_environment, "sources start on");
         for lang in [text::Lang::En, text::Lang::Ru] {
             crate::set_language(&page.ctx, lang);
             let (_, output) = page.frame(Vec::new());
@@ -5600,6 +5615,8 @@ mod tests {
         assert!(page.settings.volume_enabled, "the switch turns the volume on");
         let (_, output) = page.frame(Vec::new());
         for label in [
+            Message::RenderVolumeEmitters,
+            Message::RenderVolumeEnvironment,
             Message::RenderVolumeDensity,
             Message::RenderVolumeColor,
             Message::RenderVolumeBrightness,
@@ -5614,6 +5631,8 @@ mod tests {
         crate::set_language(&page.ctx, text::Lang::Ru);
         let (_, output) = page.frame(Vec::new());
         for label in [
+            Message::RenderVolumeEmitters,
+            Message::RenderVolumeEnvironment,
             Message::RenderVolumeDensity,
             Message::RenderVolumeColor,
             Message::RenderVolumeBrightness,
@@ -5688,6 +5707,12 @@ mod tests {
         settings.volume_falloff = 9.0;
         let fading = RenderInputs::of(&settings, trace, &environment);
         assert_ne!(banded, fading, "falloff changes the traced inputs");
+        settings.volume_emitters = false;
+        let without_emitters = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(fading, without_emitters, "emitter gate changes the traced inputs");
+        settings.volume_environment = false;
+        let without_environment = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(without_emitters, without_environment, "environment gate changes the traced inputs");
     }
 
     #[test]

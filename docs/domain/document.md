@@ -196,7 +196,7 @@ Four of them reach one frame, and the final render samples each by solid angle
 room from the middle of the face, at the same power. A fourth kind, `Spot`, radiates from a point
 inside a cone. Every light also stores the
 Blender-like settings the final render reads through the dynamic light tables (Y99): `temperature`/`use_temperature`,
-`exposure` in stops, `cast_shadow`, `diffuse_factor`, `specular_factor`, `volume_factor`, a sun's
+`exposure` in stops, `cast_shadow`, `diffuse_factor`, `specular_factor`, `volume_factor`, `volume_scatter` (default true, the per-light dust gate), a sun's
 `angle` and W/m² `intensity` (one old multiplier equals one W/m²), a point or spot `radius`, a
 spot's `spot_size` and `spot_blend`, and an area light's `area_shape` (Square, Rectangle, Disk,
 Ellipse), `spread`, `normalize` and `portal`. Absent fields load with neutral model defaults (zero

@@ -698,6 +698,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,

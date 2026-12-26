@@ -939,6 +939,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0426` | adr | 0426. Scene markers are depth-tested render geometry | `docs/decisions/0426-scene-markers-are-depth-tested-render-geometry.md` |
 | `adr:0427` | adr | 0427. Drafting dimensions and annotations are document data | `docs/decisions/0427-drafting-annotations-are-document-data.md` |
 | `adr:0428` | adr | 0428. Light settings drive dynamic final-render light tables, and the viewport keeps its caps | `docs/decisions/0428-light-settings-drive-dynamic-final-light-tables.md` |
+| `adr:0429` | adr | 0429. Dust shafts come from every light source, with per-light and world gates and persisted volume settings | `docs/decisions/0429-dust-shafts-from-every-light-source-with-per-light-and-world-gates.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

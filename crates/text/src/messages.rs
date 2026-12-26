@@ -1224,6 +1224,11 @@ messages! {
     DiffuseFactor = ["Diffuse factor", "Множитель диффузии"],
     SpecularFactor = ["Specular factor", "Множитель бликов"],
     VolumeFactor = ["Volume factor", "Множитель объёма"],
+    VolumeScatter = ["Volume scatter", "Лучи в пыли"],
+    VolumeScatterHint = [
+        "Whether this light scatters in dust; off keeps its light on surfaces",
+        "Рассеивает ли свет в пыли; выкл. сохраняет освещение поверхностей"
+    ],
     SunAngle = ["Sun angle (°)", "Угол солнца (°)"],
     LampRadius = ["Radius (mm)", "Радиус (мм)"],
     SpotSize = ["Cone angle (°)", "Угол конуса (°)"],
@@ -1891,6 +1896,16 @@ messages! {
     RenderVolumeHint = [
         "Direct sun and lamp shafts scattered by dust; air stays clear outside the light, off leaves the picture unchanged",
         "Лучи солнца и ламп, рассеянные пылью; вне света воздух прозрачен, выкл. оставляет изображение без изменений"
+    ],
+    RenderVolumeEmitters = ["Emitting faces in dust", "Светящиеся грани в пыли"],
+    RenderVolumeEmittersHint = [
+        "Whether emissive materials scatter light into the dust",
+        "Рассеивают ли светящиеся материалы свет в пыли"
+    ],
+    RenderVolumeEnvironment = ["Environment in dust", "Окружение в пыли"],
+    RenderVolumeEnvironmentHint = [
+        "Whether the sky dome, HDRI and studio environment scatter into the dust",
+        "Рассеивают ли небо, HDRI и студия свет в пыли"
     ],
     RenderVolumeDensity = ["Density", "Плотность"],
     RenderVolumeDensityHint = [

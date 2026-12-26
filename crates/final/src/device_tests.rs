@@ -7515,6 +7515,104 @@ fn volume_sunlit_room_shows_banded_shafts_and_an_undarkened_room() {
     assert!(gained > 40, "the shafts brighten a visible share of the room: {gained} pixels");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn dust_sources_match_between_gpu_and_cpu_and_respect_gates() {
+    // Y94: rectangular lights and emitting faces scatter into the dust on both backends, and the
+    // source gates leave the volume-off picture byte-identical.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare dust sources on");
+        return;
+    };
+    let build = |with_emitter: bool, area_on: bool| {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id(2), plate(-3000.0, -3000.0, 3000.0, 3000.0, 0.0), DMat4::IDENTITY, [0.8; 4]));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 800.0),
+            half_width: DVec3::new(400.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 400.0, 0.0),
+            color: [1.0; 3],
+            power: 10_000.0,
+            portal: None,
+        });
+        let mut area = scene::AreaSettings::default();
+        if !area_on {
+            area.lobes.volume_factor = 0.0;
+        }
+        frame.lighting.area_settings.push(area);
+        if with_emitter {
+            let emitter = Drawable::new(
+                id(3),
+                plate(-300.0, -300.0, 300.0, 300.0, 0.0),
+                DMat4::from_scale_rotation_translation(
+                    DVec3::ONE,
+                    DQuat::from_rotation_x(std::f64::consts::PI),
+                    DVec3::new(1200.0, 0.0, 600.0),
+                ),
+                [1.0, 1.0, 1.0, 1.0],
+            )
+            .with_surface(scene::Surface {
+                emission: [1.0; 3],
+                emission_strength: 1.5,
+                ..scene::Surface::MATTE
+            });
+            frame.push(emitter);
+        }
+        frame
+    };
+    let camera = Camera::default()
+        .looked_from(DVec3::new(0.0, 0.0, 250.0), DVec3::X, DVec3::Y, -DVec3::Z)
+        .with_projection(scene::Projection::Orthographic { height: 10.0 });
+    let request = Request::new(32, 32, 16).expect("a small volume frame");
+    let volume = crate::Volume::new(true, 0.5, [1.0; 3], 1.0, 0.0)
+        .expect("a dust volume")
+        .with_shape(1.0, 0.0, 50.0)
+        .expect("uniform dust");
+    let frame = build(true, true);
+    let gpu = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+    let cpu_settings = Settings::new(request, 1.0)
+        .expect("settings")
+        .without_denoise()
+        .with_retire(false)
+        .with_backend(crate::Backend::Cpu)
+        .with_volume(volume)
+        .expect("a volume");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let light_ids = crate::LightIds::default();
+    let cpu = crate::run_cpu(
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(94), light_ids: &light_ids },
+        &cpu_settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the CPU dust frame renders");
+    let cpu = cpu.raw().linear().to_vec();
+    let mut squared = 0.0f64;
+    let mut reference_squared = 0.0f64;
+    for (a, b) in cpu.iter().zip(&gpu) {
+        for channel in 0..3 {
+            let difference = f64::from(a[channel]) - f64::from(b[channel]);
+            squared += difference * difference;
+            reference_squared += f64::from(b[channel]) * f64::from(b[channel]);
+        }
+    }
+    let values = (cpu.len() * 3) as f64;
+    let rmse = (squared / values).sqrt();
+    let reference_rms = (reference_squared / values).sqrt();
+    let tolerance = 0.08 * reference_rms.max(0.02) + 0.003;
+    assert!(reference_rms > 0.01, "the window and emitter dust is visible: RMS {reference_rms}");
+    assert!(rmse <= tolerance, "GPU and CPU dust differ: RMSE {rmse:.5} > {tolerance:.5}");
+
+    // Gating both sources off leaves the volume-off picture byte-identical on the device.
+    let gated = build(false, false);
+    let off = linear_of(&trace_linear(&device, &queue, &gated, camera, request));
+    let gated_on = linear_of(&trace_linear_volume(&device, &queue, &gated, camera, request, volume));
+    assert_eq!(gated_on, off, "gated dust sources leave the picture byte-identical");
+}
+
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`; prints the Y72 volume overhead"]
 #[test]
 fn volume_cost_probe_reports_overhead_against_volume_off() {

@@ -185,6 +185,7 @@ struct AreaLight<'a> {
     diffuse: f64,
     specular: f64,
     cast_shadow: bool,
+    volume_factor: f64,
 }
 
 struct Emitter {
@@ -360,6 +361,7 @@ impl<'a> CpuScene<'a> {
                 diffuse: f64::from(setting.lobes.diffuse_factor),
                 specular: f64::from(setting.lobes.specular_factor),
                 cast_shadow: setting.lobes.cast_shadow,
+                volume_factor: f64::from(setting.lobes.volume_factor),
             });
             area_weights.push(lighting.area_effective_power(index));
         }
@@ -2125,7 +2127,14 @@ fn trace_path(
     let volume = settings.volume();
     if volume.enabled()
         && volume.density() > 0.0
-        && (scene.key.is_some() || !scene.suns.is_empty() || scene.sky.is_some() || !scene.points.is_empty())
+        && (scene.key.is_some()
+            || !scene.suns.is_empty()
+            || scene.sky.is_some()
+            || !scene.points.is_empty()
+            || !scene.areas.is_empty()
+            || !scene.emitters.is_empty()
+            || scene.environment_map.is_some()
+            || scene.environment.length_squared() > 0.0)
     {
         let density = f64::from(volume.density().clamp(0.0, 2.0));
         let brightness = f64::from(volume.brightness().clamp(0.0, 4.0));
@@ -2222,6 +2231,197 @@ fn trace_path(
                             scattered +=
                                 volume_inscatter(distance, local_extinction, colour, brightness, phase, scaled);
                         }
+                    }
+                }
+                // Rectangular lights (windows, strips) scatter single light into the dust: one
+                // active rectangle is drawn uniformly and sampled over its face, so a shadow ray
+                // from the dust point meets the wall or glass the window sits behind.
+                let active_areas = scene.areas.iter().filter(|light| light.volume_factor > 0.0).count();
+                if active_areas > 0 {
+                    let pick = sampler::sample_1d(1, sample, volume_seed) as f64;
+                    let chosen = ((pick * active_areas as f64) as usize).min(active_areas - 1);
+                    let mut seen = 0usize;
+                    let mut picked = None;
+                    for (index, light) in scene.areas.iter().enumerate() {
+                        if light.volume_factor > 0.0 {
+                            if seen == chosen {
+                                picked = Some((index, light));
+                                break;
+                            }
+                            seen += 1;
+                        }
+                    }
+                    if let Some((index, light)) = picked {
+                        let uv = sampler::sample_2d(2, sample, volume_seed);
+                        if let Some(light_point) = scene.area_point(index, [f64::from(uv[0]), f64::from(uv[1])]) {
+                            let to_light = light_point - point;
+                            let distance_squared = to_light.dot(to_light);
+                            if distance_squared > 0.0 {
+                                let light_distance = distance_squared.sqrt();
+                                let direction = to_light / light_distance;
+                                let cosine = -light.normal.dot(direction);
+                                if scene.area_emits_towards(index, direction) && cosine > 1.0e-9 {
+                                    let density = scene.area_pdf(index, light_point, point);
+                                    if density > 0.0 {
+                                        let reach = (light_distance - 0.01).max(T_MIN);
+                                        let through = if light.cast_shadow {
+                                            volume_soft_visibility(scene, point, direction, reach, spectral, wavelength)
+                                        } else {
+                                            DVec3::ONE
+                                        };
+                                        let ies = scene.area_ies_weight(index, -direction);
+                                        let phase = f64::from(crate::volume::phase(
+                                            primary_direction.dot(direction) as f32,
+                                            anisotropy,
+                                        ));
+                                        let light_value = light.radiance
+                                            * LIGHT_EXPOSURE
+                                            * ies
+                                            * through
+                                            * light.volume_factor
+                                            * active_areas as f64
+                                            / density;
+                                        scattered += volume_inscatter(
+                                            distance,
+                                            local_extinction,
+                                            colour,
+                                            brightness,
+                                            phase,
+                                            light_value,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Emitting faces (Light materials): draw one by emitted power and sample its
+                // triangle, the same density as the surface estimator without a receiver cosine.
+                if volume.emitters() && !scene.emitters.is_empty() {
+                    let pick = sampler::sample_2d(3, sample, volume_seed);
+                    let corners = sampler::sample_2d(4, sample, volume_seed);
+                    if let Some(slot) = scene.pick_emitter(pick)
+                        && let Some(emitter) = scene.emitters.get(slot)
+                        && emitter.share > 0.0
+                        && let Some(face) = scene.face(emitter.face)
+                    {
+                        let area = scene.face_area(face);
+                        if area > 0.0 {
+                            let root = f64::from(corners[0].clamp(0.0, 1.0)).sqrt();
+                            let second = f64::from(corners[1].clamp(0.0, 1.0));
+                            let first = 1.0 - root;
+                            let [a, b, c] = face.triangle.vertices();
+                            let light_point = a * first + b * (root * (1.0 - second)) + c * (root * second);
+                            let to_light = light_point - point;
+                            let distance_squared = to_light.dot(to_light);
+                            if distance_squared > 0.0 {
+                                let distance_to_light = distance_squared.sqrt();
+                                let direction = to_light / distance_to_light;
+                                let emitted = scene.emitted_radiance(
+                                    face,
+                                    light_point,
+                                    -direction,
+                                    distance_to_light,
+                                    false,
+                                    wavelength,
+                                );
+                                if positive_colour(emitted) {
+                                    let near_point = light_point - direction * SURFACE_BIAS;
+                                    let shadow = near_point - point;
+                                    let shadow_distance = shadow.length();
+                                    if shadow_distance > 0.0 {
+                                        let through = volume_soft_visibility(
+                                            scene,
+                                            point,
+                                            direction,
+                                            (shadow_distance - 0.01).max(T_MIN),
+                                            spectral,
+                                            wavelength,
+                                        );
+                                        let pdf = scene.emitter_pdf(emitter.face, light_point, point, 1.0);
+                                        if pdf > 0.0 {
+                                            let phase = f64::from(crate::volume::phase(
+                                                primary_direction.dot(direction) as f32,
+                                                anisotropy,
+                                            ));
+                                            scattered += volume_inscatter(
+                                                distance,
+                                                local_extinction,
+                                                colour,
+                                                brightness,
+                                                phase,
+                                                emitted * through / pdf,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Environment, HDRI and sky dome: the sky sun is handled above; the dome and map
+                // are drawn over the sphere and contribute through the same visibility.
+                if volume.environment() {
+                    if let Some(sky) = scene.sky {
+                        let uv = sampler::sample_2d(7, sample, volume_seed);
+                        if let Some(direction) = cosine_sample(DVec2::new(f64::from(uv[0]), f64::from(uv[1])))
+                            && direction.z > 0.0
+                        {
+                            let radiance = DVec3::from_array(sky.radiance(direction).map(f64::from));
+                            let pdf = direction.z / std::f64::consts::PI;
+                            if positive_colour(radiance) && pdf > 0.0 {
+                                let through =
+                                    volume_soft_visibility(scene, point, direction, FAR_AWAY, spectral, wavelength);
+                                let phase = f64::from(crate::volume::phase(
+                                    primary_direction.dot(direction) as f32,
+                                    anisotropy,
+                                ));
+                                scattered += volume_inscatter(
+                                    distance,
+                                    local_extinction,
+                                    colour,
+                                    brightness,
+                                    phase,
+                                    radiance * through / pdf,
+                                );
+                            }
+                        }
+                    } else if scene.environment_map.is_some() {
+                        let pick = sampler::sample_2d(5, sample, volume_seed);
+                        let jitter = sampler::sample_2d(6, sample, volume_seed);
+                        if let Some((direction, radiance, pdf)) = scene.sample_environment_map(pick, jitter)
+                            && pdf > 0.0
+                        {
+                            let through =
+                                volume_soft_visibility(scene, point, direction, FAR_AWAY, spectral, wavelength);
+                            let phase =
+                                f64::from(crate::volume::phase(primary_direction.dot(direction) as f32, anisotropy));
+                            scattered += volume_inscatter(
+                                distance,
+                                local_extinction,
+                                colour,
+                                brightness,
+                                phase,
+                                radiance * through / pdf,
+                            );
+                        }
+                    } else if positive_colour(scene.environment) {
+                        let uv = sampler::sample_2d(5, sample, volume_seed);
+                        let z = 2.0 * f64::from(uv[0].clamp(0.0, 1.0)) - 1.0;
+                        let radius = (1.0 - z * z).max(0.0).sqrt();
+                        let phi = 2.0 * std::f64::consts::PI * f64::from(uv[1].clamp(0.0, 1.0));
+                        let direction = DVec3::new(radius * phi.cos(), radius * phi.sin(), z);
+                        let through = volume_soft_visibility(scene, point, direction, FAR_AWAY, spectral, wavelength);
+                        let phase =
+                            f64::from(crate::volume::phase(primary_direction.dot(direction) as f32, anisotropy));
+                        scattered += volume_inscatter(
+                            distance,
+                            local_extinction,
+                            colour,
+                            brightness,
+                            phase,
+                            scene.environment * through * (4.0 * std::f64::consts::PI),
+                        );
                     }
                 }
             }
@@ -4031,5 +4231,326 @@ mod tests {
         let clear_mean = mean_light(&clear);
         assert!(dusty_mean > clear_mean * 1.001, "volume adds in-scatter: {dusty_mean} vs {clear_mean}");
         assert_eq!(clear, base, "volume_factor = 0 is the volume-off picture");
+    }
+
+    fn quad_centered(side: f32) -> Arc<MeshData> {
+        let half = side * 0.5;
+        Arc::new(MeshData {
+            positions: vec![[-half, -half, 0.0], [half, -half, 0.0], [half, half, 0.0], [-half, half, 0.0]],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+        })
+    }
+
+    fn volume_probe(frame: &SceneFrame, volume: crate::Volume) -> Vec<[f32; 3]> {
+        let request = Request::new(16, 16, 32).expect("a volume probe request");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu)
+            .with_volume(volume)
+            .expect("a legal volume");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        render(frame, camera, &settings, &progress, &snapshots)
+            .expect("the CPU volume probe renders")
+            .raw()
+            .linear()
+            .to_vec()
+    }
+
+    fn volume_dust() -> crate::Volume {
+        crate::Volume::new(true, 0.5, [1.0; 3], 1.0, 0.0)
+            .expect("a dust volume")
+            .with_shape(1.0, 0.0, 50.0)
+            .expect("uniform dust")
+    }
+
+    fn area_floor_frame() -> SceneFrame {
+        let mut frame = floor_only();
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 800.0),
+            half_width: DVec3::new(400.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 400.0, 0.0),
+            color: [1.0; 3],
+            power: 10_000.0,
+            portal: None,
+        });
+        frame.lighting.area_settings.push(scene::AreaSettings::default());
+        frame
+    }
+
+    #[test]
+    fn dust_scatters_from_an_area_window_and_respects_its_volume_gate() {
+        let frame = area_floor_frame();
+        let volume = volume_dust();
+        let request = Request::new(16, 16, 32).expect("a probe");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let off = render(&frame, camera, &settings, &progress, &snapshots).expect("volume off").raw().linear().to_vec();
+        let dusty = volume_probe(&frame, volume);
+        assert!(
+            mean_light(&dusty) > mean_light(&off) * 1.01,
+            "the window scatters into the dust: {} vs {}",
+            mean_light(&dusty),
+            mean_light(&off)
+        );
+        let mut gated = frame.clone();
+        gated.lighting.area_settings[0].lobes.volume_factor = 0.0;
+        let clear = volume_probe(&gated, volume);
+        assert_eq!(clear, off, "volume_factor 0 leaves the area-lit surface byte-identical");
+        let mut blocked_frame = frame;
+        let wall = Drawable::new(
+            id(30),
+            quad_centered(6000.0),
+            DMat4::from_scale_rotation_translation(
+                DVec3::ONE,
+                DQuat::from_rotation_x(std::f64::consts::PI),
+                DVec3::new(0.0, 0.0, 500.0),
+            ),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        blocked_frame.push(wall);
+        let blocked = volume_probe(&blocked_frame, volume);
+        assert!(
+            mean_light(&blocked) < 1.0e-5,
+            "an opaque wall between the window and the dust blocks the shaft: {}",
+            mean_light(&blocked)
+        );
+    }
+
+    #[test]
+    fn dust_scatters_from_an_emitting_face_and_respects_the_emitter_gate() {
+        let mut frame = floor_only();
+        let emitter = Drawable::new(
+            id(3),
+            quad_centered(600.0),
+            DMat4::from_scale_rotation_translation(
+                DVec3::ONE,
+                DQuat::from_rotation_x(std::f64::consts::PI),
+                DVec3::new(0.0, 0.0, 800.0),
+            ),
+            [1.0, 1.0, 1.0, 1.0],
+        )
+        .with_surface(scene::Surface { emission: [1.0; 3], emission_strength: 2.0, ..scene::Surface::MATTE });
+        frame.push(emitter);
+        let base = volume_dust();
+        let request = Request::new(16, 16, 32).expect("a probe");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let off = render(&frame, camera, &settings, &progress, &snapshots).expect("volume off").raw().linear().to_vec();
+        let dusty = volume_probe(&frame, base);
+        let gated = volume_probe(&frame, base.with_sources(false, true));
+        assert!(
+            mean_light(&dusty) > mean_light(&off) * 1.01,
+            "the emitting face scatters into the dust: {} vs {}",
+            mean_light(&dusty),
+            mean_light(&off)
+        );
+        assert_eq!(gated, off, "turning emitting faces off leaves the volume-off picture byte-identical");
+    }
+
+    #[test]
+    fn dust_scatters_from_uniform_sky_and_hdri_environment_and_respects_the_gate() {
+        let frame = floor_only();
+        let base = volume_dust();
+        let request = Request::new(16, 16, 32).expect("a probe");
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let environment_settings = |volume: Option<crate::Volume>| {
+            let settings = Settings::new(request, 1.0)
+                .expect("settings")
+                .without_denoise()
+                .with_retire(false)
+                .with_backend(Backend::Cpu)
+                .with_global_light(true)
+                .with_environment(0.35)
+                .expect("a studio environment");
+            match volume {
+                Some(volume) => settings.with_volume(volume).expect("a volume"),
+                None => settings,
+            }
+        };
+        let off = render(&frame, camera, &environment_settings(None), &progress, &snapshots)
+            .expect("volume off")
+            .raw()
+            .linear()
+            .to_vec();
+        let dusty = render(&frame, camera, &environment_settings(Some(base)), &progress, &snapshots)
+            .expect("volume on")
+            .raw()
+            .linear()
+            .to_vec();
+        let gated =
+            render(&frame, camera, &environment_settings(Some(base.with_sources(true, false))), &progress, &snapshots)
+                .expect("environment gate")
+                .raw()
+                .linear()
+                .to_vec();
+        assert!(
+            mean_light(&dusty) > mean_light(&off) * 1.005,
+            "the uniform environment scatters into the dust: {} vs {}",
+            mean_light(&dusty),
+            mean_light(&off)
+        );
+        assert_eq!(gated, off, "turning the environment off leaves the volume-off picture byte-identical");
+
+        let mut sky_frame = floor_only();
+        sky_frame.lighting.sky = Some(scene::Sky::new(0.6, 1.0, 2.0, 1.0).expect("sky"));
+        let sky_dusty = volume_probe(&sky_frame, base);
+        assert!(mean_light(&sky_dusty) > 1.0e-5, "the sky dome scatters into the dust: {}", mean_light(&sky_dusty));
+
+        let image = scene::HdriImage::new(4, 2, vec![[0.5f32, 0.5, 0.5]; 8]).expect("an HDRI image");
+        let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("an environment map");
+        let map_frame = floor_only();
+        let with_map = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu)
+            .with_environment_map(Some(map))
+            .with_volume(base)
+            .expect("a volume");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let hdri =
+            render(&map_frame, camera, &with_map, &progress, &snapshots).expect("HDRI volume").raw().linear().to_vec();
+        assert!(mean_light(&hdri) > 1.0e-4, "the HDRI environment scatters into the dust: {}", mean_light(&hdri));
+    }
+
+    #[test]
+    #[ignore = "cost probe; run with `cargo test -p final --lib dust_source_cost_probe -- --ignored --nocapture`"]
+    fn dust_source_cost_probe_reports_overhead_against_volume_off() {
+        // Y94: measure the added volume cost for the area + emitter sources against volume off on
+        // the CPU backend (a constant number of extra shadow evaluations per sample).
+        let mut frame = area_floor_frame();
+        let emitter = Drawable::new(
+            id(4),
+            quad_centered(600.0),
+            DMat4::from_scale_rotation_translation(
+                DVec3::ONE,
+                DQuat::from_rotation_x(std::f64::consts::PI),
+                DVec3::new(1200.0, 0.0, 600.0),
+            ),
+            [1.0, 1.0, 1.0, 1.0],
+        )
+        .with_surface(scene::Surface { emission: [1.0; 3], emission_strength: 1.5, ..scene::Surface::MATTE });
+        frame.push(emitter);
+        let request = Request::new(64, 64, 8).expect("a probe");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let off = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let on = off.clone().with_volume(volume_dust()).expect("a volume");
+        let time = |settings: &Settings| {
+            let started = std::time::Instant::now();
+            let _ = render(&frame, camera, settings, &progress, &snapshots).expect("the probe renders");
+            started.elapsed()
+        };
+        let _ = time(&off);
+        let mut off_time = std::time::Duration::MAX;
+        let mut on_time = std::time::Duration::MAX;
+        for _ in 0..3 {
+            off_time = off_time.min(time(&off));
+            on_time = on_time.min(time(&on));
+        }
+        let overhead = (on_time.as_secs_f64() / off_time.as_secs_f64() - 1.0) * 100.0;
+        println!(
+            "CPU dust source cost probe (64x64, 8 spp, area window + emitting face + uniform dust): off {off_time:?}, on {on_time:?}, overhead {overhead:+.1}%"
+        );
+        assert!(overhead < 100.0, "the CPU dust sources keep a bounded overhead: {overhead:+.1}%");
+    }
+
+    fn xz_quad(y: f32, x0: f32, x1: f32, z0: f32, z1: f32) -> Arc<MeshData> {
+        Arc::new(MeshData {
+            positions: vec![[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+        })
+    }
+
+    #[test]
+    #[ignore = "writes the checked-in evidence PNG; run with `cargo test -p final --lib window_lit_room -- --ignored --nocapture`"]
+    fn window_lit_room_shows_dust_shafts_evidence_png() {
+        // Y94 evidence: a dark room with a window opening in its wall and a low sun outside; dust
+        // in the room catches the light admitted through the opening as visible shafts.
+        let mut frame = SceneFrame::default();
+        let wall = [0.035, 0.035, 0.04, 1.0];
+        frame.push(Drawable::new(
+            id(11),
+            quad(7000.0),
+            DMat4::from_translation(DVec3::new(-3500.0, -4000.0, 0.0)),
+            [0.06, 0.06, 0.065, 1.0],
+        ));
+        // Side walls and a ceiling give the beam surfaces to read against.
+        frame.push(Drawable::new(id(12), xz_quad(2600.0, -5000.0, -600.0, 0.0, 5000.0), DMat4::IDENTITY, wall));
+        frame.push(Drawable::new(id(13), xz_quad(2600.0, 600.0, 5000.0, 0.0, 5000.0), DMat4::IDENTITY, wall));
+        frame.push(Drawable::new(id(14), xz_quad(2600.0, -600.0, 600.0, 0.0, 900.0), DMat4::IDENTITY, wall));
+        frame.push(Drawable::new(id(15), xz_quad(2600.0, -600.0, 600.0, 1900.0, 5000.0), DMat4::IDENTITY, wall));
+        // Two thin mullions across the opening break the beam into distinct shafts.
+        frame.push(Drawable::new(
+            id(16),
+            xz_quad(2580.0, -70.0, 70.0, 900.0, 1900.0),
+            DMat4::IDENTITY,
+            [0.05, 0.05, 0.05, 1.0],
+        ));
+        frame.push(Drawable::new(
+            id(17),
+            xz_quad(2580.0, -600.0, 600.0, 1360.0, 1440.0),
+            DMat4::IDENTITY,
+            [0.05, 0.05, 0.05, 1.0],
+        ));
+        frame.lighting.key_direction = DVec3::new(0.38, 0.78, 0.5).try_normalize().unwrap_or(DVec3::Y);
+        frame.lighting.key_color = [1.9, 1.6, 1.25];
+        frame.lighting.key_is_default = false;
+        frame.lighting.environment = [0.0; 3];
+        let eye = DVec3::new(-120.0, -3400.0, 900.0);
+        let centre = DVec3::new(0.0, 2600.0, 1100.0);
+        let forward = (centre - eye).try_normalize().unwrap_or(DVec3::Y);
+        let right = forward.cross(DVec3::Z).try_normalize().unwrap_or(DVec3::X);
+        let up = right.cross(forward).try_normalize().unwrap_or(DVec3::Z);
+        let camera = Camera::default().looked_from(eye, right, up, forward);
+        let request = Request::new(320, 200, 64).expect("an evidence frame");
+        let volume = crate::Volume::new(true, 0.2, [1.0, 0.98, 0.95], 2.1, 0.35)
+            .expect("dust")
+            .with_shape(1.2, 0.65, 14.0)
+            .expect("shaped dust");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .with_retire(false)
+            .with_backend(Backend::Cpu)
+            .with_volume(volume)
+            .expect("a volume");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let pictures = render(&frame, camera, &settings, &progress, &snapshots).expect("the evidence renders");
+        let pixels = pictures.raw().linear().to_vec();
+        let image =
+            crate::image::Image::from_linear(request.width(), request.height(), &pixels).expect("the image fits");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/window-dust-shafts.png");
+        crate::image::save(&image, 1.0, &path).expect("the evidence PNG is written");
+        let mean = mean_light(&pixels);
+        let bright = pixels.iter().filter(|pixel| pixel[0] > 0.02).count();
+        println!("window dust evidence: mean {mean:.4}, bright pixels {bright}, wrote {}", path.display());
+        assert!(bright > 200, "the window shaft brightens a visible region: {bright} pixels");
     }
 }
