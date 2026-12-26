@@ -258,6 +258,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:body-booleans` | map | Body booleans | `plan/map.md` |
 | `map:body-height-field` | map | Body height field | `plan/map.md` |
 | `map:body-profile` | map | Body profile | `plan/map.md` |
+| `map:cad-dimension-tools` | map | CAD dimension tools | `plan/map.md` |
 | `map:camera-figure-and-default-aim` | map | Camera figure and default aim | `plan/map.md` |
 | `map:camera-frame-size` | map | Camera frame size | `plan/map.md` |
 | `map:camera-lens-depth-of-field` | map | Camera lens (depth of field) | `plan/map.md` |

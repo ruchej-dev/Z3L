@@ -80,24 +80,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cargo xtask ci --changed is green.
   `files: crates/render/src/lib.rs,crates/render/src/scene.wgsl,crates/render/src/ao.wgsl,app/src/view_layout.rs,app/src/document.rs,app/src/frame_tests.rs,plan/notes/Y93.md`
 
-- `[ ]` **Z2** Dimension tools: full CAD set with live placement, preview, editing, icons and UI
-  Why: Owner request 2026-12-25: full CAD dimension tools for drawings.
-  Shape: Add the full CAD dimension tool set and interactive placement: linear (smart
-   horizontal/vertical/aligned), from-base/baseline stack, chain/continued, angular (two
-   lines/three points), radius, diameter, arc length and ordinate/leader note where the CAD set
-   expects it. Each tool has pointer steps with status-bar hints, live preview, snapping,
-   Escape cancel, Enter/click commit in one undo entry, editable placement (offset/drag grips,
-   text position), precision/units/reference override and card fields; ribbon cells with
-   drafting-grammar SVG icons and EN/RU messages. Follow .pi/skills/drafting/SKILL.md and
-   references/dimensions.md: extension line gap/overshoot, arrow/tick terminators, text above
-   line, radius leader angled with centre cross, diameter through centre, unit once, no
-   duplicate dimension. UI audit pre-flight/post-flight in task note.
-  Done: Headless RawInput/UI tests drive every dimension tool from points and placed geometry:
-   preview, commit, cancel, edit placement/value/style, undo/redo; rendered text/lines follow
-   the drafting grammar and fit narrow panels in EN/RU both themes;
-   icons/assets/README/inventory rows exist and ui-rules/layers/kb/skills gates are green;
-   cargo xtask changed check green.
-  `files: crates/ui/src,app/src,assets/icons,crates/text/src/messages.rs,crates/engine/src`
 - `[ ]` **Z3** Associative geometry anchors: auto-dimension from a straight line or arc/circle of any object kind
   Why: Owner requirement 2026-12-25: a dimension must see a straight line of any object, not
    only a flat/planar figure, so the dimension can be built automatically.
@@ -224,6 +206,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Z2** Dimension tools: full CAD set with live placement, preview, editing, icons and UI
+  Why: Owner request 2026-12-25: full CAD dimension tools for drawings.
+  Shape: Add the full CAD dimension tool set and interactive placement: linear (smart
+   horizontal/vertical/aligned), from-base/baseline stack, chain/continued, angular (two
+   lines/three points), radius, diameter, arc length and ordinate/leader note where the CAD set
+   expects it. Each tool has pointer steps with status-bar hints, live preview, snapping,
+   Escape cancel, Enter/click commit in one undo entry, editable placement (offset/drag grips,
+   text position), precision/units/reference override and card fields; ribbon cells with
+   drafting-grammar SVG icons and EN/RU messages. Follow .pi/skills/drafting/SKILL.md and
+   references/dimensions.md: extension line gap/overshoot, arrow/tick terminators, text above
+   line, radius leader angled with centre cross, diameter through centre, unit once, no
+   duplicate dimension. UI audit pre-flight/post-flight in task note.
+  Done: Headless RawInput/UI tests drive every dimension tool from points and placed geometry:
+   preview, commit, cancel, edit placement/value/style, undo/redo; rendered text/lines follow
+   the drafting grammar and fit narrow panels in EN/RU both themes;
+   icons/assets/README/inventory rows exist and ui-rules/layers/kb/skills gates are green;
+   cargo xtask changed check green.
+  `files: crates/ui/src,app/src,assets/icons,crates/text/src/messages.rs,crates/engine/src` — `a8ad60c`
 
 - `[x]` **Y94** Dust shafts from every light source (windows/area, emitters, environment, point, sun) with per-light Volume Scatter toggle and persisted volume settings
   Why: Owner report 2026-12-25: light shafts in dust stopped appearing and the owner wants
