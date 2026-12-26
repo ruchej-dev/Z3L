@@ -1,10 +1,12 @@
 //! The selected light card.
 //!
 //! A light is a scene object ([ADR 0036]): the card renames it and edits its kind, colour and
-//! intensity or power. Every number is a scrub and commits as one edit — a drag shows the running
-//! number and commits once on release as one undo entry, typed text lands after a short debounce — so
-//! there is no Apply button. A sun intensity is a multiplier; a point power is in watts ([ADR 0039]); a window
-//! is watts over a face, and the card gives the face its two sides in millimetres ([ADR 0247]).
+//! intensity or power, with the settings a final render reads: colour temperature, exposure, shadow
+//! casting, lobe factors, sun angle, lamp radius, spot cone and area face shape (Y96). Every number
+//! is a scrub and commits as one edit — a drag shows the running number and commits once on release
+//! as one undo entry, typed text lands after a short debounce — so there is no Apply button. A sun
+//! strength is W/m²; a point, area or spot power is in watts ([ADR 0039]); a window is watts over a
+//! face, and the card gives the face its two sides in millimetres ([ADR 0247]).
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 //! [ADR 0039]: ../docs/decisions/0039-point-lights-use-watts-and-inverse-square-falloff.md
@@ -14,9 +16,9 @@ use egui::{Button, Key, RichText, TextEdit, Ui};
 use engine::scene_cmds::{LIGHT_AIM_SET_ID, LIGHT_IES_SET_ID, LIGHT_PARAMS_SET_ID};
 use engine::{EditScope, LightAimSet, LightIesSet, LightParamsSet, Session};
 use geom::DVec3;
-use model::{Id, IesProfile, LightKind, LightNode, LightSize, Placement};
+use model::{AreaShape, Id, IesProfile, LightKind, LightNode, LightSize, LightSpec, Placement};
 use text::{Lang, Message};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::command::{dispatch, json};
 use crate::scrub::{CommitPolicy, Scrub};
@@ -53,25 +55,55 @@ pub(crate) struct LightCard {
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
     light: Id,
-    base: (LightKind, [f32; 3], f32, LightSize, Placement),
+    base: (LightSpec, Placement),
     kind: LightKind,
     color: [f32; 3],
     intensity: f32,
     width_mm: f64,
     height_mm: f64,
+    temperature: f32,
+    use_temperature: bool,
+    exposure: f32,
+    cast_shadow: bool,
+    diffuse_factor: f32,
+    specular_factor: f32,
+    volume_factor: f32,
+    angle_deg: f64,
+    radius_mm: f64,
+    spot_size_deg: f64,
+    spot_blend: f32,
+    area_shape: AreaShape,
+    spread_deg: f64,
+    normalize: bool,
+    portal: bool,
     target: [f64; 3],
 }
 
 impl Draft {
-    fn new(light: Id, kind: LightKind, color: [f32; 3], intensity: f32, size: LightSize, world: Placement) -> Self {
+    fn new(light: Id, spec: LightSpec, world: Placement) -> Self {
         Self {
             light,
-            base: (kind, color, intensity, size, world),
-            kind,
-            color,
-            intensity,
-            width_mm: size.width().millimetres_f64(),
-            height_mm: size.height().millimetres_f64(),
+            base: (spec, world),
+            kind: spec.kind,
+            color: spec.color,
+            intensity: spec.intensity,
+            width_mm: spec.size.width().millimetres_f64(),
+            height_mm: spec.size.height().millimetres_f64(),
+            temperature: spec.temperature,
+            use_temperature: spec.use_temperature,
+            exposure: spec.exposure,
+            cast_shadow: spec.cast_shadow,
+            diffuse_factor: spec.diffuse_factor,
+            specular_factor: spec.specular_factor,
+            volume_factor: spec.volume_factor,
+            angle_deg: spec.angle.degrees_f64(),
+            radius_mm: spec.radius.millimetres_f64(),
+            spot_size_deg: spec.spot_size.degrees_f64(),
+            spot_blend: spec.spot_blend,
+            area_shape: spec.area_shape,
+            spread_deg: spec.spread.degrees_f64(),
+            normalize: spec.normalize,
+            portal: spec.portal,
             target: aim_point(world),
         }
     }
@@ -93,10 +125,10 @@ impl LightCard {
         };
         let world = session.project().world_placement(light_id).unwrap_or(light.placement());
         let ies = light.ies().map(|profile| (profile.vertical_angles().len(), profile.horizontal_angles().len()));
-        let base = (light.kind(), light.color(), light.intensity(), light.size(), world);
+        let base = (light.spec(), world);
         if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base) {
             self.error = None;
-            self.draft = Some(Draft::new(light_id, base.0, base.1, base.2, base.3, base.4));
+            self.draft = Some(Draft::new(light_id, base.0, base.1));
         }
         let Some(draft) = self.draft.as_mut() else {
             return;
@@ -109,16 +141,19 @@ impl LightCard {
         let aim_fresh = session.edit_scope();
         let previous_kind = draft.kind;
         let mut switched = false;
+        let mut instant = false;
         let mut commit = None;
         let mut aim_commit = None;
         let mut cancelled = Vec::new();
         let mut refused = None;
+
         ui.separator();
         section(ui, "light.params", Message::SectionLight.text(lang), false, |ui| {
             ui.horizontal(|ui| {
                 switched |= ui.radio_value(&mut draft.kind, LightKind::Sun, Message::Sun.text(lang)).changed();
                 switched |= ui.radio_value(&mut draft.kind, LightKind::Point, Message::Point.text(lang)).changed();
                 switched |= ui.radio_value(&mut draft.kind, LightKind::Area, Message::Area.text(lang)).changed();
+                switched |= ui.radio_value(&mut draft.kind, LightKind::Spot, Message::Spot.text(lang)).changed();
             });
             // A radiated kind is measured in watts, so a sun multiplier becomes a lamp-sized power:
             // the two that radiate from a place spread it over a face or a sphere (ADR 0039, 0247).
@@ -144,11 +179,28 @@ impl LightCard {
                     cancelled.extend(outcome.cancelled);
                 });
             }
+            let changed = ui.checkbox(&mut draft.use_temperature, Message::UseTemperature.text(lang)).changed();
+            instant |= changed;
+            if draft.use_temperature {
+                let (temperature_commit, temperature_error, temperature_cancelled) = scrub_f32(
+                    ui,
+                    Message::Temperature.text(lang),
+                    &mut draft.temperature,
+                    LightNode::MIN_TEMPERATURE..=LightNode::MAX_TEMPERATURE,
+                    50.0,
+                    0,
+                    "K",
+                    fresh,
+                );
+                commit = temperature_commit.or(commit);
+                refused = refused.or(temperature_error);
+                cancelled.extend(temperature_cancelled);
+            }
             ui.horizontal(|ui| {
-                // A sun stores an irradiance multiplier; a point or area light stores radiant power
+                // A sun stores strength in W/m²; a point, area or spot light stores radiant power
                 // in watts (ADR 0039, 0247). The two units get their own label, unit and speed.
                 let (label, unit, speed) = if draft.kind == LightKind::Sun {
-                    (Message::Intensity.text(lang), "", 0.05)
+                    (Message::LightStrength.text(lang), "W/m²", 0.05)
                 } else {
                     (Message::PowerWatts.text(lang), "W", 10.0)
                 };
@@ -167,14 +219,139 @@ impl LightCard {
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
             });
-            // A window's face: two sides in millimetres, meaningful only for the kind that has one.
-            if draft.kind == LightKind::Area {
+            let (exposure_commit, exposure_error, exposure_cancelled) = scrub_f32(
+                ui,
+                Message::ExposureStops.text(lang),
+                &mut draft.exposure,
+                LightNode::MIN_EXPOSURE..=LightNode::MAX_EXPOSURE,
+                0.1,
+                2,
+                "st",
+                fresh,
+            );
+            commit = exposure_commit.or(commit);
+            refused = refused.or(exposure_error);
+            cancelled.extend(exposure_cancelled);
+            instant |= ui.checkbox(&mut draft.cast_shadow, Message::CastShadow.text(lang)).changed();
+            for (label, value) in [
+                (Message::DiffuseFactor, &mut draft.diffuse_factor),
+                (Message::SpecularFactor, &mut draft.specular_factor),
+                (Message::VolumeFactor, &mut draft.volume_factor),
+            ] {
+                let (factor_commit, factor_error, factor_cancelled) =
+                    scrub_f32(ui, label.text(lang), value, 0.0..=1.0, 0.01, 2, "", fresh);
+                commit = factor_commit.or(commit);
+                refused = refused.or(factor_error);
+                cancelled.extend(factor_cancelled);
+            }
+        });
+
+        // The kind's own shape: a sun's angular diameter, a lamp's radius, a spot's cone or an area
+        // face's shape and spread (Y96).
+        ui.separator();
+        section(ui, "light.emission", Message::SectionLightEmission.text(lang), false, |ui| match draft.kind {
+            LightKind::Sun => {
+                let (angle_commit, angle_error, angle_cancelled) = scrub_f64(
+                    ui,
+                    Message::SunAngle.text(lang),
+                    &mut draft.angle_deg,
+                    0.0..=LightNode::MAX_ANGLE.degrees_f64(),
+                    0.1,
+                    2,
+                    "°",
+                    fresh,
+                );
+                commit = angle_commit.or(commit);
+                refused = refused.or(angle_error);
+                cancelled.extend(angle_cancelled);
+            }
+            LightKind::Point | LightKind::Spot => {
+                let (radius_commit, radius_error, radius_cancelled) = scrub_f64(
+                    ui,
+                    Message::LampRadius.text(lang),
+                    &mut draft.radius_mm,
+                    0.0..=LightNode::MAX_RADIUS.millimetres_f64(),
+                    1.0,
+                    1,
+                    "mm",
+                    fresh,
+                );
+                commit = radius_commit.or(commit);
+                refused = refused.or(radius_error);
+                cancelled.extend(radius_cancelled);
+                if draft.kind == LightKind::Spot {
+                    let (size_commit, size_error, size_cancelled) = scrub_f64(
+                        ui,
+                        Message::SpotSize.text(lang),
+                        &mut draft.spot_size_deg,
+                        LightNode::MIN_SPOT_SIZE.degrees_f64()..=LightNode::MAX_SPOT_SIZE.degrees_f64(),
+                        0.5,
+                        1,
+                        "°",
+                        fresh,
+                    );
+                    commit = size_commit.or(commit);
+                    refused = refused.or(size_error);
+                    cancelled.extend(size_cancelled);
+                    let (blend_commit, blend_error, blend_cancelled) = scrub_f32(
+                        ui,
+                        Message::SpotBlend.text(lang),
+                        &mut draft.spot_blend,
+                        0.0..=1.0,
+                        0.01,
+                        2,
+                        "",
+                        fresh,
+                    );
+                    commit = blend_commit.or(commit);
+                    refused = refused.or(blend_error);
+                    cancelled.extend(blend_cancelled);
+                }
+            }
+            LightKind::Area => {
+                ui.horizontal(|ui| {
+                    ui.label(Message::AreaShape.text(lang));
+                    let before = draft.area_shape;
+                    egui::ComboBox::from_id_salt("light.area_shape")
+                        .selected_text(area_shape_label(draft.area_shape, lang))
+                        .show_ui(ui, |ui| {
+                            for shape in [AreaShape::Square, AreaShape::Rectangle, AreaShape::Disk, AreaShape::Ellipse]
+                            {
+                                ui.selectable_value(&mut draft.area_shape, shape, area_shape_label(shape, lang));
+                            }
+                        });
+                    instant |= draft.area_shape != before;
+                });
                 for (label, value) in [(Message::Width, &mut draft.width_mm), (Message::Height, &mut draft.height_mm)] {
-                    let (side_commit, side_error, side_cancelled) = side_field(ui, lang, label, value, fresh);
+                    let (side_commit, side_error, side_cancelled) = scrub_f64(
+                        ui,
+                        label.text(lang),
+                        value,
+                        LightSize::MIN.millimetres_f64()..=LightSize::MAX.millimetres_f64(),
+                        1.0,
+                        0,
+                        "mm",
+                        fresh,
+                    );
                     commit = side_commit.or(commit);
                     refused = refused.or(side_error);
                     cancelled.extend(side_cancelled);
                 }
+                let (spread_commit, spread_error, spread_cancelled) = scrub_f64(
+                    ui,
+                    Message::AreaSpread.text(lang),
+                    &mut draft.spread_deg,
+                    0.0..=LightNode::MAX_SPREAD.degrees_f64(),
+                    1.0,
+                    0,
+                    "°",
+                    fresh,
+                );
+                commit = spread_commit.or(commit);
+                refused = refused.or(spread_error);
+                cancelled.extend(spread_cancelled);
+                instant |= ui.checkbox(&mut draft.normalize, Message::AreaNormalize.text(lang)).changed();
+                instant |= ui.checkbox(&mut draft.portal, Message::AreaPortal.text(lang)).changed();
             }
         });
 
@@ -259,7 +436,7 @@ impl LightCard {
             session.cancel_edit(scope);
         }
         let mut dispatched = false;
-        let commit = if switched { Some(None) } else { commit.map(Some) };
+        let commit = if switched || instant { Some(None) } else { commit.map(Some) };
         if let Some(scope) = commit {
             dispatched = true;
             match params_from_draft(&fields, lang).and_then(|request| apply_params(session, request, scope)) {
@@ -314,6 +491,85 @@ impl LightCard {
     }
 }
 
+/// The localized name of an area light shape.
+fn area_shape_label(shape: AreaShape, lang: Lang) -> String {
+    let message = match shape {
+        AreaShape::Square => Message::AreaShapeSquare,
+        AreaShape::Rectangle => Message::AreaShapeRectangle,
+        AreaShape::Disk => Message::AreaShapeDisk,
+        AreaShape::Ellipse => Message::AreaShapeEllipse,
+    };
+    message.text(lang).to_owned()
+}
+
+/// One labelled f32 scrub row, sharing the card's commit and refusal behaviour.
+#[allow(clippy::too_many_arguments)]
+fn scrub_f32(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    speed: f64,
+    decimals: usize,
+    unit: &str,
+    fresh: EditScope,
+) -> (Option<EditScope>, Option<Message>, Vec<EditScope>) {
+    let mut commit = None;
+    let mut error = None;
+    let mut cancelled = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let outcome = Scrub::new(value)
+            .speed(speed)
+            .range(range)
+            .decimals(decimals)
+            .unit(unit)
+            .policy(CommitPolicy::OnRelease)
+            .edit(fresh)
+            .show(ui);
+        if outcome.commit {
+            commit = outcome.scope;
+        }
+        error = outcome.error;
+        cancelled.extend(outcome.cancelled);
+    });
+    (commit, error, cancelled)
+}
+
+/// One labelled f64 scrub row, sharing the card's commit and refusal behaviour.
+#[allow(clippy::too_many_arguments)]
+fn scrub_f64(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    decimals: usize,
+    unit: &str,
+    fresh: EditScope,
+) -> (Option<EditScope>, Option<Message>, Vec<EditScope>) {
+    let mut commit = None;
+    let mut error = None;
+    let mut cancelled = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let outcome = Scrub::new(value)
+            .speed(speed)
+            .range(range)
+            .decimals(decimals)
+            .unit(unit)
+            .policy(CommitPolicy::OnRelease)
+            .edit(fresh)
+            .show(ui);
+        if outcome.commit {
+            commit = outcome.scope;
+        }
+        error = outcome.error;
+        cancelled.extend(outcome.cancelled);
+    });
+    (commit, error, cancelled)
+}
+
 /// Reads the draft's target fields as micrometre lengths, refusing a value outside the editable range.
 fn target_from_draft(draft: &Draft, lang: Lang) -> Result<[Length; 3], String> {
     let mut lengths = [Length::ZERO; 3];
@@ -348,50 +604,12 @@ fn apply_ies(session: &mut Session, light: Id, ies: Option<IesProfile>) -> Resul
     dispatch(session, LIGHT_IES_SET_ID, &params).map(|_| ())
 }
 
-/// A side of a face in whole millimetres, the unit the card reads and writes.
-fn millimetres(value: Length) -> f64 {
-    value.millimetres_f64()
-}
-
-/// One side of a window's face as a scrub in millimetres.
-///
-/// It returns the same three answers a field of the card does — the undo scope of a commit, the
-/// refusal of a typed number, and a cancelled scope — because the caller treats them identically.
-fn side_field(
-    ui: &mut Ui,
-    lang: Lang,
-    label: Message,
-    value: &mut f64,
-    fresh: EditScope,
-) -> (Option<EditScope>, Option<Message>, Vec<EditScope>) {
-    let mut commit = None;
-    let mut error = None;
-    let mut cancelled = Vec::new();
-    ui.horizontal(|ui| {
-        ui.label(label.text(lang));
-        let outcome = Scrub::new(value)
-            .speed(1.0)
-            .range(millimetres(LightSize::MIN)..=millimetres(LightSize::MAX))
-            .decimals(0)
-            .unit("mm")
-            .policy(CommitPolicy::OnRelease)
-            .edit(fresh)
-            .show(ui);
-        if outcome.commit {
-            commit = outcome.scope;
-        }
-        error = outcome.error;
-        cancelled.extend(outcome.cancelled);
-    });
-    (commit, error, cancelled)
-}
-
 /// The intensity a light takes when its kind changes.
 ///
-/// A sun is a multiplier and a lamp is watts, and the two are not the same number: a sun of one
-/// becomes a thousand-watt lamp, and a thousand-watt lamp becomes a sun of one again. A value already
-/// in the target unit is kept (a lamp of 250 W switched to a window is still a lamp of 250 W), and a
-/// lamp too dim to describe a sun becomes the dimmest sun rather than a zero.
+/// A sun is W/m² and a lamp is watts, and the two are not the same number: a sun of one becomes a
+/// thousand-watt lamp, and a thousand-watt lamp becomes a sun of one again. A value already in the
+/// target unit is kept (a lamp of 250 W switched to a window is still a lamp of 250 W), and a lamp
+/// too dim to describe a sun becomes the dimmest sun rather than a zero.
 fn converted_intensity(from: LightKind, to: LightKind, intensity: f32) -> f32 {
     if from == to {
         return intensity;
@@ -403,7 +621,7 @@ fn converted_intensity(from: LightKind, to: LightKind, intensity: f32) -> f32 {
     }
 }
 
-/// A sun intensity is a small multiplier; a point light needs a lamp-sized power in watts.
+/// A sun intensity is a small number; a point light needs a lamp-sized power in watts.
 fn power_for_point_switch(intensity: f32) -> f32 {
     if intensity < SUN_TO_POINT_THRESHOLD { DEFAULT_POINT_POWER } else { intensity }
 }
@@ -420,19 +638,90 @@ fn params_from_draft(draft: &Draft, lang: Lang) -> Result<LightParamsSet, String
             Message::IntensityRange.with(lang, [unit.text(lang), LightNode::MAX_INTENSITY.to_string().as_str()])
         );
     }
+    range_f32(draft.temperature, LightNode::MIN_TEMPERATURE, LightNode::MAX_TEMPERATURE, Message::Temperature, lang)?;
+    range_f32(draft.exposure, LightNode::MIN_EXPOSURE, LightNode::MAX_EXPOSURE, Message::ExposureStops, lang)?;
+    range_f32(draft.diffuse_factor, 0.0, 1.0, Message::DiffuseFactor, lang)?;
+    range_f32(draft.specular_factor, 0.0, 1.0, Message::SpecularFactor, lang)?;
+    range_f32(draft.volume_factor, 0.0, 1.0, Message::VolumeFactor, lang)?;
+    range_f64(draft.angle_deg, 0.0, LightNode::MAX_ANGLE.degrees_f64(), Message::SunAngle, lang)?;
+    range_f64(draft.radius_mm, 0.0, LightNode::MAX_RADIUS.millimetres_f64(), Message::LampRadius, lang)?;
+    range_f64(
+        draft.spot_size_deg,
+        LightNode::MIN_SPOT_SIZE.degrees_f64(),
+        LightNode::MAX_SPOT_SIZE.degrees_f64(),
+        Message::SpotSize,
+        lang,
+    )?;
+    range_f32(draft.spot_blend, 0.0, 1.0, Message::SpotBlend, lang)?;
+    range_f64(draft.spread_deg, 0.0, LightNode::MAX_SPREAD.degrees_f64(), Message::AreaSpread, lang)?;
     let size = LightSize::new(whole_millimetres(draft.width_mm), whole_millimetres(draft.height_mm)).map_err(|_| {
         Message::LightSizeRange.with(
             lang,
-            [millimetres(LightSize::MIN).to_string().as_str(), millimetres(LightSize::MAX).to_string().as_str()],
+            [
+                LightSize::MIN.millimetres_f64().to_string().as_str(),
+                LightSize::MAX.millimetres_f64().to_string().as_str(),
+            ],
         )
     })?;
-    Ok(LightParamsSet { light: draft.light, kind: draft.kind, color, intensity: draft.intensity, size })
+    Ok(LightParamsSet {
+        light: draft.light,
+        kind: draft.kind,
+        color,
+        intensity: draft.intensity,
+        size,
+        temperature: draft.temperature,
+        use_temperature: draft.use_temperature,
+        exposure: draft.exposure,
+        cast_shadow: draft.cast_shadow,
+        diffuse_factor: draft.diffuse_factor,
+        specular_factor: draft.specular_factor,
+        volume_factor: draft.volume_factor,
+        angle: degrees(draft.angle_deg),
+        radius: micrometres(draft.radius_mm),
+        spot_size: degrees(draft.spot_size_deg),
+        spot_blend: draft.spot_blend,
+        area_shape: draft.area_shape,
+        spread: degrees(draft.spread_deg),
+        normalize: draft.normalize,
+        portal: draft.portal,
+    })
+}
+
+fn range_f32(value: f32, min: f32, max: f32, label: Message, lang: Lang) -> Result<(), String> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        return Ok(());
+    }
+    Err(Message::LightRange.with(lang, [label.text(lang), &min.to_string(), &max.to_string()]))
+}
+
+fn range_f64(value: f64, min: f64, max: f64, label: Message, lang: Lang) -> Result<(), String> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        return Ok(());
+    }
+    Err(Message::LightRange.with(lang, [label.text(lang), &min.to_string(), &max.to_string()]))
+}
+
+/// A finite millimetre reading as the document's length; a non-finite one is zero, refused by the
+/// size check rather than rounded to a side nobody typed.
+fn micrometres(millimetres: f64) -> Length {
+    if !millimetres.is_finite() {
+        return Length::ZERO;
+    }
+    Length::from_micrometres((millimetres * 1_000.0).round() as i64)
 }
 
 /// A card's millimetre reading as the document's length: a reading the document cannot hold is zero,
 /// which the size check then refuses with the range rather than a rounded side nobody typed.
 fn whole_millimetres(value: f64) -> Length {
     Length::from_millimetres_f64(value).unwrap_or(Length::ZERO)
+}
+
+/// A finite degree reading as the document's angle; a non-finite one is zero and refused by range.
+fn degrees(value: f64) -> Degrees {
+    if !value.is_finite() {
+        return Degrees::ZERO;
+    }
+    Degrees::from_millidegrees((value * 1_000.0).round() as i64)
 }
 
 /// Applies the parameters; with a scope, the whole drag is one undo entry.
@@ -468,6 +757,21 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             intensity: 2.0,
             size: LightSize::DEFAULT,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
             look_at: None,
         })
         .expect("params");
@@ -476,50 +780,76 @@ mod tests {
         (session, light)
     }
 
+    fn draft_for(session: &Session, light: Id) -> Draft {
+        let node = session.project().light(light).expect("light");
+        Draft::new(light, node.spec(), session.project().world_placement(light).expect("world"))
+    }
+
     #[test]
     fn the_draft_reads_the_document_and_builds_one_request() {
-        let (_, light) = light_session();
-        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT, Placement::IDENTITY);
-        assert_eq!(
-            params_from_draft(&draft, Lang::En),
-            Ok(LightParamsSet {
-                light,
-                kind: LightKind::Sun,
-                color: [1.0, 0.9, 0.8],
-                intensity: 2.0,
-                size: LightSize::DEFAULT,
-            })
-        );
+        let (session, light) = light_session();
+        let draft = draft_for(&session, light);
+        let request = params_from_draft(&draft, Lang::En).expect("params");
+        assert_eq!(request.light, light);
+        assert_eq!(request.kind, LightKind::Sun);
+        assert_eq!(request.color, [1.0, 0.9, 0.8]);
+        assert_eq!(request.intensity, 2.0);
+        assert_eq!(request.angle, LightNode::CREATION_ANGLE);
+        assert_eq!(request.radius, LightNode::CREATION_RADIUS);
+        assert_eq!(request.spot_size, LightNode::DEFAULT_SPOT_SIZE);
+        assert_eq!(request.area_shape, AreaShape::Rectangle);
+    }
+
+    #[test]
+    fn a_spot_and_every_blender_setting_round_trip_through_one_request() {
+        let (mut session, light) = light_session();
+        let mut draft = draft_for(&session, light);
+        draft.kind = LightKind::Spot;
+        draft.intensity = 250.0;
+        draft.radius_mm = 125.0;
+        draft.spot_size_deg = 30.0;
+        draft.spot_blend = 0.4;
+        draft.use_temperature = true;
+        draft.temperature = 3200.0;
+        draft.exposure = 1.5;
+        draft.cast_shadow = false;
+        draft.diffuse_factor = 0.8;
+        draft.specular_factor = 0.5;
+        draft.volume_factor = 0.25;
+        let request = params_from_draft(&draft, Lang::En).expect("params");
+        apply_params(&mut session, request, None).expect("apply");
+        let node = session.project().light(light).expect("light");
+        assert_eq!(node.kind(), LightKind::Spot);
+        assert_eq!(node.radius().micrometres(), 125_000);
+        assert_eq!(node.spot_size().millidegrees(), 30_000);
+        assert_eq!(node.spot_blend(), 0.4);
+        assert!(node.use_temperature());
+        assert_eq!(node.temperature(), 3200.0);
+        assert_eq!(node.exposure(), 1.5);
+        assert!(!node.cast_shadow());
+        assert_eq!(node.diffuse_factor(), 0.8);
+        assert_eq!(node.specular_factor(), 0.5);
+        assert_eq!(node.volume_factor(), 0.25);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().light(light).expect("light").kind(), LightKind::Sun);
     }
 
     #[test]
     fn an_out_of_range_value_is_refused_before_dispatch() {
         let (session, light) = light_session();
         let before = session.project().revision();
-        let bad_color = Draft {
-            light,
-            base: (LightKind::Sun, [1.0; 3], 1.0, LightSize::DEFAULT, Placement::IDENTITY),
-            kind: LightKind::Point,
-            color: [1.5, 0.0, 0.0],
-            intensity: 1.0,
-            width_mm: 1000.0,
-            height_mm: 1000.0,
-            target: [0.0, 0.0, -1_000.0],
-        };
+        let base = draft_for(&session, light);
+        let bad_color = Draft { color: [1.5, 0.0, 0.0], ..base.clone() };
         assert!(params_from_draft(&bad_color, Lang::En).is_err());
-        let bad_intensity = Draft { color: [1.0; 3], intensity: f32::NAN, ..bad_color };
+        let bad_intensity = Draft { intensity: f32::NAN, ..base.clone() };
         assert!(params_from_draft(&bad_intensity, Lang::En).is_err());
-        // A window's face is checked in the card too, so a scrub past its end is a sentence.
-        let bad_face = Draft {
-            light,
-            base: (LightKind::Area, [1.0; 3], 40.0, LightSize::DEFAULT, Placement::IDENTITY),
-            kind: LightKind::Area,
-            color: [1.0; 3],
-            intensity: 40.0,
-            width_mm: 1.0,
-            height_mm: 1000.0,
-            target: [0.0, 0.0, -1_000.0],
-        };
+        let bad_temperature = Draft { temperature: 100.0, ..base.clone() };
+        let refusal = params_from_draft(&bad_temperature, Lang::En).expect_err("temperature is checked");
+        assert!(refusal.contains("Temperature"), "{refusal}");
+        let bad_radius = Draft { radius_mm: -1.0, ..base.clone() };
+        let refusal = params_from_draft(&bad_radius, Lang::En).expect_err("radius is checked");
+        assert!(refusal.contains("radius") || refusal.contains("Radius"), "{refusal}");
+        let bad_face = Draft { width_mm: 1.0, height_mm: 1000.0, ..base };
         let refusal = params_from_draft(&bad_face, Lang::En).expect_err("a 1 mm face is refused");
         assert_eq!(refusal, Message::LightSizeRange.with(Lang::En, ["10", "10000"]));
         assert_eq!(session.project().revision(), before);
@@ -527,7 +857,7 @@ mod tests {
 
     #[test]
     fn switching_a_sun_to_a_point_light_uses_a_lamp_sized_power() {
-        assert_eq!(power_for_point_switch(1.0), DEFAULT_POINT_POWER, "a sun multiplier becomes a lamp");
+        assert_eq!(power_for_point_switch(1.0), DEFAULT_POINT_POWER, "a sun strength becomes a lamp");
         assert_eq!(power_for_point_switch(2.5), DEFAULT_POINT_POWER);
         assert_eq!(power_for_point_switch(250.0), 250.0, "a value already in watts is kept");
         assert_eq!(power_for_point_switch(1000.0), 1000.0);
@@ -536,13 +866,14 @@ mod tests {
     #[test]
     fn a_kind_switch_round_trips_through_the_units_both_ways() {
         // A sun of one is a lamp of a thousand watts, and back again: the same light, not a scene
-        // blown out by a wattage read as a multiplier.
+        // blown out by a wattage read as intensity.
         let lamp = converted_intensity(LightKind::Sun, LightKind::Point, 1.0);
         assert_eq!(lamp, DEFAULT_POINT_POWER);
         assert_eq!(converted_intensity(LightKind::Point, LightKind::Sun, lamp), 1.0);
-        // A window and a point light share their unit, so a switch between them keeps the watts.
+        // A window, a point and a spot light share their unit, so a switch between them keeps the watts.
         assert_eq!(converted_intensity(LightKind::Point, LightKind::Area, 250.0), 250.0);
-        assert_eq!(converted_intensity(LightKind::Area, LightKind::Point, 250.0), 250.0);
+        assert_eq!(converted_intensity(LightKind::Area, LightKind::Spot, 250.0), 250.0);
+        assert_eq!(converted_intensity(LightKind::Spot, LightKind::Point, 250.0), 250.0);
         // A lamp too dim to describe a sun still becomes a light rather than a zero.
         assert_eq!(converted_intensity(LightKind::Point, LightKind::Sun, 1.0), MIN_SUN_INTENSITY);
     }
@@ -550,8 +881,7 @@ mod tests {
     #[test]
     fn the_target_field_aims_the_light_through_the_aim_command() {
         let (mut session, light) = light_session();
-        let world = session.project().world_placement(light).expect("world");
-        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT, world);
+        let draft = draft_for(&session, light);
         assert_eq!(draft.target, [0.0, 0.0, -1_000.0], "the aim shows one metre along local -Z");
 
         let aimed = Draft { target: [1_000.0, 1_000.0, 1_000.0], ..draft.clone() };
@@ -568,13 +898,9 @@ mod tests {
     #[test]
     fn applying_changes_one_revision_and_can_be_undone() {
         let (mut session, light) = light_session();
-        let request = LightParamsSet {
-            light,
-            kind: LightKind::Point,
-            color: [0.2, 0.3, 0.4],
-            intensity: 4.0,
-            size: LightSize::DEFAULT,
-        };
+        let draft =
+            Draft { kind: LightKind::Point, color: [0.2, 0.3, 0.4], intensity: 4.0, ..draft_for(&session, light) };
+        let request = params_from_draft(&draft, Lang::En).expect("params");
         apply_params(&mut session, request, None).expect("apply");
         let node = session.project().light(light).expect("light");
         assert_eq!(node.kind(), LightKind::Point);
@@ -593,6 +919,62 @@ mod tests {
         session.undo().expect("one undo entry");
         assert!(session.project().light(light).and_then(LightNode::ies).is_none());
         session.undo().expect("the light creation is undone too");
+    }
+
+    fn drawn_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, out: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn card_texts(session: &mut Session, light: Id) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        let mut card = LightCard::default();
+        let output = crate::section::opening::card(&ctx, screen, |ui| card.show(ui, session, light));
+        drawn_text(&output.shapes)
+    }
+
+    #[test]
+    fn the_card_draws_every_blender_setting_and_the_fields_of_the_selected_kind() {
+        let (mut session, light) = light_session();
+        let sun = card_texts(&mut session, light);
+        for label in ["Spot", "Cast shadows", "Diffuse factor", "Specular factor", "Volume factor", "Sun angle (°)"] {
+            assert!(sun.iter().any(|text| text == label), "sun card draws {label:?}: {sun:?}");
+        }
+        assert!(!sun.iter().any(|text| text == "Cone angle (°)"), "a sun has no cone: {sun:?}");
+
+        let mut draft = draft_for(&session, light);
+        draft.kind = LightKind::Spot;
+        let request = params_from_draft(&draft, Lang::En).expect("params");
+        apply_params(&mut session, request, None).expect("a spot");
+        let spot = card_texts(&mut session, light);
+        for label in ["Cone angle (°)", "Cone blend", "Radius (mm)"] {
+            assert!(spot.iter().any(|text| text == label), "spot card draws {label:?}: {spot:?}");
+        }
+
+        let mut draft = draft_for(&session, light);
+        draft.kind = LightKind::Area;
+        let request = params_from_draft(&draft, Lang::En).expect("params");
+        apply_params(&mut session, request, None).expect("a window");
+        let area = card_texts(&mut session, light);
+        for label in ["Face shape", "Spread (°)", "Normalize power", "Is portal"] {
+            assert!(area.iter().any(|text| text == label), "area card draws {label:?}: {area:?}");
+        }
     }
 
     #[test]

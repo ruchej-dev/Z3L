@@ -191,7 +191,17 @@ without a sun keeps the built-in key light, and point lights add to that key. A 
 `XY`, emitting from one side along its local `-Z` with its intensity read as watts over that face.
 Four of them reach one frame, and the final render samples each by solid angle
 ([ADR 0247](../decisions/0247-a-rectangular-light-is-a-face-at-watts.md)); the viewport shades the
-room from the middle of the face, at the same power. The document's active camera is the scene's **render** camera: the final render, the headless
+room from the middle of the face, at the same power. A fourth kind, `Spot`, radiates from a point
+inside a cone until the final render implements the cone (Y96). Every light also stores the
+Blender-like settings the final render reads in later tasks: `temperature`/`use_temperature`,
+`exposure` in stops, `cast_shadow`, `diffuse_factor`, `specular_factor`, `volume_factor`, a sun's
+`angle` and W/m² `intensity` (one old multiplier equals one W/m²), a point or spot `radius`, a
+spot's `spot_size` and `spot_blend`, and an area light's `area_shape` (Square, Rectangle, Disk,
+Ellipse), `spread`, `normalize` and `portal`. Absent fields load with neutral model defaults (zero
+sun angle and lamp radius, Rectangle, 180° spread, 6500 K unused, exposure 0, shadows on, factors 1,
+45° spot cone and 0.15 blend) so legacy scenes keep their look; `light.create` fills a new sun's
+angle with 0.526° and a new lamp's radius with 250 mm, and `light.params.set` replaces the whole
+spec in one undo entry (ADR 0424). The document's active camera is the scene's **render** camera: the final render, the headless
 commands and the Render place's default read it. Each viewport leaf keeps its own camera mode — Free
 (its navigable camera), Authored (a temporary look through an authored scene camera) or Pinned
 (locked to that camera) — and the document active camera never replaces it. The camera card's *Look

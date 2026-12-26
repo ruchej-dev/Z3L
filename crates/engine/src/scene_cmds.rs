@@ -12,14 +12,14 @@
 use geom::{DMat3, DQuat, DVec3};
 use materials::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 use model::{
-    Appearance, Boolean, BooleanOp, BooleanTool, CameraLens, CameraLook, CameraProjection, CameraSize, Constructive,
-    Environment, Extrude, Feature, Id, IesProfile, LightDraft, LightKind, LightNode, LightSize, LightSpec, MaterialRef,
-    ObjectDraft, Path as ModelPath, Placement, Project, ProjectError, ToolBody,
+    Appearance, AreaShape, Boolean, BooleanOp, BooleanTool, CameraLens, CameraLook, CameraProjection, CameraSize,
+    Constructive, Environment, Extrude, Feature, Id, IesProfile, LightDraft, LightKind, LightNode, LightSize,
+    LightSpec, MaterialRef, ObjectDraft, Path as ModelPath, Placement, Project, ProjectError, ToolBody,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
@@ -89,18 +89,123 @@ pub struct LightCreate {
     pub name: String,
     /// Placement relative to the parent container.
     pub placement: Placement,
-    /// Directional sun, point light or rectangular emitter.
+    /// Directional sun, point light, rectangular emitter or spot.
     pub kind: LightKind,
     /// Linear RGB colour, each component inside `0.0..=1.0`.
     pub color: [f32; 3],
-    /// A sun's irradiance multiplier, or a point or area light's radiant power in watts.
+    /// A sun's strength in W/m², or a point, area or spot light's radiant power in watts.
     pub intensity: f32,
-    /// The face of a rectangular emitter; the two other kinds carry the default and ignore it.
+    /// The face of a rectangular emitter; the kinds without a face carry the default and ignore it.
     pub size: LightSize,
+    /// Blackbody temperature in kelvin, 1700..=25000; read when `use_temperature` is on.
+    #[serde(default = "default_light_temperature")]
+    pub temperature: f32,
+    /// Whether the light emits its temperature's colour instead of its RGB colour.
+    #[serde(default)]
+    pub use_temperature: bool,
+    /// Exposure trim in stops, -10..=10.
+    #[serde(default)]
+    pub exposure: f32,
+    /// Whether the light casts shadows.
+    #[serde(default = "default_true")]
+    pub cast_shadow: bool,
+    /// Scale on the diffuse lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub diffuse_factor: f32,
+    /// Scale on the specular lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub specular_factor: f32,
+    /// Scale on the volume-scattering lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub volume_factor: f32,
+    /// A sun's angular diameter in degrees, 0..=180; a new sun starts at 0.526 degrees.
+    #[serde(default = "default_creation_angle")]
+    pub angle: Degrees,
+    /// A point or spot light's emitting radius; a new lamp starts at 250 mm.
+    #[serde(default = "default_creation_radius")]
+    pub radius: Length,
+    /// A spot's full cone angle in degrees, 1..=180.
+    #[serde(default = "default_spot_size")]
+    pub spot_size: Degrees,
+    /// A spot's cone edge blend, 0..=1.
+    #[serde(default = "default_spot_blend")]
+    pub spot_blend: f32,
+    /// An area light's face shape.
+    #[serde(default)]
+    pub area_shape: AreaShape,
+    /// An area light's spread in degrees, 0..=180.
+    #[serde(default = "default_spread")]
+    pub spread: Degrees,
+    /// Whether an area light normalises its power by its face area.
+    #[serde(default)]
+    pub normalize: bool,
+    /// Whether an area light is a manual portal.
+    #[serde(default)]
+    pub portal: bool,
     /// World point the light is aimed at, in micrometres; when present the placement keeps its
     /// translation as the eye and takes the rotation whose local `-Z` points at this point (U177).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_at: Option<[Length; 3]>,
+}
+
+fn default_light_temperature() -> f32 {
+    LightNode::DEFAULT_TEMPERATURE
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_creation_angle() -> Degrees {
+    LightNode::CREATION_ANGLE
+}
+
+fn default_creation_radius() -> Length {
+    LightNode::CREATION_RADIUS
+}
+
+fn default_spot_size() -> Degrees {
+    LightNode::DEFAULT_SPOT_SIZE
+}
+
+fn default_spot_blend() -> f32 {
+    LightNode::DEFAULT_SPOT_BLEND
+}
+
+fn default_spread() -> Degrees {
+    LightNode::DEFAULT_SPREAD
+}
+
+/// The spec a `light.create` request describes.
+impl LightCreate {
+    /// The validated light spec this creation request names.
+    pub const fn spec(&self) -> LightSpec {
+        LightSpec {
+            kind: self.kind,
+            color: self.color,
+            intensity: self.intensity,
+            size: self.size,
+            temperature: self.temperature,
+            use_temperature: self.use_temperature,
+            exposure: self.exposure,
+            cast_shadow: self.cast_shadow,
+            diffuse_factor: self.diffuse_factor,
+            specular_factor: self.specular_factor,
+            volume_factor: self.volume_factor,
+            angle: self.angle,
+            radius: self.radius,
+            spot_size: self.spot_size,
+            spot_blend: self.spot_blend,
+            area_shape: self.area_shape,
+            spread: self.spread,
+            normalize: self.normalize,
+            portal: self.portal,
+        }
+    }
 }
 
 /// The `light.create` command.
@@ -113,31 +218,17 @@ fn light_create_enabled(session: &Session, params: &Value) -> bool {
     };
     session.project().is_container(params.parent)
         && !params.name.trim().is_empty()
-        && valid_color(params.color)
-        && valid_intensity(params.intensity)
-        && valid_size(params.size)
+        && params.spec().validate().is_ok()
         && aimed_placement(session.project(), params.parent, params.placement, params.look_at, LIGHT_CREATE_ID).is_ok()
 }
 
 fn light_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<LightCreate>(params, LIGHT_CREATE_ID)?;
     validate_name(&params.name, LIGHT_CREATE_ID)?;
-    if !valid_color(params.color) {
-        return Err(CommandError::InvalidParams {
-            command: LIGHT_CREATE_ID,
-            message: "colour must be finite and inside 0.0..=1.0".to_owned(),
-        });
+    let spec = params.spec();
+    if let Err(error) = spec.validate() {
+        return Err(CommandError::InvalidParams { command: LIGHT_CREATE_ID, message: error.to_string() });
     }
-    if !valid_intensity(params.intensity) {
-        return Err(CommandError::InvalidParams {
-            command: LIGHT_CREATE_ID,
-            message: "intensity must be finite and non-negative".to_owned(),
-        });
-    }
-    if !valid_size(params.size) {
-        return Err(CommandError::InvalidParams { command: LIGHT_CREATE_ID, message: size_message() });
-    }
-    let spec = LightSpec { kind: params.kind, color: params.color, intensity: params.intensity, size: params.size };
     let placement = aimed_placement(project, params.parent, params.placement, params.look_at, LIGHT_CREATE_ID)?;
     let id = project.add_light(params.parent, params.name, placement, spec)?;
     Ok(CommandOutcome::created(id))
@@ -810,14 +901,86 @@ pub const LIGHT_PARAMS_SET_LABEL: Message = Message::CmdSetLightParameters;
 pub struct LightParamsSet {
     /// The light whose parameters change.
     pub light: Id,
-    /// Directional sun, point light or rectangular emitter.
+    /// Directional sun, point light, rectangular emitter or spot.
     pub kind: LightKind,
     /// Linear RGB colour, each component inside `0.0..=1.0`.
     pub color: [f32; 3],
-    /// A sun's irradiance multiplier, or a point or area light's radiant power in watts.
+    /// A sun's strength in W/m², or a point, area or spot light's radiant power in watts.
     pub intensity: f32,
-    /// The face of a rectangular emitter; the two other kinds carry the default and ignore it.
+    /// The face of a rectangular emitter; the kinds without a face carry the default and ignore it.
     pub size: LightSize,
+    /// Blackbody temperature in kelvin, 1700..=25000; read when `use_temperature` is on.
+    #[serde(default = "default_light_temperature")]
+    pub temperature: f32,
+    /// Whether the light emits its temperature's colour instead of its RGB colour.
+    #[serde(default)]
+    pub use_temperature: bool,
+    /// Exposure trim in stops, -10..=10.
+    #[serde(default)]
+    pub exposure: f32,
+    /// Whether the light casts shadows.
+    #[serde(default = "default_true")]
+    pub cast_shadow: bool,
+    /// Scale on the diffuse lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub diffuse_factor: f32,
+    /// Scale on the specular lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub specular_factor: f32,
+    /// Scale on the volume-scattering lobe, 0..=1.
+    #[serde(default = "default_one")]
+    pub volume_factor: f32,
+    /// A sun's angular diameter in degrees, 0..=180; zero is today's exact delta sun.
+    #[serde(default)]
+    pub angle: Degrees,
+    /// A point or spot light's emitting radius; zero is today's exact delta lamp.
+    #[serde(default)]
+    pub radius: Length,
+    /// A spot's full cone angle in degrees, 1..=180.
+    #[serde(default = "default_spot_size")]
+    pub spot_size: Degrees,
+    /// A spot's cone edge blend, 0..=1.
+    #[serde(default = "default_spot_blend")]
+    pub spot_blend: f32,
+    /// An area light's face shape.
+    #[serde(default)]
+    pub area_shape: AreaShape,
+    /// An area light's spread in degrees, 0..=180.
+    #[serde(default = "default_spread")]
+    pub spread: Degrees,
+    /// Whether an area light normalises its power by its face area.
+    #[serde(default)]
+    pub normalize: bool,
+    /// Whether an area light is a manual portal.
+    #[serde(default)]
+    pub portal: bool,
+}
+
+impl LightParamsSet {
+    /// The validated light spec this parameter request names.
+    pub const fn spec(&self) -> LightSpec {
+        LightSpec {
+            kind: self.kind,
+            color: self.color,
+            intensity: self.intensity,
+            size: self.size,
+            temperature: self.temperature,
+            use_temperature: self.use_temperature,
+            exposure: self.exposure,
+            cast_shadow: self.cast_shadow,
+            diffuse_factor: self.diffuse_factor,
+            specular_factor: self.specular_factor,
+            volume_factor: self.volume_factor,
+            angle: self.angle,
+            radius: self.radius,
+            spot_size: self.spot_size,
+            spot_blend: self.spot_blend,
+            area_shape: self.area_shape,
+            spread: self.spread,
+            normalize: self.normalize,
+            portal: self.portal,
+        }
+    }
 }
 
 /// The `light.params.set` command.
@@ -832,10 +995,7 @@ fn light_params_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<LightParamsSet>(params, LIGHT_PARAMS_SET_ID) else {
         return false;
     };
-    session.project().light(params.light).is_some()
-        && valid_color(params.color)
-        && valid_intensity(params.intensity)
-        && valid_size(params.size)
+    session.project().light(params.light).is_some() && params.spec().validate().is_ok()
 }
 
 fn light_params_set_run(
@@ -844,47 +1004,12 @@ fn light_params_set_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<LightParamsSet>(params, LIGHT_PARAMS_SET_ID)?;
-    if !valid_color(params.color) {
-        return Err(CommandError::InvalidParams {
-            command: LIGHT_PARAMS_SET_ID,
-            message: "colour must be finite and inside 0.0..=1.0".to_owned(),
-        });
+    let spec = params.spec();
+    if let Err(error) = spec.validate() {
+        return Err(CommandError::InvalidParams { command: LIGHT_PARAMS_SET_ID, message: error.to_string() });
     }
-    if !valid_intensity(params.intensity) {
-        return Err(CommandError::InvalidParams {
-            command: LIGHT_PARAMS_SET_ID,
-            message: "intensity must be finite and non-negative".to_owned(),
-        });
-    }
-    if !valid_size(params.size) {
-        return Err(CommandError::InvalidParams { command: LIGHT_PARAMS_SET_ID, message: size_message() });
-    }
-    let spec = LightSpec { kind: params.kind, color: params.color, intensity: params.intensity, size: params.size };
     project.set_light_params(params.light, spec)?;
     Ok(CommandOutcome::changed())
-}
-
-fn valid_color(color: [f32; 3]) -> bool {
-    color.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value))
-}
-
-fn valid_intensity(intensity: f32) -> bool {
-    intensity.is_finite() && (0.0..=LightNode::MAX_INTENSITY).contains(&intensity)
-}
-
-/// Whether a rectangle's two sides are inside the document's own range.
-fn valid_size(size: LightSize) -> bool {
-    let side = |value: units::Length| (LightSize::MIN..=LightSize::MAX).contains(&value);
-    side(size.width()) && side(size.height())
-}
-
-/// The sentence a face outside the range is refused with.
-fn size_message() -> String {
-    format!(
-        "a light's face must be at least {} mm and at most {} mm a side",
-        LightSize::MIN.micrometres() / 1_000,
-        LightSize::MAX.micrometres() / 1_000
-    )
 }
 
 /// Stable id of the room shell creation command.
@@ -1487,6 +1612,21 @@ mod tests {
             intensity: 2.0,
             size: LightSize::DEFAULT,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params serialize")
     }
@@ -1546,6 +1686,21 @@ mod tests {
             intensity: 1.0,
             size: LightSize::DEFAULT,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         };
         let value = serde_json::to_value(&bad_light).expect("params");
         assert!(session.dispatch(LIGHT_CREATE_ID, &value).is_err());
@@ -1605,6 +1760,21 @@ mod tests {
             color: [0.2, 0.3, 0.4],
             intensity: 3.0,
             size: LightSize::DEFAULT,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: Degrees::ZERO,
+            radius: Length::ZERO,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         session.dispatch(LIGHT_PARAMS_SET_ID, &value).expect("light params");
@@ -1616,6 +1786,21 @@ mod tests {
             color: [1.0; 3],
             intensity: 1.0,
             size: LightSize::DEFAULT,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: Degrees::ZERO,
+            radius: Length::ZERO,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         assert!(session.dispatch(LIGHT_PARAMS_SET_ID, &refusal).is_err());
@@ -1739,6 +1924,21 @@ mod tests {
             intensity: 40.0,
             size: window,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         let light = session.dispatch(LIGHT_CREATE_ID, &create).expect("create").created_id().expect("a light id");
@@ -1760,6 +1960,21 @@ mod tests {
             color: [1.0, 0.98, 0.96],
             intensity: 40.0,
             size: wider,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: Degrees::ZERO,
+            radius: Length::ZERO,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         session.dispatch(LIGHT_PARAMS_SET_ID, &resize).expect("resize");
@@ -1775,6 +1990,21 @@ mod tests {
             color: [1.0; 3],
             intensity: 40.0,
             size: shortest,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: Degrees::ZERO,
+            radius: Length::ZERO,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         broken["size"]["width"] = serde_json::json!(1_000);
@@ -2168,6 +2398,21 @@ mod tests {
             intensity: 40.0,
             size: LightSize::DEFAULT,
             look_at: Some([mm(0), mm(0), mm(0)]),
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         let light =
@@ -2194,10 +2439,117 @@ mod tests {
             intensity: 1.0,
             size: LightSize::DEFAULT,
             look_at: Some([mm(-2_000), mm(500), mm(800)]),
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         let error = session.dispatch(LIGHT_CREATE_ID, &bad).expect_err("a coincident light target is refused");
         assert!(error.to_string().contains("look_at"), "{error}");
+    }
+
+    #[test]
+    fn a_spot_is_created_with_the_creation_defaults_and_every_setting_edits_in_one_revision() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let root = session.project().root().id();
+        // A recipe written before the settings existed names only the four basic fields: the
+        // creation command fills the rest with the documented creation defaults.
+        let bare = serde_json::json!({
+            "parent": root,
+            "name": "Downlight",
+            "placement": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
+            "kind": "spot",
+            "color": [1.0, 0.95, 0.85],
+            "intensity": 120.0,
+            "size": {"width": 1000000, "height": 1000000}
+        });
+        let light = session.dispatch(LIGHT_CREATE_ID, &bare).expect("a spot").created_id().expect("an id");
+        let node = session.project().light(light).expect("the light");
+        assert_eq!(node.kind(), LightKind::Spot);
+        assert_eq!(node.angle(), LightNode::CREATION_ANGLE, "a new sun-like default is 0.526 deg");
+        assert_eq!(node.radius(), LightNode::CREATION_RADIUS, "a new lamp radius is 250 mm");
+        assert_eq!(node.spot_size(), LightNode::DEFAULT_SPOT_SIZE);
+        assert_eq!(node.spot_blend(), LightNode::DEFAULT_SPOT_BLEND);
+        assert_eq!(node.temperature(), LightNode::DEFAULT_TEMPERATURE);
+        assert!(!node.use_temperature() && node.cast_shadow());
+        assert_eq!((node.diffuse_factor(), node.specular_factor(), node.volume_factor()), (1.0, 1.0, 1.0));
+        assert_eq!(node.area_shape(), AreaShape::Rectangle);
+        assert_eq!(node.spread(), LightNode::DEFAULT_SPREAD);
+        assert!(!node.normalize() && !node.portal());
+
+        let before = session.project().revision();
+        let edit = serde_json::json!({
+            "light": light,
+            "kind": "spot",
+            "color": [1.0, 0.9, 0.8],
+            "intensity": 200.0,
+            "size": {"width": 1000000, "height": 1000000},
+            "temperature": 3000.0,
+            "use_temperature": true,
+            "exposure": 1.25,
+            "cast_shadow": false,
+            "diffuse_factor": 0.7,
+            "specular_factor": 0.6,
+            "volume_factor": 0.5,
+            "angle": 5000,
+            "radius": 150000,
+            "spot_size": 30000,
+            "spot_blend": 0.35,
+            "area_shape": "disk",
+            "spread": 90000,
+            "normalize": true,
+            "portal": true
+        });
+        session.dispatch(LIGHT_PARAMS_SET_ID, &edit).expect("the settings land");
+        let node = session.project().light(light).expect("the light");
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+        assert_eq!(node.temperature(), 3000.0);
+        assert!(node.use_temperature());
+        assert_eq!(node.exposure(), 1.25);
+        assert!(!node.cast_shadow());
+        assert_eq!(node.diffuse_factor(), 0.7);
+        assert_eq!(node.specular_factor(), 0.6);
+        assert_eq!(node.volume_factor(), 0.5);
+        assert_eq!(node.angle().millidegrees(), 5_000);
+        assert_eq!(node.radius().micrometres(), 150_000);
+        assert_eq!(node.spot_size().millidegrees(), 30_000);
+        assert_eq!(node.spot_blend(), 0.35);
+        assert_eq!(node.area_shape(), AreaShape::Disk);
+        assert_eq!(node.spread().millidegrees(), 90_000);
+        assert!(node.normalize() && node.portal());
+
+        // Each field outside its range is refused by name and writes nothing.
+        for (key, value, word) in [
+            ("temperature", serde_json::json!(100.0), "temperature"),
+            ("exposure", serde_json::json!(99.0), "exposure"),
+            ("diffuse_factor", serde_json::json!(2.0), "diffuse"),
+            ("angle", serde_json::json!(-1), "angle"),
+            ("radius", serde_json::json!(-1), "radius"),
+            ("spot_size", serde_json::json!(0), "spot"),
+            ("spot_blend", serde_json::json!(2.0), "blend"),
+            ("spread", serde_json::json!(200000), "spread"),
+        ] {
+            let mut broken = edit.clone();
+            broken[key] = value;
+            let error = session.dispatch(LIGHT_PARAMS_SET_ID, &broken).expect_err("out of range");
+            assert!(error.to_string().contains(word), "{key}: {error}");
+        }
+        assert_eq!(session.project().light(light).expect("the light").spot_size().millidegrees(), 30_000);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().light(light).expect("the light").kind(), LightKind::Spot);
+        assert_eq!(session.project().light(light).expect("the light").exposure(), 0.0);
     }
 
     #[test]
@@ -2300,6 +2652,21 @@ mod tests {
             intensity: 100.0,
             size: LightSize::DEFAULT,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })
         .expect("params");
         let light = session.dispatch(LIGHT_CREATE_ID, &create).expect("a lamp").created_id().expect("an id");

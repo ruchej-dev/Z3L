@@ -754,7 +754,7 @@ mod tests {
         // world-zero button are gone.
         use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
         use engine::{CameraCreate, LightCreate};
-        use model::{CameraProjection, LightKind, LightSize};
+        use model::{AreaShape, CameraProjection, LightKind, LightNode, LightSize};
 
         let (mut session, panel, cube, product) = three_kinds();
         let root = session.project().root().id();
@@ -785,6 +785,21 @@ mod tests {
                     intensity: 1.0,
                     size: LightSize::DEFAULT,
                     look_at: None,
+                    temperature: LightNode::DEFAULT_TEMPERATURE,
+                    use_temperature: false,
+                    exposure: 0.0,
+                    cast_shadow: true,
+                    diffuse_factor: 1.0,
+                    specular_factor: 1.0,
+                    volume_factor: 1.0,
+                    angle: LightNode::CREATION_ANGLE,
+                    radius: LightNode::CREATION_RADIUS,
+                    spot_size: LightNode::DEFAULT_SPOT_SIZE,
+                    spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+                    area_shape: AreaShape::Rectangle,
+                    spread: LightNode::DEFAULT_SPREAD,
+                    normalize: false,
+                    portal: false,
                 })
                 .expect("light parameters"),
             )
@@ -1020,7 +1035,7 @@ mod tests {
         // one exception: it is the live readout of a carried piece.
         use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
         use engine::{CameraCreate, DRILLING_CREATE_ID, DrillingCreate, LightCreate};
-        use model::{Bore, CameraProjection, LightKind, LightSize};
+        use model::{AreaShape, Bore, CameraProjection, LightKind, LightNode, LightSize};
 
         let (mut session, panel, cube, product) = three_kinds();
         let root = session.project().root().id();
@@ -1051,6 +1066,21 @@ mod tests {
                 intensity: 1.0,
                 size: LightSize::DEFAULT,
                 look_at: None,
+                temperature: LightNode::DEFAULT_TEMPERATURE,
+                use_temperature: false,
+                exposure: 0.0,
+                cast_shadow: true,
+                diffuse_factor: 1.0,
+                specular_factor: 1.0,
+                volume_factor: 1.0,
+                angle: LightNode::CREATION_ANGLE,
+                radius: LightNode::CREATION_RADIUS,
+                spot_size: LightNode::DEFAULT_SPOT_SIZE,
+                spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+                area_shape: AreaShape::Rectangle,
+                spread: LightNode::DEFAULT_SPREAD,
+                normalize: false,
+                portal: false,
             })
             .expect("light parameters"),
         );
@@ -1094,7 +1124,7 @@ mod tests {
             (camera, "Projection", Message::LensFocalLength.text(crate::Lang::En)),
             (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
             (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),
-            (light, "Light", Message::Intensity.text(crate::Lang::En)),
+            (light, "Light", Message::LightStrength.text(crate::Lang::En)),
             (drill, "Drills", "\u{00d8}5 mm,"),
             (cube, "Pivot", Message::Center.text(crate::Lang::En)),
         ];

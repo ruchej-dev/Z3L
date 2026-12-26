@@ -72,6 +72,45 @@ fn every_command_row_says_which_world_it_serves() {
 }
 
 #[test]
+fn the_light_commands_publish_the_spot_kind_and_every_blender_setting() {
+    let session = session();
+    for id in ["light.create", "light.params.set"] {
+        let answer = listing(&session, Some(id));
+        assert!(!answer.failed(), "`{id}` is a command: {:?}", answer.body());
+        let params = &answer.body()["commands"][0]["params"];
+        let properties = params["properties"].as_object().expect("the schema lists properties");
+        for key in [
+            "kind",
+            "color",
+            "intensity",
+            "size",
+            "temperature",
+            "use_temperature",
+            "exposure",
+            "cast_shadow",
+            "diffuse_factor",
+            "specular_factor",
+            "volume_factor",
+            "angle",
+            "radius",
+            "spot_size",
+            "spot_blend",
+            "area_shape",
+            "spread",
+            "normalize",
+            "portal",
+        ] {
+            assert!(properties.contains_key(key), "`{id}` publishes `{key}`: {properties:?}");
+        }
+    }
+    let create = listing(&session, Some("light.create"));
+    let text = create.body().to_string();
+    for word in ["\"spot\"", "\"disk\"", "\"ellipse\""] {
+        assert!(text.contains(word), "the schema names {word}: {text}");
+    }
+}
+
+#[test]
 fn the_guide_and_the_command_rows_cannot_disagree_about_a_world() {
     let answer = short_listing(&session());
     let rows = rows(&answer);

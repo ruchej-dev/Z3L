@@ -22085,6 +22085,7 @@ fn one_wide_panel_and_light(kind: model::LightKind) -> (engine::Session, Id, Id)
         model::LightKind::Sun => model::LightSpec::sun([1.0; 3], 1.0),
         model::LightKind::Point => model::LightSpec::point([1.0; 3], 100.0),
         model::LightKind::Area => model::LightSpec::area([1.0; 3], 100.0, model::LightSize::DEFAULT),
+        model::LightKind::Spot => model::LightSpec::spot([1.0; 3], 100.0),
     };
     let place =
         model::Placement::new(geom::DVec3::new(500.0, 400.0, 600.0), geom::DQuat::IDENTITY).expect("a light placement");

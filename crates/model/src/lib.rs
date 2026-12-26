@@ -116,7 +116,7 @@ pub use ies::{
     MAX_IES_VERTICAL_ANGLES,
 };
 pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
-pub use light::{LightDraft, LightError, LightKind, LightNode, LightSize, LightSpec};
+pub use light::{AreaShape, LightDraft, LightError, LightKind, LightNode, LightSize, LightSpec};
 pub use loft::{LOFT_SECTION_TOLERANCE_UM, Loft, LoftError, LoftSection, MAX_LOFT_SECTIONS, MIN_LOFT_SECTIONS};
 pub use material_defaults::PanelMaterialDefaults;
 pub use mesh::{

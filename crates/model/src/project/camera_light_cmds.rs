@@ -1,7 +1,7 @@
 //! Commands that add and edit the camera and light objects the user authors.
 
 use crate::camera::valid_lens as lens_is_valid;
-use crate::light::{valid_light_color, valid_light_intensity, valid_light_size};
+use crate::light::validate_spec;
 use crate::*;
 
 impl Project {
@@ -183,15 +183,7 @@ impl Project {
     /// The values are validated before anything changes; an id that is not a light is
     /// [`ProjectError::LightNotFound`].
     pub fn set_light_params(&mut self, id: Id, spec: LightSpec) -> Result<Revision, ProjectError> {
-        if !valid_light_color(spec.color) {
-            return Err(LightError::InvalidColor.into());
-        }
-        if !valid_light_intensity(spec.intensity) {
-            return Err(LightError::InvalidIntensity.into());
-        }
-        if !valid_light_size(spec.size) {
-            return Err(LightError::InvalidSize.into());
-        }
+        validate_spec(&spec)?;
         let next_revision = self.next_revision()?;
         let Some(light) = self.node_mut(id).and_then(Node::as_light_mut) else {
             return Err(ProjectError::LightNotFound { id });

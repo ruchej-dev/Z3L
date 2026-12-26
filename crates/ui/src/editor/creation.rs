@@ -25,9 +25,9 @@ use engine::{
     ObjectPrimitiveCreate, PanelCreate, Session,
 };
 use model::{
-    BentForm, CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize,
-    PanelOutline, PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide,
-    Project, SectionPlacement,
+    AreaShape, BentForm, CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightNode, LightSize,
+    PanelNominalSize, PanelOutline, PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds,
+    ProfileGuide, Project, SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -417,6 +417,21 @@ impl Editor {
             intensity: 1.0,
             size: LightSize::DEFAULT,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         })?;
         let outcome = dispatch(session, LIGHT_CREATE_ID, &params)?;
         self.select_created(outcome.created_id());
