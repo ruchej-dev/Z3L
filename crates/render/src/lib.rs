@@ -244,8 +244,8 @@ struct CameraUniform {
     decor_grid_ink: [f32; 4],
     /// `x` = 0 for the ACES `Filmic` curve, 1 for the AgX-like curve (`Y80`); the rest is unused.
     tone: [f32; 4],
-    /// `x` = 1 for the simple flat view (no lighting, shadow, AO or tone curve), 0 for the lit view
-    /// (`Y93`); the rest is unused.
+    /// `x` = 1 for the simple flat view (`ShadingStyle::Simple`: no lighting, shadow, AO or tone
+    /// curve), 0 for the lit view (`Y93`, `X189`); the rest is unused.
     flat: [f32; 4],
 }
 
@@ -497,14 +497,24 @@ impl ViewSpec {
         StylePasses::new(self.shading)
     }
 
-    /// Whether this view draws the simple flat scene (Y93).
+    /// Whether this view draws the simple flat scene (Y93, X189).
     ///
-    /// The explicit [`ShadingStyle::Simple`] asks for it, and so does the view's own shadow switch
-    /// being off: *Shadows off* is the plain view, while turning it back on restores the style the
-    /// view had. Both are view state and are resolved here so the renderer and the shader agree
-    /// through one camera-uniform flag.
+    /// Only the explicit [`ShadingStyle::Simple`] asks for it. Turning the view's Shadows switch off
+    /// keeps its lit shading and only disables cast shadows, the ground shadow and AO; the flat view
+    /// is its own style, so the chosen style stays when Shadows is toggled on and off.
     pub const fn flat(self) -> bool {
-        self.shading.is_simple() || !self.shadows.visible
+        self.shading.is_simple()
+    }
+
+    /// Whether this view draws cast shadows and ambient occlusion (X189).
+    ///
+    /// The gate is the display style *and* the view's Shadows switch: a shaded style with Shadows
+    /// off keeps its lighting, specular, point/area lights, ambient and tone curve, but samples no
+    /// shadow map and runs no AO pass; the flat Simple style never draws either, whatever its switch
+    /// says. The renderer uses this one answer to decide the shared shadow-map rebuild, the ground
+    /// mask and the AO pass list, so the face shader and the passes cannot disagree.
+    pub const fn shadows_enabled(self) -> bool {
+        !self.flat() && self.shadows.visible
     }
 }
 
@@ -1342,8 +1352,9 @@ impl ViewportRenderer {
         };
 
         let views = &views[..views.len().min(MAX_VIEWS)];
-        // A frame whose every view is flat draws no shadow map and no ground mask (Y93).
-        let needs_shadows = views.iter().any(|view| !view.flat());
+        // A frame whose every view has shadows off or is flat draws no shadow map and no ground
+        // mask (Y93, X189).
+        let needs_shadows = needs_shadow_maps(views);
         let mut offsets = Vec::with_capacity(views.len());
         let mut uniforms = Vec::with_capacity(views.len());
         for (index, view) in views.iter().enumerate() {
@@ -1487,7 +1498,7 @@ impl ViewportRenderer {
             let frustum = Frustum::of_camera(camera, aspect);
             frustum.visible(self.drawables.iter().map(|drawn| drawn.bounds), &mut self.visible);
             partition_visible(&self.visible, &self.drawables, &mut self.solid, &mut self.sources);
-            if passes.opaque_faces && !self.solid.is_empty() && !view.flat() {
+            if passes.opaque_faces && !self.solid.is_empty() && view.shadows_enabled() {
                 ao_views.push(view_index);
             }
 
@@ -1868,8 +1879,9 @@ fn camera_uniform(lighting: &Lighting, slot: CameraSlot<'_>) -> CameraUniform {
     let light = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
     let (point_count, point_position, point_color) = point_uniforms(lighting);
     let (area_count, area_position, area_normal, area_color) = area_uniforms(lighting);
-    // A flat view never shows the shadow map or the ground shadow, even when its style is Simple
-    // and the workspace's switch is still on (Y93).
+    // The Simple flat style never shows the shadow map or the ground shadow, even with the
+    // workspace's Shadows switch on (Y93, X189). A shaded view with Shadows off already gets zero
+    // strength from `shadow_uniform` through the switch, and keeps its lit path untouched.
     let mut shadow = shadow_uniform(shadows, light);
     if flat {
         shadow[3] = 0.0;
@@ -1940,6 +1952,14 @@ fn build_mesh(
         usage: wgpu::BufferUsages::INDEX,
     });
     Ok(GpuMesh { vertex_buffer, index_buffer, index_count, centre: faces_centre(&vertices) })
+}
+
+/// Whether any view in a frame needs the shared shadow map and ground mask (X189).
+///
+/// A frame whose views are all flat, or all have Shadows off, draws neither: the per-view uniform
+/// still carries the zero shadow strength that tells the face shader to read occlusion as one.
+fn needs_shadow_maps(views: &[ViewSpec]) -> bool {
+    views.iter().any(|view| view.shadows_enabled())
 }
 
 /// The shadow colour and strength the fragment shaders read.
@@ -2751,9 +2771,9 @@ mod tests {
 
     #[test]
     fn a_flat_view_sets_the_uniform_flag_and_zeroes_the_shadow() {
-        // Y93: the flat view is one per-view flag in the camera uniform and the renderer's pass
-        // decisions agree with it. Simple style asks for it on its own; turning Shadows off asks
-        // for it for any face style, and the workspace's strength is not rewritten.
+        // X189: only the explicit Simple style is flat. A shaded style with Shadows off keeps the
+        // lit uniform (flat flag zero, per-view shadow strength zero from the switch) so it draws
+        // the full lighting without cast shadows, ground shadow or AO.
         let region = ViewRegion { x: 0, y: 0, width: 100, height: 100 };
         let workspace = ContactShadows { visible: true, strength: 0.6, ..ContactShadows::default() };
         let view = |shading, shadows| ViewSpec {
@@ -2783,21 +2803,55 @@ mod tests {
 
         let lit = view(ShadingStyle::Shaded, workspace);
         assert!(!lit.flat(), "a shaded face style with the shadow switch on stays lit");
+        assert!(lit.shadows_enabled(), "and draws its cast shadows and AO");
         let lit_uniform = uniform(lit);
         assert_eq!(lit_uniform.flat, [0.0; 4], "the lit view sends no flat flag");
         assert!(lit_uniform.shadow[3] > 0.0, "and keeps the workspace shadow strength");
 
         let shadows_off = view(ShadingStyle::ShadedWithEdges, ContactShadows { visible: false, ..workspace });
-        assert!(shadows_off.flat(), "Shadows off is the simple flat view for any face style");
+        assert!(!shadows_off.flat(), "Shadows off never selects the flat view");
+        assert!(!shadows_off.shadows_enabled(), "but disables cast shadows and AO");
+        assert!(shadows_off.passes().opaque_faces, "it still draws shaded faces");
         let off_uniform = uniform(shadows_off);
-        assert_eq!(off_uniform.flat, [1.0, 0.0, 0.0, 0.0], "the flat flag reaches the shader");
-        assert_eq!(off_uniform.shadow[3], 0.0, "and a flat view draws no ground shadow");
+        assert_eq!(off_uniform.flat, [0.0; 4], "the lit path stays lit in the shader");
+        assert_eq!(off_uniform.shadow[3], 0.0, "while the shadow switch zeroes the cast strength");
+        assert!(off_uniform.light_color[0] > 0.0, "the key light stays in the uniform");
 
         let simple = view(ShadingStyle::Simple, workspace);
         assert!(simple.flat(), "the Simple style is flat even with the shadow switch on");
+        assert!(!simple.shadows_enabled(), "the flat style never draws shadows or AO");
         let simple_uniform = uniform(simple);
         assert_eq!(simple_uniform.flat, [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(simple_uniform.shadow[3], 0.0, "and zeroes the ground shadow too");
+    }
+
+    #[test]
+    fn shadows_off_gates_the_shared_shadow_and_ao_passes_per_view() {
+        // X189: the renderer's shared shadow map and ground mask rebuild only when some view has
+        // shadows enabled, and the AO list follows the same gate; split views stay independent.
+        let region = ViewRegion { x: 0, y: 0, width: 100, height: 100 };
+        let workspace = ContactShadows { visible: true, strength: 0.6, ..ContactShadows::default() };
+        let off = ContactShadows { visible: false, ..workspace };
+        let view = |shading, shadows| ViewSpec {
+            camera: Camera::default(),
+            region,
+            shading,
+            shadows,
+            decor_grid: None,
+            dof: None,
+            tone: ToneCurve::Filmic,
+        };
+        assert!(!needs_shadow_maps(&[]), "an empty frame builds no shadow map");
+        assert!(!needs_shadow_maps(&[view(ShadingStyle::Simple, workspace)]), "Simple builds none");
+        assert!(!needs_shadow_maps(&[view(ShadingStyle::ShadedWithEdges, off)]), "Shadows off builds none");
+        assert!(
+            needs_shadow_maps(&[view(ShadingStyle::ShadedWithEdges, off), view(ShadingStyle::Shaded, workspace)]),
+            "a split with one shaded view having Shadows on builds them once"
+        );
+        assert!(
+            !needs_shadow_maps(&[view(ShadingStyle::Simple, workspace), view(ShadingStyle::Wireframe, off)]),
+            "neither a flat style nor Shadows off asks for the shared maps"
+        );
     }
 
     #[test]
@@ -2816,6 +2870,19 @@ mod tests {
         assert!(!body.contains("aces") && !body.contains("agx"), "the flat output ignores the tone curves");
         assert!(!body.contains("shade_surface"), "and never calls the lit shading path");
         assert!(source.contains("camera.flat.x > 0.5"), "the source panes follow the same flag in flat mode");
+        // X189: with flat off the lit path reads occlusion as one when the shadow strength is zero,
+        // so Shadows off keeps lighting, specular, point/area lights, ambient and the tone curve.
+        let shade = source.find("fn shade_surface").expect("the lit shading function exists");
+        let lit = &source[shade..shade.saturating_add(1400)];
+        assert!(lit.contains("var occlusion = 1.0;"), "the lit path defaults occlusion to one");
+        assert!(
+            lit.contains("if (camera.shadow.a > 0.0)"),
+            "the shadow map is only sampled when the view's shadow strength is non-zero"
+        );
+        assert!(
+            source.contains("display_encode(shade_surface(normal, front_facing, world_position, color, emission))"),
+            "the lit path keeps the tone curve"
+        );
     }
 
     #[test]
@@ -3937,16 +4004,6 @@ mod tests {
             "two faces with different normals keep one flat colour: {top_luma:.1} against {side_luma:.1}"
         );
 
-        // Shadows off is the same flat picture as the Simple style, and the tone curve is ignored.
-        renderer.render_views(
-            &device,
-            &queue,
-            &frame,
-            &frame.lighting,
-            &[view(ShadingStyle::Shaded, off, ToneCurve::Filmic)],
-        );
-        let shadows_off = read_pixels(&renderer, &device, &queue);
-        assert_eq!(shadows_off, simple, "Shadows off and Simple draw the same flat base colours");
         renderer.render_views(
             &device,
             &queue,
@@ -3957,8 +4014,27 @@ mod tests {
         let filmic = read_pixels(&renderer, &device, &queue);
         assert_eq!(filmic, simple, "switching the tone curve changes no flat pixel");
 
-        // The lit view of the same frame is different and darker on the side face: the flat picture
-        // really removed the lighting, not the geometry.
+        // X189: Shadows off on a shaded style keeps the full lit shading (diffuse, specular, tone)
+        // but draws no blade of the shadow map, no ground shadow and no AO pass.
+        renderer.render_views(
+            &device,
+            &queue,
+            &frame,
+            &frame.lighting,
+            &[view(ShadingStyle::Shaded, off, ToneCurve::Filmic)],
+        );
+        let shadows_off = read_pixels(&renderer, &device, &queue);
+        assert_ne!(shadows_off, simple, "Shadows off on a shaded style stays lit, not flat");
+        assert_eq!(renderer.ao_passes(), 1, "a shaded view with Shadows off applies no AO pass");
+        assert_eq!(renderer.shadow_rebuilds(), 0, "and rebuilds no shadow map");
+        let off_top = patch_mean(&shadows_off, top);
+        let off_side = patch_mean(&shadows_off, side);
+        assert!(
+            (off_top - off_side).abs() > 3.0,
+            "the lit faces differ with their normals: {off_top:.1} against {off_side:.1}"
+        );
+
+        // The lit view with Shadows on rebuilds the shadow map once and applies its own AO pass.
         renderer.render_views(
             &device,
             &queue,
@@ -3968,7 +4044,8 @@ mod tests {
         );
         let lit = read_pixels(&renderer, &device, &queue);
         assert_ne!(lit, simple, "the lit shaded view keeps its illumination");
-        assert_eq!(renderer.shadow_rebuilds(), 1, "the first lit view rebuilds the shadow map once");
+        assert_eq!(renderer.shadow_rebuilds(), 1, "the first lit view with Shadows on rebuilds the shadow map once");
+        assert_eq!(renderer.ao_passes(), 2, "a shaded view with Shadows on applies one AO pass");
         let lit_top = patch_mean(&lit, top);
         let lit_side = patch_mean(&lit, side);
         assert!(

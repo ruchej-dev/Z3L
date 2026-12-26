@@ -2881,6 +2881,30 @@ fn the_simple_view_mode_is_named_in_both_languages_and_selected_from_the_style_l
 }
 
 #[test]
+fn the_shadows_key_turns_off_shadow_and_ao_without_changing_the_display_style() {
+    // X189: the View tab's Shadows switch (key S) is a per-view gate on cast shadows, the ground
+    // shadow and AO only. It never rewrites the chosen display style, never retreats to the flat
+    // Simple view, and writes no revision; pressing it again restores the shadow.
+    let mut harness = Harness::new("frame-shadows-key");
+    harness.settle();
+    let revision = harness.revision();
+    let style = harness.app.tabs.active().layout().active_style();
+    assert_ne!(style, ui::display::ShadingStyle::Simple, "the default viewport is a shaded style");
+    assert!(harness.app.tabs.active().layout().active_shadows(), "a fresh view draws its shadow");
+
+    harness.press(egui::Key::S, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().layout().active_shadows(), "S turns the view's Shadows off");
+    assert_eq!(harness.app.tabs.active().layout().active_style(), style, "Shadows off keeps the chosen style");
+    assert!(!harness.app.tabs.active().drawn_frame().contact_shadows.visible, "the frame carries the switch");
+    assert_eq!(harness.revision(), revision, "the switch is view state, never an edit");
+
+    harness.press(egui::Key::S, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().layout().active_shadows(), "S turns it back on");
+    assert_eq!(harness.app.tabs.active().layout().active_style(), style, "and the style is still the chosen one");
+    assert_eq!(harness.revision(), revision, "still no revision");
+}
+
+#[test]
 fn the_tool_card_stays_where_it_opened_so_the_hand_reaches_it() {
     // U115: the card is the only surface that finishes a draft and applies a contour edit, so it has
     // to be reachable. A card anchored to the pointer every frame could never be reached, because the
