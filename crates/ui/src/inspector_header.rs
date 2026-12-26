@@ -173,6 +173,7 @@ fn identity(session: &Session, id: Id, kind: Kind, lang: Lang) -> Option<String>
                 LightKind::Sun => Message::Sun,
                 LightKind::Point => Message::Point,
                 LightKind::Area => Message::Area,
+                LightKind::Spot => Message::Spot,
             };
             Some(word.text(lang).to_owned())
         }

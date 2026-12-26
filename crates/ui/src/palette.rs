@@ -28,7 +28,7 @@ use engine::{
     OBJECT_LOFT_FROM_PATHS_ID, OBJECT_SWEEP_FROM_PATHS_ID, ObjectLoftFromPaths, ObjectSweepFromPaths, is_loft_section,
     is_sweep_profile, is_sweep_trajectory,
 };
-use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
+use model::{AreaShape, CameraProjection, Id as NodeId, LightKind, LightNode, LightSize, Placement};
 use serde_json::Value;
 use text::{Counted, Lang, Message};
 
@@ -691,6 +691,21 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             intensity: 1.0,
             size: LightSize::DEFAULT,
             look_at: None,
+            temperature: LightNode::DEFAULT_TEMPERATURE,
+            use_temperature: false,
+            exposure: 0.0,
+            cast_shadow: true,
+            diffuse_factor: 1.0,
+            specular_factor: 1.0,
+            volume_factor: 1.0,
+            angle: LightNode::CREATION_ANGLE,
+            radius: LightNode::CREATION_RADIUS,
+            spot_size: LightNode::DEFAULT_SPOT_SIZE,
+            spot_blend: LightNode::DEFAULT_SPOT_BLEND,
+            area_shape: AreaShape::Rectangle,
+            spread: LightNode::DEFAULT_SPREAD,
+            normalize: false,
+            portal: false,
         }),
         _ => Err(Message::PaletteNeedsSelection.text(lang).to_owned()),
     }

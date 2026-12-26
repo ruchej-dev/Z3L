@@ -126,7 +126,7 @@ fn light_icon(
         // A sun and a window both emit along the node's local `-Z`, so both wear the same dashed
         // arrow: a rectangle that turns under the hand has to say which way it faces, or its rotation
         // is invisible (U162). A point light radiates everywhere and has no direction to show.
-        LightKind::Sun | LightKind::Area => {
+        LightKind::Sun | LightKind::Area | LightKind::Spot => {
             let travel = world.rotation() * -DVec3::Z;
             let size = icon_world_size(camera, viewport, world.translation(), ICON_SIZE_POINTS);
             screen_point(camera, viewport, world.translation() + travel * size).and_then(|end| {

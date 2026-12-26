@@ -911,7 +911,7 @@ fn authored_lighting_and_slots(
                 any_authored = true;
             }
             LightKind::Sun => {}
-            LightKind::Point => {
+            LightKind::Point | LightKind::Spot => {
                 if lighting.points.len() < MAX_POINT_LIGHTS {
                     lighting.points.push(PointLight {
                         position: world.translation(),

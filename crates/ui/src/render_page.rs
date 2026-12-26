@@ -4242,6 +4242,7 @@ fn light_kind_label(kind: model::LightKind, lang: text::Lang) -> String {
         model::LightKind::Sun => Message::RenderLightSun.text(lang).to_owned(),
         model::LightKind::Point => Message::RenderLightPoint.text(lang).to_owned(),
         model::LightKind::Area => Message::RenderLightArea.text(lang).to_owned(),
+        model::LightKind::Spot => Message::RenderLightSpot.text(lang).to_owned(),
     }
 }
 
