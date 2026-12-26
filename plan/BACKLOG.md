@@ -48,6 +48,29 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **X188** Light icons and other scene markers draw depth-tested instead of always on top of everything
+  Why: Owner 2026-12-26: light sources must not be drawn over everything — light bulbs stay
+   visible through walls and furniture today because screen-space light glyphs are painted over
+   the viewport image with no depth test; in general nothing should be drawn on top of
+   everything because it simplifies drawing. Kept on top are only 2D UI/interaction layers: the
+   camera render frame/passepartout and render-region frame, transform gizmo handles and box
+   grips, active tool previews/ghosts and rubber-band selection, dimension/measurement labels
+   and OSD text.
+  Shape: Draw authored light glyphs as depth-tested scene line geometry in the source pass like
+   the camera figure (wireframe sun/area/spot arrow and point/spot star), so geometry in front
+   hides them; keep them pickable by projected glyph hit-test and live with previewed
+   placements. Audit every egui overlay painted over the viewport image after the scene pass:
+   marks that represent a 3D scene point (open-frame brackets, focus ring, selection outline
+   and mesh selection markers, dimension leader runs, any remaining contact/plane paint) are
+   depth-tested in the render pass instead of painted over the image, while only the kept 2D
+   interaction feedback stays screen-space. Remove dead always-on-top paint paths and keep
+   existing tests passing.
+  Done: Headless/GPU tests prove a light glyph behind a solid is hidden while a visible one
+   draws and can still be picked, the camera figure is unchanged, the kept 2D overlays still
+   draw over the image, no scene marker paints over the image without depth, and cargo xtask ci
+   --changed is green.
+  `files: app/src/scene_gizmo.rs,app/src/scene_build.rs,app/src/document.rs,crates/render/src/lib.rs,crates/scene/src/lib.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs`
+
 - `[ ]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
   Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
    group/container and its parameters live in the tool, not on an array object. It must create
