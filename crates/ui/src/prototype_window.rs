@@ -19,14 +19,29 @@ use model::{
 use text::{Lang, Message};
 use units::Length;
 
+use crate::item_picker::{
+    FamilyKey, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource, PickerWords,
+    property_value_text,
+};
+use crate::material_picker::BoardSource;
 use crate::targets::{self, Target, TargetKind};
 
 /// The window's first size in points.
 const WIDTH: f32 = 1020.0;
 /// The window's first height in points.
 const HEIGHT: f32 = 720.0;
+/// The narrowest the window may be dragged, in points.
+const MIN_WIDTH: f32 = 720.0;
+/// The shortest the window may be dragged, in points.
+const MIN_HEIGHT: f32 = 420.0;
 /// The width of the library column on the left, in points.
 const LIBRARY_WIDTH: f32 = 224.0;
+/// The gap between the two columns, in points.
+const GAP: f32 = 8.0;
+/// The narrowest the card column shrinks to while the library keeps its column, in points.
+const RIGHT_MIN: f32 = 360.0;
+/// The shortest body height kept before the window itself asks for more room, in points.
+const MIN_BODY: f32 = 200.0;
 /// The label column width of a card or record row, in points.
 const LABEL_WIDTH: f32 = 148.0;
 /// The width of a parameter row's numeric field.
@@ -186,8 +201,12 @@ pub struct PrototypeWindow {
     draft: Draft,
     inst_values: BTreeMap<String, String>,
     inst_mechanism: String,
-    board_search: String,
-    mechanism_search: String,
+    board_picker: ItemPicker,
+    board_source: BoardSource,
+    board_target: Option<(String, String)>,
+    mechanism_picker: ItemPicker,
+    mechanism_source: MechanismSource,
+    mechanism_target: Option<String>,
     derived_folds: BTreeSet<usize>,
     steps_folds: BTreeSet<usize>,
     status: Option<String>,
@@ -209,8 +228,12 @@ impl PrototypeWindow {
             draft: Draft::template(),
             inst_values: BTreeMap::new(),
             inst_mechanism: String::new(),
-            board_search: String::new(),
-            mechanism_search: String::new(),
+            board_picker: ItemPicker::default(),
+            board_source: BoardSource::default(),
+            board_target: None,
+            mechanism_picker: ItemPicker::default(),
+            mechanism_source: MechanismSource::default(),
+            mechanism_target: None,
             derived_folds: BTreeSet::new(),
             steps_folds: BTreeSet::new(),
             status: None,
@@ -221,6 +244,21 @@ impl PrototypeWindow {
     /// Whether the window is open.
     pub const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Whether a catalogue picker the card opened is up, so Escape can close it first.
+    pub const fn picker_is_open(&self) -> bool {
+        self.board_picker.is_open() || self.mechanism_picker.is_open()
+    }
+
+    /// Closes either catalogue picker without a choice.
+    fn close_pickers(&mut self) {
+        self.board_picker.close();
+        self.board_source = BoardSource::default();
+        self.board_target = None;
+        self.mechanism_picker.close();
+        self.mechanism_source = MechanismSource::default();
+        self.mechanism_target = None;
     }
 
     /// Opens the window on the library's first prototype when none is selected.
@@ -246,8 +284,7 @@ impl PrototypeWindow {
         self.selected = None;
         self.status = None;
         self.inst_values.clear();
-        self.board_search.clear();
-        self.mechanism_search.clear();
+        self.close_pickers();
         self.derived_folds.clear();
         self.steps_folds.clear();
     }
@@ -371,6 +408,7 @@ impl PrototypeWindow {
     /// Closes the window.
     pub fn close(&mut self) {
         self.open = false;
+        self.close_pickers();
     }
     /// The current status or refusal sentence, when one is shown.
     pub fn status(&self) -> Option<&str> {
@@ -397,8 +435,7 @@ impl PrototypeWindow {
         self.selected = Some(prototype.id.clone());
         self.draft = Draft::from_prototype(prototype);
         self.inst_mechanism.clear();
-        self.board_search.clear();
-        self.mechanism_search.clear();
+        self.close_pickers();
         self.derived_folds.clear();
         self.steps_folds.clear();
         self.inst_values = prototype
@@ -423,6 +460,7 @@ impl PrototypeWindow {
         self.draft.id = id;
         self.draft.name = format!("{} (copy)", self.draft.name);
         self.selected = None;
+        self.close_pickers();
         self.status = Some(Message::PrototypesDuplicateHint.text(lang).to_owned());
         self.status_is_error = false;
     }
@@ -493,44 +531,95 @@ impl PrototypeWindow {
         let mut open = self.open;
         let title = Message::PrototypesTitle.text(lang);
         let shown = Window::new(title)
+            .id(egui::Id::unique("prototype_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_size([WIDTH, HEIGHT])
+            .min_width(MIN_WIDTH)
+            .min_height(MIN_HEIGHT)
             .show(ctx, |ui| {
-                let body_height = (HEIGHT - 150.0).max(260.0);
+                // The card's status line sits above the scroll areas and is always present, so an
+                // instantiate/save refusal stays visible however the card is scrolled, and its
+                // wrapped height is already paid before the body measures what is left (X164).
+                let status_text = match &self.status {
+                    Some(status) if self.status_is_error => Message::PrototypesRefused.with(lang, [status.as_str()]),
+                    Some(status) => status.clone(),
+                    None => Message::PrototypesStatusIdle.text(lang).to_owned(),
+                };
+                let status_is_error = self.status_is_error && self.status.is_some();
+                let status_row = ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(Message::PrototypesStatusLabel.text(lang))
+                            .small()
+                            .color(crate::theme::text_dim(ui)),
+                    );
+                    if status_is_error {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&status_text).color(crate::theme::danger(ui)).strong(),
+                            )
+                            .wrap(),
+                        )
+                    } else {
+                        ui.add(egui::Label::new(&status_text).wrap())
+                    }
+                });
+                targets::register_field(
+                    ui.ctx(),
+                    "ui.prototypes.status",
+                    Message::PrototypesStatusLabel.text(lang),
+                    status_text,
+                    true,
+                    None,
+                    &status_row.inner,
+                );
+                ui.separator();
+                // A resizable egui window follows its content (`desired_size.max(last_content_size)`),
+                // so the body is measured from the room left after the status row, with a slack for
+                // the scroll gutter and a fixed gap between the columns; nothing asks for the
+                // window's available size as a minimum (X164). The bounded ScrollAreas below fill
+                // their own columns.
+                let slack = ui.spacing().scroll.bar_width;
+                let right_width = (ui.available_width() - LIBRARY_WIDTH - GAP - slack).max(RIGHT_MIN);
+                let body_height = (ui.available_height() - 2.0).max(MIN_BODY);
                 let mut selected_now = None;
                 let mut new_clicked = false;
                 let mut duplicate_clicked = false;
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     ui.allocate_ui_with_layout(
                         egui::vec2(LIBRARY_WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(LIBRARY_WIDTH);
                             ui.label(Message::PrototypesLibrary.text(lang));
-                            ScrollArea::vertical().id_salt("prototypes_library").max_height(230.0).show(ui, |ui| {
-                                for prototype in library.all() {
-                                    let suffix = if library.is_built_in(&prototype.id) {
-                                        format!(" — {}", Message::PrototypesBuiltIn.text(lang))
-                                    } else {
-                                        String::new()
-                                    };
-                                    let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
-                                    let selected = self.selected.as_deref() == Some(prototype.id.as_str());
-                                    let row = ui.selectable_label(selected, &label);
-                                    let id = format!("ui.prototypes.row.{}", prototype.id);
-                                    targets::register(
-                                        ui.ctx(),
-                                        Target::new(id, label.clone(), TargetKind::Row)
-                                            .value(if selected { "selected" } else { "idle" })
-                                            .rect(row.rect.is_positive().then_some(row.rect)),
-                                    );
-                                    if row.clicked() {
-                                        selected_now = Some(prototype.id.clone());
+                            ScrollArea::vertical()
+                                .id_salt("prototypes_library")
+                                .max_height(230.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for prototype in library.all() {
+                                        let suffix = if library.is_built_in(&prototype.id) {
+                                            format!(" — {}", Message::PrototypesBuiltIn.text(lang))
+                                        } else {
+                                            String::new()
+                                        };
+                                        let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
+                                        let selected = self.selected.as_deref() == Some(prototype.id.as_str());
+                                        let row = ui.selectable_label(selected, &label);
+                                        let id = format!("ui.prototypes.row.{}", prototype.id);
+                                        targets::register(
+                                            ui.ctx(),
+                                            Target::new(id, label.clone(), TargetKind::Row)
+                                                .value(if selected { "selected" } else { "idle" })
+                                                .rect(row.rect.is_positive().then_some(row.rect)),
+                                        );
+                                        if row.clicked() {
+                                            selected_now = Some(prototype.id.clone());
+                                        }
                                     }
-                                }
-                            });
+                                });
                             ui.horizontal_wrapped(|ui| {
                                 let new = ui.button(Message::PrototypesNew.text(lang));
                                 targets::register_control(
@@ -559,7 +648,7 @@ impl PrototypeWindow {
                             });
                             ui.separator();
                             ui.label(Message::SkillCardsTitle.text(lang));
-                            ScrollArea::vertical().id_salt("prototypes_cards").max_height(body_height - 330.0).show(
+                            ScrollArea::vertical().id_salt("prototypes_cards").auto_shrink([false, false]).show(
                                 ui,
                                 |ui| {
                                     if cards.is_empty() {
@@ -604,84 +693,51 @@ impl PrototypeWindow {
                             );
                         },
                     );
-                    ui.separator();
+                    ui.add_space(GAP);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width().max(260.0), body_height),
+                        egui::vec2(right_width, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ScrollArea::vertical().id_salt("prototypes_body").max_height(body_height).show(ui, |ui| {
-                                if let Some(id) = selected_now {
-                                    self.select(&id, library, catalogue);
-                                }
-                                if new_clicked {
-                                    self.new_draft();
-                                }
-                                if duplicate_clicked {
-                                    self.duplicate(library, lang);
-                                }
-                                if let Some(selected) = self.selected.clone().and_then(|id| library.get(&id).cloned()) {
-                                    self.ensure_card_defaults(&selected, catalogue);
+                            ui.set_width(right_width);
+                            ScrollArea::vertical().id_salt("prototypes_body").auto_shrink([false, false]).show(
+                                ui,
+                                |ui| {
+                                    if let Some(id) = selected_now {
+                                        self.select(&id, library, catalogue);
+                                    }
+                                    if new_clicked {
+                                        self.new_draft();
+                                    }
+                                    if duplicate_clicked {
+                                        self.duplicate(library, lang);
+                                    }
+                                    if let Some(selected) =
+                                        self.selected.clone().and_then(|id| library.get(&id).cloned())
+                                    {
+                                        self.ensure_card_defaults(&selected, catalogue);
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} — {}",
+                                                    Message::PrototypesCard.text(lang),
+                                                    selected.name
+                                                ))
+                                                .strong(),
+                                            );
+                                            self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                                        });
+                                        ui.add_space(8.0);
+                                    }
                                     egui::Frame::group(ui.style()).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} — {}",
-                                                Message::PrototypesCard.text(lang),
-                                                selected.name
-                                            ))
-                                            .strong(),
-                                        );
-                                        self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                                        self.record_ui(ui, lang, &mut act, library);
                                     });
-                                    ui.add_space(8.0);
-                                }
-                                egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    self.record_ui(ui, lang, &mut act, library);
-                                });
-                            });
+                                },
+                            );
                         },
                     );
                 });
-                // The card's status line is pinned below the scroll areas and is always present,
-                // so an instantiate/save refusal stays visible however the card is scrolled.
-                ui.separator();
-                let status_text = match &self.status {
-                    Some(status) if self.status_is_error => Message::PrototypesRefused.with(lang, [status.as_str()]),
-                    Some(status) => status.clone(),
-                    None => Message::PrototypesStatusIdle.text(lang).to_owned(),
-                };
-                let status_is_error = self.status_is_error && self.status.is_some();
-                let status_row = ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 22.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(Message::PrototypesStatusLabel.text(lang))
-                                .small()
-                                .color(crate::theme::text_dim(ui)),
-                        );
-                        if status_is_error {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&status_text).color(crate::theme::danger(ui)).strong(),
-                                )
-                                .wrap(),
-                            )
-                        } else {
-                            ui.add(egui::Label::new(&status_text).wrap())
-                        }
-                    },
-                );
-                targets::register_field(
-                    ui.ctx(),
-                    "ui.prototypes.status",
-                    Message::PrototypesStatusLabel.text(lang),
-                    status_text,
-                    true,
-                    None,
-                    &status_row.inner,
-                );
             });
         if let Some(inner) = shown {
             let rect = inner.response.rect;
@@ -694,6 +750,57 @@ impl PrototypeWindow {
         }
         if !open {
             self.open = false;
+            self.close_pickers();
+        }
+        if self.board_picker.is_open() {
+            let scene = ctx.content_rect();
+            let chosen = self.board_picker.show(ctx, catalogue, scene, &mut self.board_source);
+            if let Some(rect) = self.board_picker.rect() {
+                targets::register(
+                    ctx,
+                    Target::new(
+                        targets::ids::MATERIAL_PICKER,
+                        Message::MaterialPickerTitle.text(lang),
+                        TargetKind::Surface,
+                    )
+                    .rect(rect.is_positive().then_some(rect)),
+                );
+            }
+            if let Some(id) = chosen {
+                let target = self.board_target.take();
+                if let Some((prototype_id, key)) = target
+                    && self.selected.as_deref() == Some(prototype_id.as_str())
+                    && let Some(prototype) = library.get(&prototype_id)
+                    && let Some(board) = catalogue.boards().find(|board| board.id == id)
+                {
+                    self.set_board(&board, prototype);
+                    self.inst_values.insert(key, id.to_string());
+                }
+            }
+        }
+        if self.mechanism_picker.is_open() {
+            let scene = ctx.content_rect();
+            let chosen = self.mechanism_picker.show(ctx, catalogue, scene, &mut self.mechanism_source);
+            if let Some(rect) = self.mechanism_picker.rect() {
+                targets::register(
+                    ctx,
+                    Target::new(
+                        targets::ids::MATERIAL_PICKER,
+                        Message::PrototypesMechanismPickerTitle.text(lang),
+                        TargetKind::Surface,
+                    )
+                    .rect(rect.is_positive().then_some(rect)),
+                );
+            }
+            if let Some(id) = chosen {
+                let target = self.mechanism_target.take();
+                if let Some(prototype_id) = target
+                    && self.selected.as_deref() == Some(prototype_id.as_str())
+                    && let Some(prototype) = library.get(&prototype_id)
+                {
+                    self.set_mechanism(id, prototype);
+                }
+            }
         }
         act
     }
@@ -802,57 +909,20 @@ impl PrototypeWindow {
             .as_ref()
             .map(|board| format!("{} ({}, {})", board.name, board.id, board.thickness.millimetres_text()))
             .unwrap_or_else(|| current.clone());
-        let mut chosen = None;
+        let mut open_picker = false;
         ui.horizontal(|ui| {
             ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&parameter.name).truncate());
             let width = (ui.available_width() - 8.0).max(160.0);
-            let combo = egui::ComboBox::from_id_salt("prototype_board_picker")
-                .width(width)
-                .selected_text(&selected_label)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.board_search)
-                            .hint_text(Message::PrototypesSearch.text(lang))
-                            .desired_width(260.0),
-                    );
-                    if boards.is_empty() {
-                        ui.label(Message::PrototypesNoBoards.text(lang));
-                        return;
-                    }
-                    let needle = self.board_search.trim().to_lowercase();
-                    let matched: Vec<&BoardView> = boards
-                        .iter()
-                        .filter(|board| {
-                            needle.is_empty()
-                                || board.name.to_lowercase().contains(&needle)
-                                || board.id.to_string().contains(&needle)
-                        })
-                        .collect();
-                    let total = matched.len();
-                    let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for board in matched {
-                            if shown >= 80 {
-                                break;
-                            }
-                            shown += 1;
-                            let label =
-                                format!("{} ({}, {})", board.name, board.id, board.thickness.millimetres_text());
-                            if ui
-                                .selectable_label(selected.as_ref().is_some_and(|pick| pick.id == board.id), label)
-                                .clicked()
-                            {
-                                chosen = Some(board.clone());
-                            }
-                        }
-                    });
-                    if total > shown {
-                        ui.label(
-                            Message::PrototypesShowingFirst
-                                .with(lang, [shown.to_string().as_str(), total.to_string().as_str()]),
-                        );
-                    }
-                });
+            let response = ui
+                .add(
+                    egui::Button::new(&selected_label)
+                        .truncate()
+                        .min_size(egui::vec2(width, crate::scrub::FIELD_HEIGHT)),
+                )
+                .on_hover_text(Message::MaterialPickerTitle.text(lang));
+            if response.clicked() {
+                open_picker = true;
+            }
             targets::register(
                 ui.ctx(),
                 Target::new(
@@ -865,11 +935,15 @@ impl PrototypeWindow {
                     TargetKind::Field,
                 )
                 .value(selected_label)
-                .rect(combo.response.rect.is_positive().then_some(combo.response.rect)),
+                .rect(response.rect.is_positive().then_some(response.rect)),
             );
         });
-        if let Some(board) = chosen {
-            self.set_board(&board, prototype);
+        if open_picker {
+            self.close_pickers();
+            self.board_picker.open(selected.as_ref().map(|board| board.id));
+            self.board_picker.set_target(Some(parameter.name.clone()));
+            self.board_source = BoardSource::default();
+            self.board_target = Some((prototype.id.clone(), parameter.key.clone()));
         }
     }
 
@@ -887,73 +961,38 @@ impl PrototypeWindow {
             .and_then(|id| candidates.iter().find(|(item, _)| *item == id).map(|(item, name)| (item, name)))
             .map(|(item, name)| format!("{name} ({item})"))
             .unwrap_or_else(|| Message::PrototypesChoose.text(lang).to_owned());
-        let mut chosen = None;
+        let label =
+            Message::PrototypesMechanismRecord.with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]);
+        let mut open_picker = false;
         ui.horizontal(|ui| {
-            ui.add_sized(
-                [LABEL_WIDTH, 22.0],
-                egui::Label::new(
-                    Message::PrototypesMechanismRecord
-                        .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
-                )
-                .truncate(),
-            );
+            ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&label).truncate());
             let width = (ui.available_width() - 8.0).max(160.0);
-            let combo = egui::ComboBox::from_id_salt("prototype_mechanism_picker")
-                .width(width)
-                .selected_text(&selected_label)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.mechanism_search)
-                            .hint_text(Message::PrototypesSearch.text(lang))
-                            .desired_width(260.0),
-                    );
-                    if candidates.is_empty() {
-                        ui.label(Message::PrototypesNoMechanism.text(lang));
-                        return;
-                    }
-                    let needle = self.mechanism_search.trim().to_lowercase();
-                    let matched: Vec<&(ItemId, String)> = candidates
-                        .iter()
-                        .filter(|(item, name)| {
-                            needle.is_empty()
-                                || name.to_lowercase().contains(&needle)
-                                || item.to_string().contains(&needle)
-                        })
-                        .collect();
-                    let total = matched.len();
-                    let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for (item, name) in matched {
-                            if shown >= 80 {
-                                break;
-                            }
-                            shown += 1;
-                            let label = format!("{name} ({item})");
-                            if ui.selectable_label(selected_id == Some(*item), label).clicked() {
-                                chosen = Some(*item);
-                            }
-                        }
-                    });
-                    if total > shown {
-                        ui.label(
-                            Message::PrototypesShowingFirst
-                                .with(lang, [shown.to_string().as_str(), total.to_string().as_str()]),
-                        );
-                    }
-                });
+            let response = ui
+                .add(
+                    egui::Button::new(&selected_label)
+                        .truncate()
+                        .min_size(egui::vec2(width, crate::scrub::FIELD_HEIGHT)),
+                )
+                .on_hover_text(Message::PrototypesMechanismPickerTitle.text(lang));
+            if response.clicked() {
+                open_picker = true;
+            }
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.mechanism",
-                Message::PrototypesMechanismRecord
-                    .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
+                label.clone(),
                 selected_label,
                 true,
                 None,
-                &combo.response,
+                &response,
             );
         });
-        if let Some(item) = chosen {
-            self.set_mechanism(item, prototype);
+        if open_picker {
+            self.close_pickers();
+            self.mechanism_picker.open(selected_id);
+            self.mechanism_picker.set_target(Some(label));
+            self.mechanism_source = MechanismSource::new(candidates);
+            self.mechanism_target = Some(prototype.id.clone());
         }
     }
 
@@ -1383,6 +1422,85 @@ fn catalogue_board(boards: &[BoardView], id: ItemId) -> Option<&BoardView> {
     boards.iter().find(|board| board.id == id)
 }
 
+/// The localized words the prototype card's mechanism picker draws.
+static MECHANISM_WORDS: PickerWords = PickerWords {
+    id: "mechanism_picker",
+    title: Message::PrototypesMechanismPickerTitle,
+    title_for: Message::PrototypesMechanismPickerFor,
+    search: Message::PrototypesMechanismPickerSearch,
+    all: Message::PrototypesMechanismPickerAll,
+    no_match: Message::PrototypesMechanismPickerNoMatch,
+    preview_empty: Message::PrototypesMechanismPickerPreview,
+    count: Message::PrototypesMechanismPickerCount,
+    count_one: Message::PrototypesMechanismPickerCountOne,
+};
+
+/// The mechanism records one prototype binding offers in the shared catalogue picker.
+#[derive(Clone, Debug, Default)]
+struct MechanismSource {
+    candidates: Vec<(ItemId, String)>,
+}
+
+impl MechanismSource {
+    fn new(candidates: Vec<(ItemId, String)>) -> Self {
+        Self { candidates }
+    }
+
+    /// The preview facts of one mechanism record: its kind, id, class and properties.
+    fn preview_one(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+        let item = catalogue.item(id)?;
+        let mut lines = Vec::new();
+        if let Some(kind) = catalogue.kinds().get(item.kind()) {
+            lines.push(PickerLine {
+                caption: Message::MaterialPickerKind.text(lang).to_owned(),
+                value: crate::catalogue::kind_label(kind.slug().as_str(), kind.label(), lang),
+            });
+        }
+        lines.push(PickerLine { caption: Message::PickerRecordId.text(lang).to_owned(), value: id.to_string() });
+        if let Some(class) = item.class() {
+            lines.push(PickerLine {
+                caption: Message::PrototypesMechanismClass.text(lang).to_owned(),
+                value: class.to_string(),
+            });
+        }
+        for (code, value) in item.props() {
+            let Some(row) = catalogue.properties().get(*code) else {
+                continue;
+            };
+            lines.push(PickerLine {
+                caption: crate::catalogue::property_label(row.slug().as_str(), row.label(), lang),
+                value: property_value_text(catalogue, value, lang),
+            });
+        }
+        Some(PickerPreview { name: item.name().to_owned(), swatch: None, lines, note: None })
+    }
+}
+
+impl PickerSource for MechanismSource {
+    fn words(&self) -> &'static PickerWords {
+        &MECHANISM_WORDS
+    }
+
+    fn families(&self, _catalogue: &Catalogue, _lang: Lang) -> Vec<PickerFamily> {
+        Vec::new()
+    }
+
+    fn rows(&self, _catalogue: &Catalogue, _family: Option<FamilyKey>, query: &str) -> Vec<PickerRow> {
+        let needle = query.trim().to_lowercase();
+        self.candidates
+            .iter()
+            .filter(|(item, name)| {
+                needle.is_empty() || name.to_lowercase().contains(&needle) || item.to_string().contains(&needle)
+            })
+            .map(|(item, name)| PickerRow { id: *item, name: name.clone(), family: None, swatch: None })
+            .collect()
+    }
+
+    fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+        self.preview_one(catalogue, id, lang)
+    }
+}
+
 /// Picks the mechanism records a binding can use from the active catalogue.
 ///
 /// Classed records matching the binding class come first; when the workshop catalogue carries no
@@ -1608,6 +1726,241 @@ mod tests {
     }
 
     #[test]
+    fn the_board_field_opens_the_catalogue_material_picker_and_takes_its_choice() {
+        let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", mm(18))
+            .board("chipboard", 7898, "ЛДСП Берёза", "chipboard", mm(16))
+            .catalogue()
+            .expect("the two-board catalogue builds");
+        let library = PrototypeLibrary::built_in();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is a registered target");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-7897"),
+            "the card starts on the real catalogue board: {:?}",
+            field.value
+        );
+        let at = field.rect.expect("the board field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open(), "clicking the board field opens the catalogue material picker");
+        let snapshot = targets::snapshot(&ctx);
+        let picker = snapshot
+            .iter()
+            .find(|target| target.id == targets::ids::MATERIAL_PICKER)
+            .expect("the picker is the same catalogue surface the panel material row opens");
+        let picker_rect = picker.rect.expect("the picker carries its rectangle");
+        assert_eq!(
+            ctx.layer_id_at(picker_rect.center()).map(|layer| layer.id),
+            Some(egui::Id::unique("material_picker")),
+            "the picker sits above the prototype window and takes the pointer"
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Text("Берёза".to_owned())],
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(!window.picker_is_open(), "choosing a board closes the picker");
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is still registered");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-7898")
+                && field.value.as_deref().unwrap_or_default().contains("Берёза"),
+            "the chosen board becomes the card's board: {:?}",
+            field.value
+        );
+    }
+
+    #[test]
+    fn the_mechanism_field_opens_the_catalogue_picker_and_takes_its_choice() {
+        let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", mm(18))
+            .component(4816, "Направляющая левая", (mm(46), mm(397), mm(44)), "")
+            .component(4817, "Направляющая правая", (mm(46), mm(397), mm(44)), "")
+            .catalogue()
+            .expect("the two-runner catalogue builds");
+        let library = PrototypeLibrary::built_in();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.mechanism")
+            .expect("the mechanism field is a registered target");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-4816"),
+            "the card starts on the first catalogue mechanism record: {:?}",
+            field.value
+        );
+        let at = field.rect.expect("the mechanism field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open(), "clicking the mechanism field opens the catalogue picker");
+        let snapshot = targets::snapshot(&ctx);
+        let picker = snapshot
+            .iter()
+            .find(|target| target.id == targets::ids::MATERIAL_PICKER)
+            .expect("the mechanism picker registers the catalogue picker surface");
+        let picker_rect = picker.rect.expect("the picker carries its rectangle");
+        assert_eq!(
+            ctx.layer_id_at(picker_rect.center()).map(|layer| layer.id),
+            Some(egui::Id::unique("mechanism_picker")),
+            "the picker sits above the prototype window and takes the pointer"
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Text("правая".to_owned())],
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(!window.picker_is_open(), "choosing a mechanism record closes the picker");
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.mechanism")
+            .expect("the mechanism field is still registered");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-4817"),
+            "the chosen mechanism record becomes the card's record: {:?}",
+            field.value
+        );
+        let act =
+            window.instantiate_act(&library, DRAWER_PROTOTYPE_ID, Lang::En).expect("the card still builds its act");
+        let Act::Instantiate { mechanism, .. } = act else { panic!("an instantiate act") };
+        assert_eq!(mechanism, Some(ItemId::new(1, 4817).expect("the chosen runner id")));
+    }
+
+    #[test]
+    fn escape_closes_the_board_picker_before_the_prototype_window() {
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is a registered target");
+        let at = field.rect.expect("the board field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open());
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!window.picker_is_open(), "Escape closes the picker");
+        assert!(window.is_open(), "the prototype window stays open for the next Escape");
+    }
+
+    #[test]
     fn json_folds_find_nested_blocks_and_skip_strings() {
         let lines: Vec<String> = "{\n  \"a\": {\n    \"text\": \"}{\"\n  },\n  \"b\": [\n    1\n  ]\n}"
             .split('\n')
@@ -1617,6 +1970,131 @@ mod tests {
         assert_eq!(ends.get(&0), Some(&7), "the outer object folds over the whole record");
         assert_eq!(ends.get(&1), Some(&3), "the nested object folds at its brace");
         assert_eq!(ends.get(&4), Some(&6), "the array folds at its bracket");
+    }
+
+    fn show_prototype_frame(
+        ctx: &Context,
+        window: &mut PrototypeWindow,
+        library: &PrototypeLibrary,
+        catalogue: &Catalogue,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+    ) {
+        targets::begin_frame(ctx);
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = window.show(ui.ctx(), library, &SkillCardLibrary::empty(), catalogue, Lang::En);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_window_keeps_its_size_and_sheds_height_when_the_corner_is_dragged_in() {
+        // The prototype window used to measure its body from the default HEIGHT constant and put a
+        // vertical separator in the two-column row; the separator asked for the window's whole
+        // remaining height, so the content minimum stayed above the screen and the window could not
+        // shrink, growing upward against the top edge on every repaint. A resizable egui window
+        // follows `desired_size.max(last_content_size)`, so with the body measured from the room
+        // left after the status row the rect must stay put and a corner drag must shrink it.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let id = egui::Id::unique("prototype_window");
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let opened = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            opened.width() < screen.width() - 100.0 && opened.height() < screen.height() - 100.0,
+            "the window has room to grow around it: {opened:?}"
+        );
+        for frame in 0..100 {
+            let phase = frame as f32 * 0.13;
+            let at = opened.min
+                + egui::vec2(
+                    opened.width() * (0.5 + 0.42 * phase.sin()),
+                    opened.height() * (0.5 + 0.42 * (phase * 1.7).cos()),
+                );
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+            let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+            assert_eq!(rect, opened, "frame {frame}: the window keeps the rect it opened at");
+        }
+        window.refused("the mechanism record carries no number and the card states no extension".to_owned());
+        for frame in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+            let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+            assert_eq!(rect, opened, "frame {frame}: the refusal row does not stretch the window");
+        }
+        let press = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let grab = opened.right_bottom() - egui::vec2(4.0, 4.0);
+        let delta = egui::vec2(-90.0, -70.0);
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(grab), press(grab, true)],
+        );
+        for step in 1..=5 {
+            let at = grab + delta * (step as f32 / 5.0);
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+        }
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(grab + delta, false)]);
+        let smaller = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            smaller.width() < opened.width() - 40.0 && smaller.height() < opened.height() - 30.0,
+            "the corner drag shrinks the window both ways: opened {opened:?}, smaller {smaller:?}"
+        );
+        let grab = smaller.right_bottom() - egui::vec2(4.0, 4.0);
+        let delta = egui::vec2(90.0, 70.0);
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(grab), press(grab, true)],
+        );
+        for step in 1..=5 {
+            let at = grab + delta * (step as f32 / 5.0);
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+        }
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(grab + delta, false)]);
+        let grown = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            grown.width() > smaller.width() + 40.0 && grown.height() > smaller.height() + 30.0,
+            "the corner drag grows it back: smaller {smaller:?}, grown {grown:?}"
+        );
+    }
+
+    #[test]
+    fn the_window_fits_a_small_screen_with_its_title_bar_reachable() {
+        // On the owner's laptop the default 720 pt window was taller than the work area, so egui
+        // clamped its top under the chrome and the title bar could not be grabbed; measured from the
+        // room left in the window, a 900 x 700 screen holds the whole window and keeps the title.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let id = egui::Id::unique("prototype_window");
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(rect.top() >= screen.top() - 0.5, "the title bar stays on the screen: {rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5, "the window fits the work area: {rect:?}");
+        assert!(rect.height() >= MIN_HEIGHT - 0.5, "the window still holds its minimum: {rect:?}");
     }
 
     #[test]

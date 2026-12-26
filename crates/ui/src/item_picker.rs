@@ -260,7 +260,7 @@ pub(crate) fn family_kind(key: FamilyKey) -> Option<KindCode> {
 /// The shared picker's view state: whether it is up, the current record, the filter, the row in
 /// the preview and the window size the person left it at. It lives in the card that opened it and
 /// never in the session or the document.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ItemPicker {
     open: bool,
     current: Option<ItemId>,
@@ -1685,7 +1685,7 @@ impl PickerSource for FastenerSource {
 }
 
 /// One property value as the preview reads it, without a second property editor.
-fn property_value_text(catalogue: &Catalogue, value: &PropertyValue, lang: Lang) -> String {
+pub(crate) fn property_value_text(catalogue: &Catalogue, value: &PropertyValue, lang: Lang) -> String {
     match value {
         PropertyValue::Length(length) => length.to_string(),
         PropertyValue::Number(number) => number.to_string(),
