@@ -4491,7 +4491,7 @@ messages! {
     CmdDuplicate = ["Duplicate", "Дублировать"],
     CmdCreateArray = ["Create array", "Создать массив"],
     CmdSetArray = ["Set array", "Задать массив"],
-    CmdBakeArray = ["Bake array", "Зафиксировать массив"],
+    CmdConvertArrayToObjects = ["Convert to objects", "Преобразовать в объекты"],
     ToolArray = ["Array", "Массив"],
     GroupArrays = ["Arrays", "Массивы"],
     ArrayCounts = ["Counts", "Количество"],
@@ -4514,9 +4514,18 @@ messages! {
         "Массив: задайте количество и шаг, затем «Создать»; Esc закрывает инструмент"
     ],
     ArrayStepEdit = [
-        "Array: edit counts and spacing, then Bake; Esc closes the tool",
-        "Массив: измените количество и шаг, затем «Зафиксировать»; Esc закрывает инструмент"
+        "Array: edit counts and spacing, then Convert to objects; Esc closes the tool",
+        "Массив: измените количество и шаг, затем «Преобразовать в объекты»; Esc закрывает инструмент"
     ],
+    TreeFilterArray = ["Array", "Массив"],
+    TreeBadgeArray = ["Array", "Массив"],
+    ArraySource = ["Source", "Источник"],
+    ArraySourceMissing = ["source is missing", "источник отсутствует"],
+    ArrayCountRange = [
+        "Array counts must be whole numbers from 1 to 512",
+        "Количество должно быть целым числом от 1 до 512"
+    ],
+    SectionArray = ["Array", "Массив"],
     ArrayCreateHint = [
         "Repeat the selected object with counts and spacing",
         "Повторить выбранный объект с количеством и шагом"

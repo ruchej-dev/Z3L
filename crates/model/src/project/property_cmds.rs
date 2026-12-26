@@ -42,6 +42,7 @@ impl Project {
             };
             match node {
                 Node::Container(container) => container.set_property(&change.key, change.value.clone())?,
+                Node::Array(array) => array.container_mut().set_property(&change.key, change.value.clone())?,
                 Node::Panel(panel) => panel.set_property(&change.key, change.value.clone())?,
                 Node::Object(object) => object.set_property(&change.key, change.value.clone())?,
                 Node::Camera(camera) => camera.set_property(&change.key, change.value.clone())?,
@@ -68,6 +69,7 @@ impl Project {
         };
         let removed = match node {
             Node::Container(container) => container.clear_property(key),
+            Node::Array(array) => array.container_mut().clear_property(key),
             Node::Panel(panel) => panel.clear_property(key),
             Node::Object(object) => object.clear_property(key),
             Node::Camera(camera) => camera.clear_property(key),

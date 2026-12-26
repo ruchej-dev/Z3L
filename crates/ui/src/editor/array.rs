@@ -4,7 +4,7 @@
 //! live in a tool rather than in a node card (U222). The editor owns only the armed draft: which
 //! node it acts on, whether the node is a source or an existing controller, and the numbers on
 //! screen. Creating writes nothing until Create; editing a controller dispatches `node.array.set`
-//! in the field's undo scope; Bake runs `node.array.bake` once and leaves the tool.
+//! in the field's undo scope; Convert runs `node.array.convert_to_objects` once and leaves the tool.
 //!
 //! Changes when: the array tool's states, defaults or cancel path change.
 

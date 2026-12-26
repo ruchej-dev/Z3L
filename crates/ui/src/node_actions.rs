@@ -297,6 +297,7 @@ fn node_entries(node: Id, source: &MenuSource<'_>) -> Vec<Entry> {
     ];
 
     // Level exits: the open group the pointer names, and the product frame the node itself is.
+    let container = container.filter(|_| !project.is_array(node));
     let mut section = true;
     if let Some(group) = source.open_group {
         entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, section));
@@ -607,6 +608,8 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
         NodeKind::Panel
     } else if project.object(id).is_some() {
         NodeKind::Object
+    } else if project.is_array(id) {
+        NodeKind::Array
     } else if project.is_container(id) {
         NodeKind::Container
     } else if project.camera(id).is_some() {

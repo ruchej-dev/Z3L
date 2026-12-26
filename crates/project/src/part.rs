@@ -90,6 +90,7 @@ fn check_children(container: &Container, path: &Path, depth: u32) -> Result<(), 
     for child in container.children() {
         match child {
             Node::Container(inner) => check_children(inner, path, depth.saturating_add(1))?,
+            Node::Array(array) => check_children(array.container(), path, depth.saturating_add(1))?,
             Node::Camera(camera) => {
                 return Err(PartError::ForbiddenNode {
                     path: path.to_owned(),

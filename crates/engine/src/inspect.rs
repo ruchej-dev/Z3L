@@ -408,6 +408,7 @@ pub(crate) fn finish_findings(project: &Project, findings: &mut Vec<Finding>) {
                                 Node::Instance(_) => "instance",
                                 Node::Drilling(_) => "drilling",
                                 Node::Container(_) => "container",
+                                Node::Array(_) => "array",
                                 Node::Camera(_) => "camera",
                                 Node::Light(_) => "light",
                             })
@@ -662,6 +663,11 @@ fn parts_of(project: &Project, product: Id) -> Vec<Id> {
                     for child in container.children() {
                         walk(child, out, depth.saturating_add(1));
                     }
+                }
+            }
+            Node::Array(array) => {
+                for child in array.children() {
+                    walk(child, out, depth.saturating_add(1));
                 }
             }
             // An instance is one part of the product and not its parts: what is inside it belongs

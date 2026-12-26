@@ -1,6 +1,6 @@
 # 0381. An array is a container with a typed record and real members
 
-- Status: Accepted
+- Status: Superseded by 0425 for the container decision; record and member rules remain history
 - Date: 2026-12-21
 
 ## Context

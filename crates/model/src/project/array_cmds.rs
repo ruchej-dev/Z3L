@@ -22,13 +22,9 @@ use crate::*;
 /// The default pitch on an axis the source measures no extent on.
 const DEFAULT_ARRAY_SPACING_MM: i64 = 100;
 
-/// The record an array controller carries, or `None` when `id` is not an array.
+/// The record an array node carries, or `None` when `id` is not an array.
 pub fn array_record_of(project: &Project, id: Id) -> Option<ArrayRecord> {
-    let value = match project.properties(id)?.get(SYSTEM_ARRAY) {
-        Some(PropertyValue::Structured { value }) => value,
-        _ => return None,
-    };
-    serde_json::from_value(value.clone()).ok()
+    project.node(id)?.as_array().map(|array| array.record().clone())
 }
 
 impl Project {
@@ -37,9 +33,9 @@ impl Project {
         array_record_of(self, id)
     }
 
-    /// Whether `id` is an array controller.
+    /// Whether `id` is an array node.
     pub fn is_array(&self, id: Id) -> bool {
-        self.array_record(id).is_some()
+        self.node(id).and_then(Node::as_array).is_some()
     }
 
     /// Whether `id` can be the source of a new array.
@@ -55,7 +51,7 @@ impl Project {
         let mut current = id;
         let mut steps = 0u32;
         while steps <= Self::MAX_ASSEMBLY_DEPTH {
-            if self.array_record(current).is_some() {
+            if self.is_array(current) {
                 return true;
             }
             let Some(parent) = self.parent_of(current) else {
@@ -169,10 +165,9 @@ impl Project {
         let mut children = Vec::with_capacity(members.len().saturating_add(1));
         children.push(moved);
         children.extend(members);
-        let mut controller = Container::new(controller_id, controller_name, source_node.placement(), children);
-        let value = serde_json::to_value(&record).map_err(|_| ArrayError::Unencodable)?;
-        controller.set_property(SYSTEM_ARRAY, PropertyValue::structured(value))?;
-        if self.attach(parent, Some(index), Node::Container(controller)).is_none() {
+        let controller = Container::new(controller_id, controller_name, source_node.placement(), children);
+        let array = ArrayNode::new(controller, record);
+        if self.attach(parent, Some(index), Node::Array(array)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         self.revision = next_revision;
@@ -351,39 +346,46 @@ impl Project {
         Ok(())
     }
 
-    /// Bakes an array: removes the controller and leaves its source and members as ordinary
-    /// siblings without moving any of them, in one revision.
+    /// Converts an array to ordinary objects: removes the array node and leaves its source and
+    /// members as ordinary siblings without moving any of them, in one revision.
     ///
     /// Linked members are refreshed first when the source changed since the last command, so the
-    /// baked scene holds exactly what the array showed.
-    pub fn bake_array(&mut self, id: Id) -> Result<Revision, ProjectError> {
-        if self.array_record(id).is_none() {
+    /// converted scene holds exactly what the array showed and no parametric record remains.
+    pub fn convert_array_to_objects(&mut self, id: Id) -> Result<Revision, ProjectError> {
+        if !self.is_array(id) {
             return Err(ArrayError::NotAnArray { id }.into());
         }
         self.sync_arrays()?;
         let node = self.node(id).ok_or(ProjectError::NodeNotFound { id })?.clone();
-        let Node::Container(container) = node else {
+        let Node::Array(array) = node else {
             return Err(ArrayError::NotAnArray { id }.into());
         };
+        let (container, _record) = array.into_parts();
         self.flatten_container(container)
     }
 
     fn store_array_record(&mut self, array: Id, record: &ArrayRecord) -> Result<(), ProjectError> {
-        let value = serde_json::to_value(record).map_err(|_| ArrayError::Unencodable)?;
         let Some(node) = self.node_mut(array) else {
             return Err(ProjectError::NodeNotFound { id: array });
         };
-        let Node::Container(container) = node else {
+        let Some(array) = node.as_array_mut() else {
             return Err(ArrayError::NotAnArray { id: array }.into());
         };
-        container.set_property(SYSTEM_ARRAY, PropertyValue::structured(value))?;
+        array.set_record(record.clone());
         Ok(())
     }
 
+    /// Drops an array whose source vanished: the node becomes an ordinary container keeping its
+    /// children in place, with no parametric record left.
     fn clear_array_record(&mut self, array: Id) {
-        if let Some(node) = self.node_mut(array) {
-            node.properties_mut().remove(SYSTEM_ARRAY);
-        }
+        let Some(node) = self.node_mut(array) else {
+            return;
+        };
+        let Some(inner) = node.as_array() else {
+            return;
+        };
+        let (container, _record) = inner.clone().into_parts();
+        *node = Node::Container(container);
     }
 }
 
@@ -395,11 +397,20 @@ impl Project {
                 return;
             }
             for child in children {
-                if let Node::Container(container) = child {
-                    if container.properties().get(SYSTEM_ARRAY).is_some() {
-                        found.push(container.id());
+                match child {
+                    Node::Array(array) => {
+                        found.push(array.id());
+                        walk(array.children(), found, depth.saturating_add(1));
                     }
-                    walk(container.children(), found, depth.saturating_add(1));
+                    Node::Container(container) => {
+                        walk(container.children(), found, depth.saturating_add(1));
+                    }
+                    Node::Panel(_)
+                    | Node::Object(_)
+                    | Node::Camera(_)
+                    | Node::Light(_)
+                    | Node::Instance(_)
+                    | Node::Drilling(_) => {}
                 }
             }
         }
@@ -651,7 +662,7 @@ mod tests {
         assert!(matches!(nested, Err(ProjectError::Array(ArrayError::NestedSource { .. }))));
         let member = project.container(controller).expect("controller").children()[1].id();
         let world = project.world_placement(member).expect("member world");
-        let revision = project.bake_array(controller).expect("bake");
+        let revision = project.convert_array_to_objects(controller).expect("bake");
         assert_eq!(project.revision(), revision);
         assert!(project.array_record(controller).is_none());
         assert!(project.container(controller).is_none(), "the controller is flattened away");

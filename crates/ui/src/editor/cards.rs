@@ -371,6 +371,8 @@ impl Editor {
                 }
             } else if session.project().light(primary).is_some() {
                 self.light_card.show(ui, session, primary);
+            } else if session.project().is_array(primary) {
+                self.array_card.show(ui, session, primary);
             } else if session.project().is_container(primary) && !product_frame {
                 // The arm that receives the next creation is this container's own view state, so
                 // the card is where it is read and where it is cleared: no second surface names it

@@ -407,6 +407,11 @@ fn scene() -> SceneFile {
     project
         .add_product(id(1), "Corner cabinet", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
         .expect("a product at the root");
+    // A first-class array object carries its typed record and its source plus repeated member as
+    // real children, so the golden proves the node kind and its record round-trip (N49).
+    project
+        .create_array(id(2), [2, 1, 1], [millimetres(800), Length::ZERO, Length::ZERO], model::ArrayMode::Linked)
+        .expect("an array around the shelf");
 
     let mut extra = BTreeMap::new();
     extra.insert("generator".to_owned(), Value::String("z3l golden".to_owned()));

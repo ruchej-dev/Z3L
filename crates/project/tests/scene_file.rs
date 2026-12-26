@@ -269,6 +269,15 @@ fn the_golden_file_carries_every_node_kind() {
     let drawer = document.container(id(8)).expect("the component loads");
     assert!(drawer.is_component(), "a container with a class is a component");
     assert!(document.panel(id(9)).is_some(), "the component holds its panel");
+
+    // A first-class array object survives the file with its record and children (N49).
+    let array = document.node(id(25)).and_then(model::Node::as_array).expect("the array loads");
+    assert_eq!(array.record().counts(), [2, 1, 1]);
+    assert_eq!(array.record().source(), id(2));
+    assert_eq!(array.record().mode(), model::ArrayMode::Linked);
+    assert_eq!(array.children().len(), 2, "the source and its one member");
+    assert_eq!(array.children()[0].id(), id(2), "the source comes first");
+    assert!(document.panel(id(2)).is_some(), "the source panel loads under the array");
 }
 
 #[test]

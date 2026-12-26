@@ -22,9 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Array tool now creates a first-class array object (`Node::Array`) instead of a plain group: the scene tree shows one Array row with its own badge, the Array inspector card always shows the source, counts X/Y/Z, spacing X/Y/Z and Copies/Linked mode and edits each in one undo entry, member nodes stay real for geometry, picking, bounds, export and undo while linked members remain shared-geometry instances, and *Convert to objects* replaces Bake to dissolve the array into ordinary members at unchanged world placements with undo restoring the array (N49).
+
 - Lights now include a fourth Spot kind and carry Blender-like settings in model units: common colour, optional colour temperature (1700–25000 K), exposure in stops, cast shadows, diffuse, specular and volume factors, sun angle, point and spot radius, spot cone angle and blend, and area shape (square, rectangle, disk or ellipse) with size, spread, normalize power and portal; the light inspector card shows only the selected kind's rows with EN/RU labels and validation naming out-of-range fields, `light.create` and `light.params.set` carry every setting, the MCP schema lists them, neutral defaults keep today's look so existing renders stay identical, and final rendering still ignores the new settings until the following light tasks consume them (Y96, ADR 0424).
 
-- File format: scene files now use schema 64 with the Spot light kind and Blender-like light settings; scene files written at schema 63 and earlier no longer open (Y96, ADR 0096).
+- File format: scene files now use schema 65, carrying both the first-class array node and the Spot light kind with Blender-like light settings; scene files written at schema 64 and earlier no longer open (Y96, N49, ADR 0096).
 
 - Bodies built from triangle meshes, lofts, sweeps, extrusions and boolean results now merge connected coplanar planar triangles into whole planar faces: a rectangle-to-hexagon loft drops from 272 shell triangles to 90 faces with one bottom and one top face bounded by the full ring, a rounded-profile prism from 108 triangles to 30 faces, and a plate with a through hole from 32 triangles to 10 faces with both holes and outer walls preserved; blind-pocket and boolean-union results merge split coplanar faces while non-planar NURBS and B-spline faces stay untouched, a tight plane tolerance protects curved solids, volumes and watertight topology stay unchanged, and boolean timing keeps no measurable regression (F8).
 

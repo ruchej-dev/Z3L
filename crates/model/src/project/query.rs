@@ -259,6 +259,7 @@ impl Project {
                     Node::Panel(panel) => ids.push(panel.id()),
                     Node::Object(object) => ids.push(object.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Array(array) => collect(array.children(), ids, depth.saturating_add(1)),
                     Node::Instance(instance) => ids.push(instance.id()),
                     Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
@@ -289,6 +290,7 @@ impl Project {
                 match child {
                     Node::Drilling(segment) => ids.push(segment.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Array(array) => collect(array.children(), ids, depth.saturating_add(1)),
                     Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Light(_) => {}
                 }
             }
@@ -316,6 +318,7 @@ impl Project {
                 match child {
                     Node::Camera(camera) => ids.push(camera.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Array(array) => collect(array.children(), ids, depth.saturating_add(1)),
                     Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
@@ -340,6 +343,7 @@ impl Project {
                 match child {
                     Node::Light(light) => ids.push(light.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Array(array) => collect(array.children(), ids, depth.saturating_add(1)),
                     Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Drilling(_) => {}
                 }
             }
@@ -368,6 +372,7 @@ impl Project {
                 match child {
                     Node::Camera(camera) => ids.push(camera.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Array(array) => collect(array.children(), ids, depth.saturating_add(1)),
                     Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
@@ -415,6 +420,7 @@ impl Project {
         match self.node(id)? {
             Node::Panel(panel) => Some(panel.pivot_local()),
             Node::Container(container) => Some(container.pivot_local()),
+            Node::Array(array) => Some(array.pivot_local()),
             Node::Object(object) => Some(object.pivot_local()),
             Node::Camera(camera) => Some(camera.pivot_local()),
             Node::Light(light) => Some(light.pivot_local()),
@@ -502,6 +508,7 @@ impl Project {
         }
         match self.node(id)? {
             Node::Container(container) => Some(container.properties()),
+            Node::Array(array) => Some(array.properties()),
             Node::Panel(panel) => Some(panel.properties()),
             Node::Object(object) => Some(object.properties()),
             Node::Camera(camera) => Some(camera.properties()),
@@ -592,11 +599,20 @@ impl Project {
                 return;
             }
             for child in children {
-                if let Node::Container(container) = child {
-                    if container.is_product() {
-                        found.push(container.id());
+                match child {
+                    Node::Container(container) => {
+                        if container.is_product() {
+                            found.push(container.id());
+                        }
+                        walk(container.children(), found, depth.saturating_add(1));
                     }
-                    walk(container.children(), found, depth.saturating_add(1));
+                    Node::Array(array) => {
+                        if array.container().is_product() {
+                            found.push(array.id());
+                        }
+                        walk(array.children(), found, depth.saturating_add(1));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -686,6 +702,10 @@ impl Project {
                         collect(container.children(), found, depth.saturating_add(1));
                         None
                     }
+                    Node::Array(array) => {
+                        collect(array.children(), found, depth.saturating_add(1));
+                        None
+                    }
                     Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => None,
                 };
                 if let Some((id, Some(appearance), name)) = named {
@@ -739,6 +759,12 @@ impl Project {
                             ids.push(container.id());
                         }
                         walk(container.children(), query, ids, depth.saturating_add(1));
+                    }
+                    Node::Array(array) => {
+                        if matches(array.properties(), StructuralKind::Array, query) {
+                            ids.push(array.id());
+                        }
+                        walk(array.children(), query, ids, depth.saturating_add(1));
                     }
                     Node::Panel(panel) => {
                         if matches(panel.properties(), StructuralKind::Panel, query) {
@@ -863,7 +889,12 @@ impl Project {
         match self.node(id)? {
             Node::Panel(panel) => panel.render_material(),
             Node::Object(object) => object.render_material(),
-            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+            Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_)
+            | Node::Container(_)
+            | Node::Array(_) => None,
         }
     }
 
@@ -873,7 +904,12 @@ impl Project {
         match self.node(id)? {
             Node::Panel(panel) => panel.render_appearance(),
             Node::Object(object) => object.render_appearance(),
-            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+            Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_)
+            | Node::Container(_)
+            | Node::Array(_) => None,
         }
     }
 
@@ -934,6 +970,7 @@ impl Project {
 /// The structural kind of one node, as a report names it.
 const fn structural_kind_of(node: &Node) -> StructuralKind {
     match node {
+        Node::Array(_) => StructuralKind::Array,
         Node::Container(_) => StructuralKind::Container,
         Node::Panel(_) => StructuralKind::Panel,
         Node::Object(_) => StructuralKind::Object,

@@ -198,6 +198,9 @@ fn walk(
             Node::Container(container) => {
                 walk(project, catalog, context, container.children(), id, &path, depth.saturating_add(1))?;
             }
+            Node::Array(array) => {
+                walk(project, catalog, context, array.children(), id, &path, depth.saturating_add(1))?;
+            }
             Node::Panel(panel) => panel_rows(project, catalog, context, panel)?,
             // An instance is a bought record: it already has its node row and its class, and the
             // quantity, article and price its own row needs arrive with the order package's

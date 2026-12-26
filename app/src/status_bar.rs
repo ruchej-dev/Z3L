@@ -197,6 +197,7 @@ impl StatusSummary {
                     .to_owned(),
                 );
             }
+            Node::Array(_) => summary.kind = Some(Message::TreeBadgeArray.text(lang).to_owned()),
             Node::Object(object) => {
                 summary.kind = Some(
                     match object.geometry() {

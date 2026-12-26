@@ -1,4 +1,4 @@
-//! Commands that create, edit and bake a parametric array (N48, ADR 0381).
+//! Commands that create, edit and convert a parametric array (N48, N49).
 //!
 //! The commands wrap the model's array operations in the registry contract: a typed parameter
 //! struct derived into the schema, a pure enabled check, one revision and one undo entry. The
@@ -104,42 +104,42 @@ fn node_array_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -
     Ok(CommandOutcome::changed())
 }
 
-/// Stable id of the array bake command.
-pub const NODE_ARRAY_BAKE_ID: &str = "node.array.bake";
+/// Stable id of the array convert-to-objects command.
+pub const NODE_ARRAY_CONVERT_TO_OBJECTS_ID: &str = "node.array.convert_to_objects";
 
-/// User-facing label of the array bake command.
-pub const NODE_ARRAY_BAKE_LABEL: Message = Message::CmdBakeArray;
+/// User-facing label of the array convert-to-objects command.
+pub const NODE_ARRAY_CONVERT_TO_OBJECTS_LABEL: Message = Message::CmdConvertArrayToObjects;
 
-/// Parameters for `node.array.bake`.
+/// Parameters for `node.array.convert_to_objects`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NodeArrayBake {
-    /// The array controller to flatten into its ordinary children.
+pub struct NodeArrayConvertToObjects {
+    /// The array object to dissolve into ordinary member nodes.
     pub node: Id,
 }
 
-/// The `node.array.bake` command.
-pub(crate) const NODE_ARRAY_BAKE: CommandSpec = CommandSpec::new::<NodeArrayBake>(
-    NODE_ARRAY_BAKE_ID,
-    NODE_ARRAY_BAKE_LABEL,
-    node_array_bake_enabled,
-    node_array_bake_run,
+/// The `node.array.convert_to_objects` command.
+pub(crate) const NODE_ARRAY_CONVERT_TO_OBJECTS: CommandSpec = CommandSpec::new::<NodeArrayConvertToObjects>(
+    NODE_ARRAY_CONVERT_TO_OBJECTS_ID,
+    NODE_ARRAY_CONVERT_TO_OBJECTS_LABEL,
+    node_array_convert_enabled,
+    node_array_convert_run,
 );
 
-fn node_array_bake_enabled(session: &Session, params: &Value) -> bool {
-    let Ok(params) = parse::<NodeArrayBake>(params, NODE_ARRAY_BAKE_ID) else {
+fn node_array_convert_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeArrayConvertToObjects>(params, NODE_ARRAY_CONVERT_TO_OBJECTS_ID) else {
         return false;
     };
-    session.project().array_record(params.node).is_some()
+    session.project().is_array(params.node)
 }
 
-fn node_array_bake_run(
+fn node_array_convert_run(
     project: &mut Project,
     _deps: &Deps<'_>,
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
-    let params = parse::<NodeArrayBake>(params, NODE_ARRAY_BAKE_ID)?;
-    project.bake_array(params.node)?;
+    let params = parse::<NodeArrayConvertToObjects>(params, NODE_ARRAY_CONVERT_TO_OBJECTS_ID)?;
+    project.convert_array_to_objects(params.node)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -286,13 +286,16 @@ mod tests {
             .expect("create")
             .created_id()
             .expect("controller");
-        let bake = NodeArrayBake { node: controller };
-        let value = serde_json::to_value(&bake).expect("params");
-        let back: NodeArrayBake = serde_json::from_value(value).expect("round trip");
-        assert_eq!(back, bake);
-        session.dispatch(NODE_ARRAY_BAKE_ID, &serde_json::to_value(&bake).expect("params")).expect("bake");
-        assert!(session.project().container(controller).is_none());
-        session.undo().expect("one undo restores the controller");
+        let convert = NodeArrayConvertToObjects { node: controller };
+        let value = serde_json::to_value(&convert).expect("params");
+        let back: NodeArrayConvertToObjects = serde_json::from_value(value).expect("round trip");
+        assert_eq!(back, convert);
+        session
+            .dispatch(NODE_ARRAY_CONVERT_TO_OBJECTS_ID, &serde_json::to_value(&convert).expect("params"))
+            .expect("convert");
+        assert!(session.project().array_record(controller).is_none());
+        assert!(session.project().container(controller).is_none(), "the array object is dissolved");
+        session.undo().expect("one undo restores the array");
         assert!(session.project().array_record(controller).is_some());
         let registry = crate::CommandRegistry::new();
         let spec = registry.get(NODE_ARRAY_SET_ID).expect("set is registered");

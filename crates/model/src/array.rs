@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
 
-use crate::{Id, Node};
+use crate::{Container, Id, Node, PivotLocal, Placement, Properties};
 
 /// The most members one array may hold, the source included.
 ///
@@ -116,14 +116,143 @@ pub enum ArrayError {
 /// `source_snapshot` is the source node as it stood when the members were last synchronised; it is
 /// part of the record so a scene file reopens with the knowledge needed to ignore unrelated
 /// commands and refresh the linked members only when the source really changed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ArrayRecord {
     source: Id,
     counts: [u32; 3],
     spacing: [Length; 3],
     mode: ArrayMode,
-    source_snapshot: Node,
+    source_snapshot: Box<Node>,
+}
+
+/// The serialized form of [`ArrayRecord`]; settings are validated in its `TryFrom`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArrayRecordWire {
+    source: Id,
+    counts: [u32; 3],
+    spacing: [Length; 3],
+    mode: ArrayMode,
+    source_snapshot: Box<Node>,
+}
+
+impl TryFrom<ArrayRecordWire> for ArrayRecord {
+    type Error = ArrayError;
+
+    fn try_from(wire: ArrayRecordWire) -> Result<Self, Self::Error> {
+        Self::validate_settings(wire.counts, wire.spacing)?;
+        Ok(Self {
+            source: wire.source,
+            counts: wire.counts,
+            spacing: wire.spacing,
+            mode: wire.mode,
+            source_snapshot: wire.source_snapshot,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ArrayRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = ArrayRecordWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A first-class array object: the source and its repeated members in one own node kind (N49).
+///
+/// The inner [`Container`] carries the node's identity, placement, pivot, properties and the real
+/// child nodes — the source followed by the repeated members — so the frame, picking, bounds,
+/// export and undo walk ordinary nodes. The typed [`ArrayRecord`] lives on the array node itself
+/// rather than in the properties bag, and the tree draws the array as one object whose members
+/// are its own derived content, not ordinary group children.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrayNode {
+    container: Container,
+    record: ArrayRecord,
+}
+
+impl ArrayNode {
+    /// Builds an array node around its inner container and validated record.
+    pub const fn new(container: Container, record: ArrayRecord) -> Self {
+        Self { container, record }
+    }
+
+    /// The inner container that carries the node's identity, placement and real children.
+    pub const fn container(&self) -> &Container {
+        &self.container
+    }
+
+    /// The inner container for mutation inside the crate.
+    pub(crate) fn container_mut(&mut self) -> &mut Container {
+        &mut self.container
+    }
+
+    /// The typed array record.
+    pub const fn record(&self) -> &ArrayRecord {
+        &self.record
+    }
+
+    /// Replaces the typed record.
+    pub(crate) fn set_record(&mut self, record: ArrayRecord) {
+        self.record = record;
+    }
+
+    /// Consumes the array node into its inner container and record.
+    pub(crate) fn into_parts(self) -> (Container, ArrayRecord) {
+        (self.container, self.record)
+    }
+
+    /// The stable array node id.
+    pub const fn id(&self) -> Id {
+        self.container.id()
+    }
+
+    /// The user-visible array name.
+    pub fn name(&self) -> &str {
+        self.container.name()
+    }
+
+    /// The placement relative to the parent frame.
+    pub const fn placement(&self) -> Placement {
+        self.container.placement()
+    }
+
+    /// The stored manipulation pivot in the array's own frame.
+    pub const fn pivot_local(&self) -> PivotLocal {
+        self.container.pivot_local()
+    }
+
+    /// The source and repeated member children, source first.
+    pub fn children(&self) -> &[Node] {
+        self.container.children()
+    }
+
+    /// The typed properties of the array node.
+    pub const fn properties(&self) -> &Properties {
+        self.container.properties()
+    }
+
+    /// The properties for mutation inside the crate.
+    pub(crate) fn properties_mut(&mut self) -> &mut Properties {
+        self.container.properties_mut()
+    }
+
+    pub(crate) fn children_mut(&mut self) -> &mut Vec<Node> {
+        self.container.children_mut()
+    }
+
+    pub(crate) fn set_name(&mut self, name: impl Into<String>) {
+        self.container.set_name(name);
+    }
+
+    pub(crate) fn set_placement(&mut self, placement: Placement) {
+        self.container.set_placement(placement);
+    }
+
+    pub(crate) fn set_pivot(&mut self, pivot: PivotLocal) {
+        self.container.set_pivot(pivot);
+    }
 }
 
 impl ArrayRecord {
@@ -136,7 +265,7 @@ impl ArrayRecord {
         source_snapshot: Node,
     ) -> Result<Self, ArrayError> {
         Self::validate_settings(counts, spacing)?;
-        Ok(Self { source, counts, spacing, mode, source_snapshot })
+        Ok(Self { source, counts, spacing, mode, source_snapshot: Box::new(source_snapshot) })
     }
 
     /// Checks the counts and spacings without building a record.
@@ -194,7 +323,7 @@ impl ArrayRecord {
     }
 
     /// The source node as it stood when the members were last synchronised.
-    pub const fn source_snapshot(&self) -> &Node {
+    pub fn source_snapshot(&self) -> &Node {
         &self.source_snapshot
     }
 
@@ -211,7 +340,7 @@ impl ArrayRecord {
 
     /// The same record refreshed to a newer source snapshot.
     pub fn with_snapshot(&self, source_snapshot: Node) -> Self {
-        Self { source_snapshot, ..self.clone() }
+        Self { source_snapshot: Box::new(source_snapshot), ..self.clone() }
     }
 
     /// Points the record at the source's new id when a copied controller is remapped.

@@ -518,6 +518,12 @@ impl Project {
                     container.clear_property(key);
                 }
             },
+            Node::Array(array) => match value {
+                Some(value) => array.container_mut().set_property(key, value)?,
+                None => {
+                    array.container_mut().clear_property(key);
+                }
+            },
             Node::Panel(panel) => match value {
                 Some(value) => panel.set_property(key, value)?,
                 None => {

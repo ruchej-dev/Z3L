@@ -32,9 +32,9 @@ use engine::node_cmds::{
 use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
 use engine::{
     CATALOGUE_FITTING_CREATE_ID, CATALOGUE_INSERT_ID, CameraLensSet, CatalogueFittingCreate, CatalogueInsert,
-    MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID, NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake,
-    NodeArrayCreate, NodeArraySet, NodeContactPlaneSet, NodeDeleteMany, NodeMaterialSet, NodePlacement,
-    NodePlacementSetMany, OnMissingModel, Session,
+    MeshVertexMove, MeshVerticesMove, NODE_ARRAY_CONVERT_TO_OBJECTS_ID, NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID,
+    NodeArrayConvertToObjects, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet, NodeDeleteMany, NodeMaterialSet,
+    NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
@@ -6218,7 +6218,7 @@ impl Document {
             options: vec![Message::ArrayModeCopies, Message::ArrayModeLinked],
             chosen,
         }];
-        let apply = if arm.is_editing() { Message::CmdBakeArray } else { Message::CmdCreateArray };
+        let apply = if arm.is_editing() { Message::CmdConvertArrayToObjects } else { Message::CmdCreateArray };
         ToolView {
             title: Some(Message::ToolArray),
             choices,
@@ -6236,9 +6236,9 @@ impl Document {
             return Ok(());
         };
         if let Some(controller) = arm.controller() {
-            let params = serde_json::to_value(NodeArrayBake { node: controller })
-                .map_err(|error| format!("could not encode the array bake: {error}"))?;
-            self.session.dispatch(NODE_ARRAY_BAKE_ID, &params).map_err(|error| error.to_string())?;
+            let params = serde_json::to_value(NodeArrayConvertToObjects { node: controller })
+                .map_err(|error| format!("could not encode the array conversion: {error}"))?;
+            self.session.dispatch(NODE_ARRAY_CONVERT_TO_OBJECTS_ID, &params).map_err(|error| error.to_string())?;
             let source = arm.source();
             self.editor.cancel_array();
             if self.session.project().contains_node(source) {
@@ -14227,7 +14227,10 @@ mod import_tests {
         assert_eq!(document.session.project().container(controller).expect("controller").children().len(), 3);
         assert_eq!(document.editor.selected_node(), Some(controller), "the new controller is selected");
         let edit_view = document.card_view(ui::Lang::En).expect("editing card");
-        assert!(matches!(edit_view.commit, ui::ToolCommit::Action { apply: ui::Message::CmdBakeArray, .. }));
+        assert!(matches!(
+            edit_view.commit,
+            ui::ToolCommit::Action { apply: ui::Message::CmdConvertArrayToObjects, .. }
+        ));
 
         // One field drag with a scope is one undo entry, whatever commands it merged.
         let scope = document.session.edit_scope();

@@ -98,14 +98,16 @@ Every node carries a property bag: an ordered map from a dotted key to a typed v
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.
 `component`, `class`, `prototype.id`, `prototype.version`, `prototype.parameters`, `cutaway`,
-`compartment`, `prototype.kind`, `manual`, `array`, `k3.elements` and `source.name` are reserved system keys;
-user properties live in their own namespaces. The `array` key holds one validated `ArrayRecord`
-(source id, counts on x/y/z, spacing, copies or linked mode and the source snapshot) on an array
-controller container: its children are the source followed by the repeated members, linked members are
-evaluated in the scene as shared-geometry instances of the source (`Drawable::geometry_source`,
-`SceneFrame::geometry_instances`, ADR 0392) while their real node ids stay in the tree, `node.array.set`
-edits the grid in one revision, linked members follow a source edit while copies do not, and
-`node.array.bake` flattens the controller into ordinary nodes without moving them (N48, ADR 0381). `source.name` is the text a K3 import records when the
+`compartment`, `prototype.kind`, `manual`, `k3.elements` and `source.name` are reserved system keys;
+user properties live in their own namespaces. An array is a first-class `Node::Array(ArrayNode)`
+carrying the inner `Container` (identity, placement, pivot, properties and the real source and
+repeated-member children) and one validated `ArrayRecord` (source id, counts on x/y/z, spacing,
+copies or linked mode and the source snapshot): linked members are evaluated in the scene as
+shared-geometry instances of the source (`Drawable::geometry_source`, `SceneFrame::geometry_instances`,
+ADR 0392) while their real node ids stay in the tree, `node.array.set` edits the grid in one revision
+from the always-editable array card, linked members follow a source edit while copies do not, and
+`node.array.convert_to_objects` dissolves the array into ordinary nodes without moving them (N48, N49,
+ADR 0425). `source.name` is the text a K3 import records when the
 file's own name contradicted the geometry and the node took a geometry-derived name instead (I8). `cutaway` is a saved boolean flag on a
 wall panel, object or room group (U175): when true the frame leaves the node and its subtree out
 while the document's active authored camera stands on its outer side — the node's local `+Z`,

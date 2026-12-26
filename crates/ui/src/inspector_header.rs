@@ -27,6 +27,7 @@ const CHILD_NAMES: usize = 3;
 enum Kind {
     Group,
     Component,
+    Array,
     Panel,
     Object,
     Camera,
@@ -41,6 +42,8 @@ impl Kind {
             Some(Self::Panel)
         } else if id == project.root().id() {
             Some(Self::Group)
+        } else if project.is_array(id) {
+            Some(Self::Array)
         } else if project.is_container(id) {
             Some(if project.is_component(id) { Self::Component } else { Self::Group })
         } else if project.object(id).is_some() {
@@ -62,6 +65,7 @@ impl Kind {
         match self {
             Self::Group => Message::ContainerRoleGroup,
             Self::Component => Message::ContainerRoleComponent,
+            Self::Array => Message::TreeFilterArray,
             Self::Panel => Message::TreeFilterPanel,
             Self::Object => Message::TreeFilterObject,
             Self::Camera => Message::TreeFilterCamera,
@@ -75,6 +79,7 @@ impl Kind {
         match self {
             Self::Group => icons::scene::GROUP,
             Self::Component => icons::scene::ASSEMBLY,
+            Self::Array => icons::bodies::ARRAY,
             Self::Panel => icons::scene::PANEL,
             Self::Object => icons::scene::OBJECT,
             Self::Camera => icons::scene::CAMERA,
@@ -155,6 +160,7 @@ fn identity(session: &Session, id: Id, kind: Kind, lang: Lang) -> Option<String>
             names.clear();
             Some(Message::InspectorChildrenList.with(lang, [count, list]))
         }
+        Kind::Array => Some(Message::TreeFilterArray.text(lang).to_owned()),
         Kind::Object => Some(model::naming::of_node(project, id)),
         Kind::Camera => {
             let camera = project.camera(id)?;

@@ -111,6 +111,7 @@ fn walk_brief(node: &Node, depth: usize, listed: &mut usize, rest: &mut usize, t
     let kind = match node {
         Node::Container(container) if container.is_product() => "product",
         Node::Container(_) => "container",
+        Node::Array(_) => "array",
         Node::Panel(_) => "panel",
         Node::Object(_) => "body",
         Node::Camera(_) => "camera",
