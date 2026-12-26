@@ -19,7 +19,10 @@ use model::{
 use text::{Lang, Message};
 use units::Length;
 
-use crate::item_picker::ItemPicker;
+use crate::item_picker::{
+    FamilyKey, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource, PickerWords,
+    property_value_text,
+};
 use crate::material_picker::BoardSource;
 use crate::targets::{self, Target, TargetKind};
 
@@ -201,7 +204,9 @@ pub struct PrototypeWindow {
     board_picker: ItemPicker,
     board_source: BoardSource,
     board_target: Option<(String, String)>,
-    mechanism_search: String,
+    mechanism_picker: ItemPicker,
+    mechanism_source: MechanismSource,
+    mechanism_target: Option<String>,
     derived_folds: BTreeSet<usize>,
     steps_folds: BTreeSet<usize>,
     status: Option<String>,
@@ -226,7 +231,9 @@ impl PrototypeWindow {
             board_picker: ItemPicker::default(),
             board_source: BoardSource::default(),
             board_target: None,
-            mechanism_search: String::new(),
+            mechanism_picker: ItemPicker::default(),
+            mechanism_source: MechanismSource::default(),
+            mechanism_target: None,
             derived_folds: BTreeSet::new(),
             steps_folds: BTreeSet::new(),
             status: None,
@@ -239,16 +246,19 @@ impl PrototypeWindow {
         self.open
     }
 
-    /// Whether the catalogue board picker the card opened is up, so Escape can close it first.
+    /// Whether a catalogue picker the card opened is up, so Escape can close it first.
     pub const fn picker_is_open(&self) -> bool {
-        self.board_picker.is_open()
+        self.board_picker.is_open() || self.mechanism_picker.is_open()
     }
 
-    /// Closes the catalogue board picker without a choice.
-    fn close_board_picker(&mut self) {
+    /// Closes either catalogue picker without a choice.
+    fn close_pickers(&mut self) {
         self.board_picker.close();
         self.board_source = BoardSource::default();
         self.board_target = None;
+        self.mechanism_picker.close();
+        self.mechanism_source = MechanismSource::default();
+        self.mechanism_target = None;
     }
 
     /// Opens the window on the library's first prototype when none is selected.
@@ -274,8 +284,7 @@ impl PrototypeWindow {
         self.selected = None;
         self.status = None;
         self.inst_values.clear();
-        self.close_board_picker();
-        self.mechanism_search.clear();
+        self.close_pickers();
         self.derived_folds.clear();
         self.steps_folds.clear();
     }
@@ -399,7 +408,7 @@ impl PrototypeWindow {
     /// Closes the window.
     pub fn close(&mut self) {
         self.open = false;
-        self.close_board_picker();
+        self.close_pickers();
     }
     /// The current status or refusal sentence, when one is shown.
     pub fn status(&self) -> Option<&str> {
@@ -426,8 +435,7 @@ impl PrototypeWindow {
         self.selected = Some(prototype.id.clone());
         self.draft = Draft::from_prototype(prototype);
         self.inst_mechanism.clear();
-        self.close_board_picker();
-        self.mechanism_search.clear();
+        self.close_pickers();
         self.derived_folds.clear();
         self.steps_folds.clear();
         self.inst_values = prototype
@@ -452,7 +460,7 @@ impl PrototypeWindow {
         self.draft.id = id;
         self.draft.name = format!("{} (copy)", self.draft.name);
         self.selected = None;
-        self.close_board_picker();
+        self.close_pickers();
         self.status = Some(Message::PrototypesDuplicateHint.text(lang).to_owned());
         self.status_is_error = false;
     }
@@ -742,7 +750,7 @@ impl PrototypeWindow {
         }
         if !open {
             self.open = false;
-            self.close_board_picker();
+            self.close_pickers();
         }
         if self.board_picker.is_open() {
             let scene = ctx.content_rect();
@@ -767,6 +775,30 @@ impl PrototypeWindow {
                 {
                     self.set_board(&board, prototype);
                     self.inst_values.insert(key, id.to_string());
+                }
+            }
+        }
+        if self.mechanism_picker.is_open() {
+            let scene = ctx.content_rect();
+            let chosen = self.mechanism_picker.show(ctx, catalogue, scene, &mut self.mechanism_source);
+            if let Some(rect) = self.mechanism_picker.rect() {
+                targets::register(
+                    ctx,
+                    Target::new(
+                        targets::ids::MATERIAL_PICKER,
+                        Message::PrototypesMechanismPickerTitle.text(lang),
+                        TargetKind::Surface,
+                    )
+                    .rect(rect.is_positive().then_some(rect)),
+                );
+            }
+            if let Some(id) = chosen {
+                let target = self.mechanism_target.take();
+                if let Some(prototype_id) = target
+                    && self.selected.as_deref() == Some(prototype_id.as_str())
+                    && let Some(prototype) = library.get(&prototype_id)
+                {
+                    self.set_mechanism(id, prototype);
                 }
             }
         }
@@ -907,6 +939,7 @@ impl PrototypeWindow {
             );
         });
         if open_picker {
+            self.close_pickers();
             self.board_picker.open(selected.as_ref().map(|board| board.id));
             self.board_picker.set_target(Some(parameter.name.clone()));
             self.board_source = BoardSource::default();
@@ -928,73 +961,38 @@ impl PrototypeWindow {
             .and_then(|id| candidates.iter().find(|(item, _)| *item == id).map(|(item, name)| (item, name)))
             .map(|(item, name)| format!("{name} ({item})"))
             .unwrap_or_else(|| Message::PrototypesChoose.text(lang).to_owned());
-        let mut chosen = None;
+        let label =
+            Message::PrototypesMechanismRecord.with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]);
+        let mut open_picker = false;
         ui.horizontal(|ui| {
-            ui.add_sized(
-                [LABEL_WIDTH, 22.0],
-                egui::Label::new(
-                    Message::PrototypesMechanismRecord
-                        .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
-                )
-                .truncate(),
-            );
+            ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&label).truncate());
             let width = (ui.available_width() - 8.0).max(160.0);
-            let combo = egui::ComboBox::from_id_salt("prototype_mechanism_picker")
-                .width(width)
-                .selected_text(&selected_label)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.mechanism_search)
-                            .hint_text(Message::PrototypesSearch.text(lang))
-                            .desired_width(260.0),
-                    );
-                    if candidates.is_empty() {
-                        ui.label(Message::PrototypesNoMechanism.text(lang));
-                        return;
-                    }
-                    let needle = self.mechanism_search.trim().to_lowercase();
-                    let matched: Vec<&(ItemId, String)> = candidates
-                        .iter()
-                        .filter(|(item, name)| {
-                            needle.is_empty()
-                                || name.to_lowercase().contains(&needle)
-                                || item.to_string().contains(&needle)
-                        })
-                        .collect();
-                    let total = matched.len();
-                    let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for (item, name) in matched {
-                            if shown >= 80 {
-                                break;
-                            }
-                            shown += 1;
-                            let label = format!("{name} ({item})");
-                            if ui.selectable_label(selected_id == Some(*item), label).clicked() {
-                                chosen = Some(*item);
-                            }
-                        }
-                    });
-                    if total > shown {
-                        ui.label(
-                            Message::PrototypesShowingFirst
-                                .with(lang, [shown.to_string().as_str(), total.to_string().as_str()]),
-                        );
-                    }
-                });
+            let response = ui
+                .add(
+                    egui::Button::new(&selected_label)
+                        .truncate()
+                        .min_size(egui::vec2(width, crate::scrub::FIELD_HEIGHT)),
+                )
+                .on_hover_text(Message::PrototypesMechanismPickerTitle.text(lang));
+            if response.clicked() {
+                open_picker = true;
+            }
             targets::register_field(
                 ui.ctx(),
                 "ui.prototypes.field.mechanism",
-                Message::PrototypesMechanismRecord
-                    .with(lang, [binding.role.as_str(), binding.class.to_string().as_str()]),
+                label.clone(),
                 selected_label,
                 true,
                 None,
-                &combo.response,
+                &response,
             );
         });
-        if let Some(item) = chosen {
-            self.set_mechanism(item, prototype);
+        if open_picker {
+            self.close_pickers();
+            self.mechanism_picker.open(selected_id);
+            self.mechanism_picker.set_target(Some(label));
+            self.mechanism_source = MechanismSource::new(candidates);
+            self.mechanism_target = Some(prototype.id.clone());
         }
     }
 
@@ -1424,6 +1422,85 @@ fn catalogue_board(boards: &[BoardView], id: ItemId) -> Option<&BoardView> {
     boards.iter().find(|board| board.id == id)
 }
 
+/// The localized words the prototype card's mechanism picker draws.
+static MECHANISM_WORDS: PickerWords = PickerWords {
+    id: "mechanism_picker",
+    title: Message::PrototypesMechanismPickerTitle,
+    title_for: Message::PrototypesMechanismPickerFor,
+    search: Message::PrototypesMechanismPickerSearch,
+    all: Message::PrototypesMechanismPickerAll,
+    no_match: Message::PrototypesMechanismPickerNoMatch,
+    preview_empty: Message::PrototypesMechanismPickerPreview,
+    count: Message::PrototypesMechanismPickerCount,
+    count_one: Message::PrototypesMechanismPickerCountOne,
+};
+
+/// The mechanism records one prototype binding offers in the shared catalogue picker.
+#[derive(Clone, Debug, Default)]
+struct MechanismSource {
+    candidates: Vec<(ItemId, String)>,
+}
+
+impl MechanismSource {
+    fn new(candidates: Vec<(ItemId, String)>) -> Self {
+        Self { candidates }
+    }
+
+    /// The preview facts of one mechanism record: its kind, id, class and properties.
+    fn preview_one(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+        let item = catalogue.item(id)?;
+        let mut lines = Vec::new();
+        if let Some(kind) = catalogue.kinds().get(item.kind()) {
+            lines.push(PickerLine {
+                caption: Message::MaterialPickerKind.text(lang).to_owned(),
+                value: crate::catalogue::kind_label(kind.slug().as_str(), kind.label(), lang),
+            });
+        }
+        lines.push(PickerLine { caption: Message::PickerRecordId.text(lang).to_owned(), value: id.to_string() });
+        if let Some(class) = item.class() {
+            lines.push(PickerLine {
+                caption: Message::PrototypesMechanismClass.text(lang).to_owned(),
+                value: class.to_string(),
+            });
+        }
+        for (code, value) in item.props() {
+            let Some(row) = catalogue.properties().get(*code) else {
+                continue;
+            };
+            lines.push(PickerLine {
+                caption: crate::catalogue::property_label(row.slug().as_str(), row.label(), lang),
+                value: property_value_text(catalogue, value, lang),
+            });
+        }
+        Some(PickerPreview { name: item.name().to_owned(), swatch: None, lines, note: None })
+    }
+}
+
+impl PickerSource for MechanismSource {
+    fn words(&self) -> &'static PickerWords {
+        &MECHANISM_WORDS
+    }
+
+    fn families(&self, _catalogue: &Catalogue, _lang: Lang) -> Vec<PickerFamily> {
+        Vec::new()
+    }
+
+    fn rows(&self, _catalogue: &Catalogue, _family: Option<FamilyKey>, query: &str) -> Vec<PickerRow> {
+        let needle = query.trim().to_lowercase();
+        self.candidates
+            .iter()
+            .filter(|(item, name)| {
+                needle.is_empty() || name.to_lowercase().contains(&needle) || item.to_string().contains(&needle)
+            })
+            .map(|(item, name)| PickerRow { id: *item, name: name.clone(), family: None, swatch: None })
+            .collect()
+    }
+
+    fn preview(&self, catalogue: &Catalogue, id: ItemId, lang: Lang) -> Option<PickerPreview> {
+        self.preview_one(catalogue, id, lang)
+    }
+}
+
 /// Picks the mechanism records a binding can use from the active catalogue.
 ///
 /// Classed records matching the binding class come first; when the workshop catalogue carries no
@@ -1736,6 +1813,100 @@ mod tests {
             "the chosen board becomes the card's board: {:?}",
             field.value
         );
+    }
+
+    #[test]
+    fn the_mechanism_field_opens_the_catalogue_picker_and_takes_its_choice() {
+        let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", mm(18))
+            .component(4816, "Направляющая левая", (mm(46), mm(397), mm(44)), "")
+            .component(4817, "Направляющая правая", (mm(46), mm(397), mm(44)), "")
+            .catalogue()
+            .expect("the two-runner catalogue builds");
+        let library = PrototypeLibrary::built_in();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.mechanism")
+            .expect("the mechanism field is a registered target");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-4816"),
+            "the card starts on the first catalogue mechanism record: {:?}",
+            field.value
+        );
+        let at = field.rect.expect("the mechanism field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open(), "clicking the mechanism field opens the catalogue picker");
+        let snapshot = targets::snapshot(&ctx);
+        let picker = snapshot
+            .iter()
+            .find(|target| target.id == targets::ids::MATERIAL_PICKER)
+            .expect("the mechanism picker registers the catalogue picker surface");
+        let picker_rect = picker.rect.expect("the picker carries its rectangle");
+        assert_eq!(
+            ctx.layer_id_at(picker_rect.center()).map(|layer| layer.id),
+            Some(egui::Id::unique("mechanism_picker")),
+            "the picker sits above the prototype window and takes the pointer"
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Text("правая".to_owned())],
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(!window.picker_is_open(), "choosing a mechanism record closes the picker");
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.mechanism")
+            .expect("the mechanism field is still registered");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-4817"),
+            "the chosen mechanism record becomes the card's record: {:?}",
+            field.value
+        );
+        let act =
+            window.instantiate_act(&library, DRAWER_PROTOTYPE_ID, Lang::En).expect("the card still builds its act");
+        let Act::Instantiate { mechanism, .. } = act else { panic!("an instantiate act") };
+        assert_eq!(mechanism, Some(ItemId::new(1, 4817).expect("the chosen runner id")));
     }
 
     #[test]

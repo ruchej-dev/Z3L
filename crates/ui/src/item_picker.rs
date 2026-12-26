@@ -1506,7 +1506,7 @@ impl PickerSource for FastenerSource {
 }
 
 /// One property value as the preview reads it, without a second property editor.
-fn property_value_text(catalogue: &Catalogue, value: &PropertyValue, lang: Lang) -> String {
+pub(crate) fn property_value_text(catalogue: &Catalogue, value: &PropertyValue, lang: Lang) -> String {
     match value {
         PropertyValue::Length(length) => length.to_string(),
         PropertyValue::Number(number) => number.to_string(),
