@@ -48,6 +48,38 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **X189** Decouple Shadows from flat view: a shaded viewport with Shadows off keeps lighting and volume without cast, ground or contact shadows
+  Why: Owner 2026-12-26: with Shadows off a shaded viewport loses all volume and form because
+   Y93 wired ViewSpec::flat() as (style == ShadingStyle::Simple) || !view.shadows; scene.wgsl
+   then takes the flat branch (flat_encode(albedo + emission)) with no key diffuse N*L, no
+   specular, no point/area lights, no ambient and no ACES/AgX tone, and the same flag also
+   drops the shadow map rebuild, ground shadow plate and SSAO pass. Before Y93 Shadows off only
+   disabled the shadow map and ground mask while keeping lighting and AO. Shadowing must be
+   decoupled from flat shading.
+  Shape: Keep ShadingStyle::Simple exactly as the explicit flat view: no lighting, specular,
+   point/area lights, ambient, tone curve, shadows or AO regardless of the Shadows switch. On a
+   shaded style (Shaded, ShadedWithEdges, ShadedWithHiddenEdges, Translucent) with Shadows off
+   keep the full lit surface (key directional diffuse + specular, point/area lights, ambient,
+   ACES/AgX tone) and colour/form, but disable cast shadows (shadow_factor = 1; shadow map not
+   sampled or rebuilt for that view), keep the ground contact shadow plate off
+   (frame.contact_shadows.visible already false), and exclude that view from SSAO (ao_views) so
+   joints do not darken; turning Shadows back on restores shadows and AO unchanged. Split the
+   single flat flag in ViewSpec/camera_uniform per view into flat (style == Simple) and a
+   shadows/AO gate while keeping per-view shadow strength in the uniform and zeroing nothing
+   the lit path needs; the lit shader path reads occlusion = 1 when shadows are off without
+   taking the flat branch, and ao.wgsl stays unchanged. Amend the Y93 note/decision with a new
+   ADR for this contract change if the decision is not reversible. No document field, command
+   or undo change: view state only.
+  Done: Tests cover both contracts: on a shaded style with Shadows off the viewport still
+   applies directional diffuse, specular, point/area lights, ambient and tone curve (not
+   flat_encode) while shadow_factor is 1, no shadow map is sampled/rebuilt, no ground shadow is
+   drawn and no SSAO is applied; Simple with Shadows on or off stays flat albedo+emission with
+   no tone, shadows or AO; Shadows on restores shadows/AO; per-view split still works; existing
+   Y93 tests are updated to the new contract (e.g.
+   a_flat_view_sets_the_uniform_flag_and_zeroes_the_shadow and app tests around view_specs);
+   cargo xtask ci --changed is green.
+  `files: crates/render/src/lib.rs,crates/render/src/scene.wgsl,crates/render/src/ao.wgsl,app/src/view_layout.rs,app/src/document.rs,app/src/frame_tests.rs,plan/notes/Y93.md`
+
 - `[ ]` **Z2** Dimension tools: full CAD set with live placement, preview, editing, icons and UI
   Why: Owner request 2026-12-25: full CAD dimension tools for drawings.
   Shape: Add the full CAD dimension tool set and interactive placement: linear (smart
