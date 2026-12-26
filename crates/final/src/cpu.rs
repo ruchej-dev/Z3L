@@ -53,7 +53,7 @@ const MAX_SAMPLE_RADIANCE: f64 = 1.0e6;
 const RR_DEPTH: u32 = 3;
 const MAX_BOUNCE_LIMIT: u32 = 2048;
 /// The most light-mix channels one sample carries (world plus eight scene lights).
-const MIX_CHANNELS: usize = 9;
+const MIX_CHANNELS: usize = 33;
 /// The physical light exposure shared with the scene and the shader.
 const LIGHT_EXPOSURE: f64 = scene::LIGHT_EXPOSURE as f64;
 /// The dispersion cap the material sanitises against.
@@ -141,6 +141,20 @@ struct KeyLight {
     colour: DVec3,
     direction: DVec3,
     angle: f64,
+    diffuse: f64,
+    specular: f64,
+    cast_shadow: bool,
+    volume_factor: f64,
+}
+
+struct ExtraSun {
+    colour: DVec3,
+    direction: DVec3,
+    angle: f64,
+    diffuse: f64,
+    specular: f64,
+    cast_shadow: bool,
+    volume_factor: f64,
 }
 
 struct PointLight<'a> {
@@ -151,6 +165,10 @@ struct PointLight<'a> {
     ies: Option<(&'a scene::IesProfile, f64)>,
     frame: [f32; 4],
     spot: Option<scene::SpotCone>,
+    diffuse: f64,
+    specular: f64,
+    cast_shadow: bool,
+    volume_factor: f64,
 }
 
 struct AreaLight<'a> {
@@ -160,8 +178,13 @@ struct AreaLight<'a> {
     normal: DVec3,
     radiance: DVec3,
     area: f64,
+    form: scene::AreaForm,
+    spread: f64,
     ies: Option<(&'a scene::IesProfile, f64)>,
     portal: Option<scene::Portal>,
+    diffuse: f64,
+    specular: f64,
+    cast_shadow: bool,
 }
 
 struct Emitter {
@@ -173,6 +196,7 @@ struct CpuScene<'a> {
     bvh: Bvh,
     decors: &'a [Decor],
     key: Option<KeyLight>,
+    suns: Vec<ExtraSun>,
     points: Vec<PointLight<'a>>,
     point_alias: Option<AliasTable>,
     point_share: Vec<f64>,
@@ -213,14 +237,48 @@ impl<'a> CpuScene<'a> {
             return Err(refuse("the key light's angle is not a finite angle"));
         }
         let key_lit = lighting.key_color.iter().any(|c| *c > 0.0);
+        let key_lobes = lighting.key_lobes.sanitised();
+        let key_exposure = key_lobes.exposure_scale();
         let key = key_lit.then(|| KeyLight {
-            colour: DVec3::from_array(lighting.key_color.map(f64::from)),
+            colour: DVec3::new(
+                f64::from(lighting.key_color[0]) * key_exposure,
+                f64::from(lighting.key_color[1]) * key_exposure,
+                f64::from(lighting.key_color[2]) * key_exposure,
+            ),
             direction: lighting.key_direction.try_normalize().unwrap_or(DVec3::Z),
             angle: lighting.key_angle,
+            diffuse: f64::from(key_lobes.diffuse_factor),
+            specular: f64::from(key_lobes.specular_factor),
+            cast_shadow: key_lobes.cast_shadow,
+            volume_factor: f64::from(key_lobes.volume_factor),
         });
+        let mut suns = Vec::with_capacity(lighting.suns.len());
+        for sun in &lighting.suns {
+            let lobe = sun.lobes.sanitised();
+            if !sun.direction.is_finite()
+                || sun.direction.length() <= 0.0
+                || !sun.color.iter().all(|c| c.is_finite())
+                || !sun.angle.is_finite()
+                || sun.angle < 0.0
+                || sun.angle > std::f64::consts::PI
+            {
+                return Err(refuse("an additional sun's numbers are not finite"));
+            }
+            let exposure = lobe.exposure_scale() as f32;
+            suns.push(ExtraSun {
+                colour: DVec3::from_array(sun.color.map(|c| f64::from(c * exposure))),
+                direction: sun.direction.try_normalize().unwrap_or(DVec3::Z),
+                angle: sun.angle,
+                diffuse: f64::from(lobe.diffuse_factor),
+                specular: f64::from(lobe.specular_factor),
+                cast_shadow: lobe.cast_shadow,
+                volume_factor: f64::from(lobe.volume_factor),
+            });
+        }
         let mut points = Vec::new();
         let mut point_weights = Vec::new();
         for (index, light) in lighting.points.iter().enumerate() {
+            let lobe = lighting.point_lobe(index);
             if !light.position.is_finite() || !light.power.is_finite() || light.color.iter().any(|c| !c.is_finite()) {
                 return Err(refuse("a point light's numbers are not finite"));
             }
@@ -241,9 +299,8 @@ impl<'a> CpuScene<'a> {
             if light.proxy || light.power <= 0.0 {
                 continue;
             }
-            if points.len() >= scene::MAX_POINT_LIGHTS {
-                break;
-            }
+            let exposure = lobe.exposure_scale();
+            let power = f64::from(light.power) * exposure;
             let ies = lighting.point_ies.get(index).and_then(Option::as_ref).map(|profile| {
                 let mean = f64::from(profile.mean_candela_sphere());
                 (profile, mean)
@@ -253,13 +310,17 @@ impl<'a> CpuScene<'a> {
             points.push(PointLight {
                 position: light.position,
                 colour: DVec3::from_array(light.color.map(f64::from)),
-                power: f64::from(light.power),
+                power,
                 radius: light.radius,
                 ies,
                 frame,
                 spot: light.spot,
+                diffuse: f64::from(lobe.diffuse_factor),
+                specular: f64::from(lobe.specular_factor),
+                cast_shadow: lobe.cast_shadow,
+                volume_factor: f64::from(lobe.volume_factor),
             });
-            point_weights.push(light.power);
+            point_weights.push(power as f32);
         }
         let point_alias = AliasTable::build(&point_weights);
         let point_share: Vec<f64> =
@@ -267,8 +328,9 @@ impl<'a> CpuScene<'a> {
 
         let mut areas = Vec::new();
         let mut area_weights = Vec::new();
-        for (index, light) in lighting.areas.iter().take(scene::MAX_AREA_LIGHTS).enumerate() {
-            let area = light.area_mm2();
+        for (index, light) in lighting.areas.iter().enumerate() {
+            let setting = lighting.area_setting(index);
+            let area = lighting.area_extent(index);
             let finite = light.origin.is_finite()
                 && light.half_width.is_finite()
                 && light.half_height.is_finite()
@@ -289,14 +351,18 @@ impl<'a> CpuScene<'a> {
                 half_width: light.half_width,
                 half_height: light.half_height,
                 normal: light.normal(),
-                radiance: DVec3::from_array(light.radiance().map(f64::from)),
+                radiance: DVec3::from_array(lighting.area_radiance(index).map(f64::from)),
                 area,
+                form: setting.form,
+                spread: setting.spread,
                 ies,
                 portal: light.portal,
+                diffuse: f64::from(setting.lobes.diffuse_factor),
+                specular: f64::from(setting.lobes.specular_factor),
+                cast_shadow: setting.lobes.cast_shadow,
             });
-            area_weights.push(light.power);
+            area_weights.push(lighting.area_effective_power(index));
         }
-        let _ = area_weights;
 
         let mut emitter_faces = Vec::new();
         let mut emitter_weights = Vec::new();
@@ -381,6 +447,7 @@ impl<'a> CpuScene<'a> {
             bvh,
             decors,
             key,
+            suns,
             points,
             point_alias,
             point_share,
@@ -796,7 +863,30 @@ impl<'a> CpuScene<'a> {
 
     fn area_point(&self, index: usize, uv: [f64; 2]) -> Option<DVec3> {
         let light = self.areas.get(index)?;
-        Some(light.origin + light.half_width * (2.0 * uv[0] - 1.0) + light.half_height * (2.0 * uv[1] - 1.0))
+        match light.form {
+            scene::AreaForm::Rectangle => {
+                Some(light.origin + light.half_width * (2.0 * uv[0] - 1.0) + light.half_height * (2.0 * uv[1] - 1.0))
+            }
+            scene::AreaForm::Disk | scene::AreaForm::Ellipse => {
+                let disc = sampler::concentric_disc([uv[0] as f32, uv[1] as f32]);
+                Some(light.origin + light.half_width * f64::from(disc[0]) + light.half_height * f64::from(disc[1]))
+            }
+        }
+    }
+
+    /// Whether the face emits towards `direction`, where `direction` runs from the receiver to a
+    /// point on the light. The face emits from its normal side and within its spread cone (`Y99`).
+    fn area_emits_towards(&self, index: usize, direction: DVec3) -> bool {
+        let Some(light) = self.areas.get(index) else { return false };
+        let cosine = -light.normal.dot(direction);
+        if !cosine.is_finite() || cosine <= 0.0 {
+            return false;
+        }
+        if light.spread >= std::f64::consts::PI {
+            return true;
+        }
+        let half = light.spread * 0.5;
+        cosine >= half.cos()
     }
 
     fn area_pdf(&self, index: usize, point: DVec3, seen_from: DVec3) -> f64 {
@@ -832,7 +922,11 @@ impl<'a> CpuScene<'a> {
         let down2 = light.half_height.dot(light.half_height).max(1.0e-9);
         let a = local.dot(light.half_width) / across2;
         let b = local.dot(light.half_height) / down2;
-        if a.abs() > 1.0 || b.abs() > 1.0 {
+        let inside = match light.form {
+            scene::AreaForm::Rectangle => a.abs() <= 1.0 && b.abs() <= 1.0,
+            scene::AreaForm::Disk | scene::AreaForm::Ellipse => a * a + b * b <= 1.0,
+        };
+        if !inside {
             return -1.0;
         }
         t
@@ -1617,6 +1711,7 @@ impl VisibilityNote {
 
 struct DirectLight {
     key: DVec3,
+    sun: DVec3,
     point: DVec3,
     area: DVec3,
     emitter: DVec3,
@@ -1628,6 +1723,7 @@ impl DirectLight {
     fn zero() -> Self {
         Self {
             key: DVec3::ZERO,
+            sun: DVec3::ZERO,
             point: DVec3::ZERO,
             area: DVec3::ZERO,
             emitter: DVec3::ZERO,
@@ -1636,7 +1732,7 @@ impl DirectLight {
         }
     }
     fn total(&self) -> DVec3 {
-        self.key + self.point + self.area + self.emitter + self.environment
+        self.key + self.sun + self.point + self.area + self.emitter + self.environment
     }
 }
 
@@ -1645,6 +1741,7 @@ const SOURCE_POINT: u8 = 1;
 const SOURCE_AREA: u8 = 2;
 const SOURCE_EMITTER: u8 = 3;
 const SOURCE_ENVIRONMENT: u8 = 4;
+const SOURCE_SUN: u8 = 5;
 
 struct LightChoice {
     kind: u8,
@@ -1836,6 +1933,39 @@ fn trace_path(
                     }
                 }
             }
+            for (index, sun) in scene.suns.iter().enumerate() {
+                if sun.angle <= 0.0 {
+                    continue;
+                }
+                let half = sun.angle * 0.5;
+                let direction = ray.direction();
+                if direction.dot(sun.direction) < half.cos() {
+                    continue;
+                }
+                let radiance = spectral_colour(sun.colour * cone_radiance_scale(half), spectral, wavelength);
+                let weight = if bounce == 0 {
+                    1.0
+                } else {
+                    let probability = light_source_probability(scene, SOURCE_SUN, index, last_position, last_normal);
+                    let omega = cone_solid_angle(half);
+                    let light_pdf = if omega > 0.0 { probability / omega } else { 0.0 };
+                    if light_pdf > 0.0 { balance(previous_pdf, light_pdf) } else { 0.0 }
+                };
+                if weight > 0.0 {
+                    let sun_term = throughput * radiance * weight;
+                    if indirect_path {
+                        indirect_sum += sun_term;
+                    } else {
+                        direct_sum += sun_term;
+                    }
+                    if mix_count > 0 {
+                        let channel = sun_mix_channel(mix_layout, index);
+                        if channel < MIX_CHANNELS {
+                            mix[channel] += sun_term;
+                        }
+                    }
+                }
+            }
             break;
         };
         if bounce == 0 {
@@ -1995,7 +2125,7 @@ fn trace_path(
     let volume = settings.volume();
     if volume.enabled()
         && volume.density() > 0.0
-        && (scene.key.is_some() || scene.sky.is_some() || !scene.points.is_empty())
+        && (scene.key.is_some() || !scene.suns.is_empty() || scene.sky.is_some() || !scene.points.is_empty())
     {
         let density = f64::from(volume.density().clamp(0.0, 2.0));
         let brightness = f64::from(volume.brightness().clamp(0.0, 4.0));
@@ -2016,12 +2146,44 @@ fn trace_path(
             let envelope = f64::from(crate::volume::envelope(ray_distance as f32, point.z as f32, volume.falloff()));
             let local_extinction = density * bands * envelope;
             if local_extinction > 0.0 {
-                if let Some(key) = &scene.key {
+                if let Some(key) = &scene.key
+                    && key.volume_factor > 0.0
+                {
                     let to_sun = key.direction;
-                    let through = volume_soft_visibility(scene, point, to_sun, FAR_AWAY, spectral, wavelength);
+                    let through = if key.cast_shadow {
+                        volume_soft_visibility(scene, point, to_sun, FAR_AWAY, spectral, wavelength)
+                    } else {
+                        DVec3::ONE
+                    };
                     let phase = f64::from(crate::volume::phase(primary_direction.dot(to_sun) as f32, anisotropy));
-                    scattered +=
-                        volume_inscatter(distance, local_extinction, colour, brightness, phase, key.colour * through);
+                    scattered += volume_inscatter(
+                        distance,
+                        local_extinction,
+                        colour,
+                        brightness,
+                        phase,
+                        key.colour * through * key.volume_factor,
+                    );
+                }
+                for sun in &scene.suns {
+                    if sun.volume_factor <= 0.0 {
+                        continue;
+                    }
+                    let to_sun = sun.direction;
+                    let through = if sun.cast_shadow {
+                        volume_soft_visibility(scene, point, to_sun, FAR_AWAY, spectral, wavelength)
+                    } else {
+                        DVec3::ONE
+                    };
+                    let phase = f64::from(crate::volume::phase(primary_direction.dot(to_sun) as f32, anisotropy));
+                    scattered += volume_inscatter(
+                        distance,
+                        local_extinction,
+                        colour,
+                        brightness,
+                        phase,
+                        sun.colour * through * sun.volume_factor,
+                    );
                 }
                 if let Some(sky) = scene.sky {
                     let to_sun = sky.sun_direction().try_normalize().unwrap_or(DVec3::Z);
@@ -2034,6 +2196,7 @@ fn trace_path(
                     let pick = sampler::sample_2d(0, sample, volume_seed);
                     if let Some(picked) = scene.pick_point(pick)
                         && let Some(light) = scene.points.get(picked)
+                        && light.volume_factor > 0.0
                     {
                         let share = scene.point_share.get(picked).copied().unwrap_or(0.0);
                         let to_light = light.position - point;
@@ -2042,14 +2205,19 @@ fn trace_path(
                             let light_distance = distance_squared.sqrt();
                             let direction = to_light / light_distance;
                             let reach = (light_distance - 0.01).max(T_MIN);
-                            let through = volume_soft_visibility(scene, point, direction, reach, spectral, wavelength);
+                            let through = if light.cast_shadow {
+                                volume_soft_visibility(scene, point, direction, reach, spectral, wavelength)
+                            } else {
+                                DVec3::ONE
+                            };
                             let phase =
                                 f64::from(crate::volume::phase(primary_direction.dot(direction) as f32, anisotropy));
                             let irradiance =
                                 LIGHT_EXPOSURE * light.power * 1.0e6 / (4.0 * std::f64::consts::PI * distance_squared);
                             let ies = scene.point_ies_weight(picked, -direction);
                             let spot = scene.point_spot_weight(picked, -direction);
-                            let light_value = light.colour * irradiance * ies * spot * through / share;
+                            let light_value =
+                                light.colour * irradiance * ies * spot * through * light.volume_factor / share;
                             let scaled = spectral_colour(light_value, false, wavelength);
                             scattered +=
                                 volume_inscatter(distance, local_extinction, colour, brightness, phase, scaled);
@@ -2118,6 +2286,12 @@ fn key_source_weight(scene: &CpuScene<'_>, normal: DVec3) -> f64 {
     let Some(key) = &scene.key else { return 0.0 };
     let cosine = normal.dot(key.direction).max(0.0);
     luminance_f64(key.colour).max(0.0) * cosine
+}
+
+fn sun_source_weight(scene: &CpuScene<'_>, index: usize, normal: DVec3) -> f64 {
+    let Some(sun) = scene.suns.get(index) else { return 0.0 };
+    let cosine = normal.dot(sun.direction).max(0.0);
+    luminance_f64(sun.colour).max(0.0) * cosine
 }
 
 fn point_source_weight(scene: &CpuScene<'_>, index: usize, position: DVec3, normal: DVec3) -> f64 {
@@ -2193,6 +2367,7 @@ fn environment_source_weight(scene: &CpuScene<'_>, normal: DVec3) -> f64 {
 fn light_source_weight(scene: &CpuScene<'_>, kind: u8, index: usize, position: DVec3, normal: DVec3) -> f64 {
     match kind {
         SOURCE_KEY => key_source_weight(scene, normal),
+        SOURCE_SUN => sun_source_weight(scene, index, normal),
         SOURCE_POINT => point_source_weight(scene, index, position, normal),
         SOURCE_AREA => area_source_weight(scene, index, position, normal),
         SOURCE_EMITTER => emitter_source_weight(scene, position),
@@ -2203,6 +2378,9 @@ fn light_source_weight(scene: &CpuScene<'_>, kind: u8, index: usize, position: D
 
 fn light_total_weight(scene: &CpuScene<'_>, position: DVec3, normal: DVec3) -> f64 {
     let mut total = key_source_weight(scene, normal);
+    for index in 0..scene.suns.len() {
+        total += sun_source_weight(scene, index, normal);
+    }
     for index in 0..scene.points.len() {
         total += point_source_weight(scene, index, position, normal);
     }
@@ -2236,6 +2414,11 @@ fn pick_light_source(scene: &CpuScene<'_>, position: DVec3, normal: DVec3, u: f6
     };
     if let Some(choice) = consider(SOURCE_KEY, 0, key_source_weight(scene, normal), &mut cumulative) {
         return choice;
+    }
+    for index in 0..scene.suns.len() {
+        if let Some(choice) = consider(SOURCE_SUN, index, sun_source_weight(scene, index, normal), &mut cumulative) {
+            return choice;
+        }
     }
     for index in 0..scene.points.len() {
         if let Some(choice) =
@@ -2277,7 +2460,11 @@ fn area_mix_channel(layout: &layout::MixLayout, index: usize) -> usize {
 }
 
 fn point_mix_channel(layout: &layout::MixLayout, index: usize) -> usize {
-    layout.point.get(index / 4).and_then(|row| row.get(index % 4)).copied().unwrap_or(0) as usize
+    layout.point.get(index).copied().unwrap_or(0) as usize
+}
+
+fn sun_mix_channel(layout: &layout::MixLayout, index: usize) -> usize {
+    layout.sun.get(index).copied().unwrap_or(0) as usize
 }
 
 // ---- Direct light estimators --------------------------------------------------------------
@@ -2330,10 +2517,13 @@ fn direct_light(
                 if !light_pdf.is_finite() || light_pdf <= 0.0 {
                     return DirectLight::zero();
                 }
-                let value = bsdf::eval(*material, wo, local, inside);
+                let value = bsdf::eval_factored(*material, wo, local, inside, key.diffuse, key.specular);
                 let origin = position + surface_offset(geometric, hit_distance);
-                let through =
-                    visibility_note(scene, origin, direction, FAR_AWAY, inside, absorption, spectral, wavelength, note);
+                let through = if key.cast_shadow {
+                    visibility_note(scene, origin, direction, FAR_AWAY, inside, absorption, spectral, wavelength, note)
+                } else {
+                    DVec3::ONE
+                };
                 let mis = balance(light_pdf, bsdf::pdf(*material, wo, local, inside));
                 let radiance = key.colour * cone_radiance_scale(half);
                 let term =
@@ -2348,19 +2538,23 @@ fn direct_light(
                 if local.z <= 0.0 {
                     return DirectLight::zero();
                 }
-                let value = bsdf::eval(*material, wo, local, inside);
+                let value = bsdf::eval_factored(*material, wo, local, inside, key.diffuse, key.specular);
                 let origin = position + surface_offset(geometric, hit_distance);
-                let through = visibility_note(
-                    scene,
-                    origin,
-                    key.direction,
-                    FAR_AWAY,
-                    inside,
-                    absorption,
-                    spectral,
-                    wavelength,
-                    note,
-                );
+                let through = if key.cast_shadow {
+                    visibility_note(
+                        scene,
+                        origin,
+                        key.direction,
+                        FAR_AWAY,
+                        inside,
+                        absorption,
+                        spectral,
+                        wavelength,
+                        note,
+                    )
+                } else {
+                    DVec3::ONE
+                };
                 let term =
                     value * through * local.z * spectral_colour(key.colour, spectral, wavelength) / choice.probability;
                 DirectLight {
@@ -2368,6 +2562,64 @@ fn direct_light(
                     channel: (mix_layout.key as usize).min(MIX_CHANNELS.saturating_sub(1)),
                     ..DirectLight::zero()
                 }
+            }
+        }
+        SOURCE_SUN => {
+            let Some(sun) = scene.suns.get(choice.index) else { return DirectLight::zero() };
+            let channel = sun_mix_channel(mix_layout, choice.index).min(MIX_CHANNELS.saturating_sub(1));
+            if sun.angle > 0.0 {
+                let half = sun.angle * 0.5;
+                let sample = [f64::from(size_uv[0]), f64::from(size_uv[1])];
+                let direction = sample_cone(sun.direction, half, sample);
+                let local = frame.to_local(direction);
+                if local.z <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let omega = cone_solid_angle(half);
+                if !omega.is_finite() || omega <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let light_pdf = choice.probability / omega;
+                if !light_pdf.is_finite() || light_pdf <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let value = bsdf::eval_factored(*material, wo, local, inside, sun.diffuse, sun.specular);
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = if sun.cast_shadow {
+                    visibility_note(scene, origin, direction, FAR_AWAY, inside, absorption, spectral, wavelength, note)
+                } else {
+                    DVec3::ONE
+                };
+                let mis = balance(light_pdf, bsdf::pdf(*material, wo, local, inside));
+                let radiance = sun.colour * cone_radiance_scale(half);
+                let term =
+                    value * through * local.z * spectral_colour(radiance, spectral, wavelength) * mis / light_pdf;
+                DirectLight { sun: term, channel, ..DirectLight::zero() }
+            } else {
+                let local = frame.to_local(sun.direction);
+                if local.z <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let value = bsdf::eval_factored(*material, wo, local, inside, sun.diffuse, sun.specular);
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = if sun.cast_shadow {
+                    visibility_note(
+                        scene,
+                        origin,
+                        sun.direction,
+                        FAR_AWAY,
+                        inside,
+                        absorption,
+                        spectral,
+                        wavelength,
+                        note,
+                    )
+                } else {
+                    DVec3::ONE
+                };
+                let term =
+                    value * through * local.z * spectral_colour(sun.colour, spectral, wavelength) / choice.probability;
+                DirectLight { sun: term, channel, ..DirectLight::zero() }
             }
         }
         SOURCE_POINT => {
@@ -2392,9 +2644,12 @@ fn direct_light(
             let offset = surface_offset(geometric, hit_distance);
             let origin = position + offset;
             let reach = surface_reach(distance, offset, direction);
-            let through =
-                visibility_note(scene, origin, direction, reach, inside, absorption, spectral, wavelength, note);
-            let value = bsdf::eval(*material, wo, local, inside);
+            let through = if light.cast_shadow {
+                visibility_note(scene, origin, direction, reach, inside, absorption, spectral, wavelength, note)
+            } else {
+                DVec3::ONE
+            };
+            let value = bsdf::eval_factored(*material, wo, local, inside, light.diffuse, light.specular);
             let irradiance = LIGHT_EXPOSURE * light.power * 1.0e6 / (4.0 * std::f64::consts::PI * distance_squared);
             let ies = scene.point_ies_weight(choice.index, -direction);
             let spot = scene.point_spot_weight(choice.index, -direction);
@@ -2543,7 +2798,7 @@ fn area_light(
     }
     let distance = distance_squared.sqrt();
     let direction = to_light / distance;
-    if light.normal.dot(direction) >= 0.0 {
+    if !scene.area_emits_towards(picked, direction) {
         return portal_part;
     }
     let local = frame.to_local(direction);
@@ -2557,21 +2812,25 @@ fn area_light(
     let offset = surface_offset(geometric, hit_distance);
     let origin = position + offset;
     let reach = surface_reach(distance, offset, direction);
-    let through = visibility_note(
-        scene,
-        origin,
-        direction,
-        reach,
-        inside,
-        medium_absorption(material, inside),
-        spectral,
-        wavelength,
-        note,
-    );
+    let through = if light.cast_shadow {
+        visibility_note(
+            scene,
+            origin,
+            direction,
+            reach,
+            inside,
+            medium_absorption(material, inside),
+            spectral,
+            wavelength,
+            note,
+        )
+    } else {
+        DVec3::ONE
+    };
     if !positive_colour(through) {
         return portal_part;
     }
-    let value = bsdf::eval(*material, wo, local, inside);
+    let value = bsdf::eval_factored(*material, wo, local, inside, light.diffuse, light.specular);
     let ies = scene.area_ies_weight(picked, -direction);
     let pdf = probability * density;
     if not_gt(pdf, 0.0) {
@@ -2662,6 +2921,9 @@ fn portal_light(
         return DVec3::ZERO;
     }
     let normal = light.normal;
+    if !scene.area_emits_towards(picked, direction) {
+        return DVec3::ZERO;
+    }
     let denominator = normal.dot(direction);
     if denominator >= 0.0 || denominator.abs() <= 1.0e-9 {
         return DVec3::ZERO;
@@ -2676,7 +2938,11 @@ fn portal_light(
     let down = light.half_height;
     let a = local_light.dot(across) / across.dot(across).max(1.0e-9);
     let b = local_light.dot(down) / down.dot(down).max(1.0e-9);
-    if a.abs() > 1.0 || b.abs() > 1.0 {
+    let inside_face = match light.form {
+        scene::AreaForm::Rectangle => a.abs() <= 1.0 && b.abs() <= 1.0,
+        scene::AreaForm::Disk | scene::AreaForm::Ellipse => a * a + b * b <= 1.0,
+    };
+    if !inside_face {
         return DVec3::ZERO;
     }
     let cosine = portal.normal().dot(direction).abs();
@@ -2691,21 +2957,25 @@ fn portal_light(
     let offset = surface_offset(geometric, hit_distance);
     let origin = position + offset;
     let reach = surface_reach(t, offset, direction);
-    let through = visibility_note(
-        scene,
-        origin,
-        direction,
-        reach,
-        inside,
-        medium_absorption(material, inside),
-        spectral,
-        wavelength,
-        note,
-    );
+    let through = if light.cast_shadow {
+        visibility_note(
+            scene,
+            origin,
+            direction,
+            reach,
+            inside,
+            medium_absorption(material, inside),
+            spectral,
+            wavelength,
+            note,
+        )
+    } else {
+        DVec3::ONE
+    };
     if !positive_colour(through) {
         return DVec3::ZERO;
     }
-    let value = bsdf::eval(*material, wo, local, inside);
+    let value = bsdf::eval_factored(*material, wo, local, inside, light.diffuse, light.specular);
     let light_pdf = probability * portal_density;
     let area_density = probability * scene.area_pdf(picked, hit, position);
     let bsdf_density = bsdf::pdf(*material, wo, local, inside);
@@ -2986,6 +3256,8 @@ mod tests {
     use geom::{DMat4, DQuat, DVec3, MeshData};
     use scene::{Camera, Drawable, SceneFrame};
 
+    use super::CpuScene;
+    use crate::bvh::Bvh;
     use crate::job::{Backend, Input, LightIds, Revisions, Settings};
     use crate::{FinalError, Progress, Request, Snapshots};
 
@@ -3136,6 +3408,46 @@ mod tests {
         let snapshots = Snapshots::new();
         let pictures = render(frame, camera, &settings, &progress, &snapshots).expect("the CPU spot frame renders");
         pictures.raw().linear().to_vec()
+    }
+
+    /// A bare floor at z = 0 with a black key, for tests that author their own lights.
+    fn floor_only() -> SceneFrame {
+        let mut frame = SceneFrame::default();
+        let floor = DMat4::from_translation(DVec3::new(-3000.0, -3000.0, 0.0));
+        frame.push(Drawable::new(id(2), quad(6000.0), floor, [0.8, 0.8, 0.8, 1.0]));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        frame
+    }
+
+    /// An orthographic camera above `target` at height `height`, looking down.
+    fn down_camera(target: DVec3, height: f64) -> Camera {
+        Camera::default()
+            .looked_from(target + DVec3::new(0.0, 0.0, height), DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_projection(scene::Projection::Orthographic { height: 10.0 })
+    }
+
+    fn render_samples(frame: &SceneFrame, camera: Camera, samples: u32, size: u32) -> Vec<[f32; 3]> {
+        let request = Request::new(size, size, samples).expect("a probe request");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let pictures = render(frame, camera, &settings, &progress, &snapshots).expect("a CPU probe render");
+        pictures.raw().linear().to_vec()
+    }
+
+    fn centre_pixel(pixels: &[[f32; 3]], size: u32) -> [f32; 3] {
+        pixels[(size * size / 2 + size / 2) as usize]
+    }
+
+    fn mean_light(pixels: &[[f32; 3]]) -> f64 {
+        let sum: f64 =
+            pixels.iter().map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])).sum();
+        sum / pixels.len().max(1) as f64
     }
 
     #[test]
@@ -3449,5 +3761,275 @@ mod tests {
         let explicit_picture =
             render(&explicit, camera, &settings, &progress, &snapshots).expect("the explicit zero-size frame");
         assert_eq!(legacy, explicit_picture.raw().linear(), "zero angle and radius keep the exact legacy picture");
+    }
+
+    #[test]
+    fn exposure_shadow_and_lobe_factors_change_a_lights_contribution() {
+        let mut base = floor_only();
+        base.lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 0.0, 1000.0),
+            color: [1.0; 3],
+            power: 1000.0,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
+        base.lighting.point_settings.push(scene::LightLobeSettings::default());
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let image = render_samples(&base, camera, 16, 16);
+        let centre = centre_pixel(&image, 16)[0];
+        assert!(centre > 0.01, "the point lamp lights the floor: {centre}");
+
+        let mut brighter = base.clone();
+        brighter.lighting.point_settings[0].exposure = 1.0;
+        let doubled = centre_pixel(&render_samples(&brighter, camera, 16, 16), 16)[0];
+        assert!((doubled / centre - 2.0).abs() < 0.08, "one stop doubles the lamp: {doubled} vs {centre}");
+
+        // A blocker between lamp and floor shadows the floor; cast_shadow = false opens the path.
+        let mut shadowed = base.clone();
+        let blocker = DMat4::from_translation(DVec3::new(-300.0, -300.0, 500.0));
+        shadowed.push(Drawable::new(id(3), quad(600.0), blocker, [0.8, 0.8, 0.8, 1.0]));
+        let blocked = centre_pixel(&render_samples(&shadowed, camera, 16, 16), 16)[0];
+        assert!(blocked < centre * 0.15, "the blocker shadows the floor: {blocked} vs {centre}");
+        let mut open = shadowed.clone();
+        open.lighting.point_settings[0].cast_shadow = false;
+        let unblocked = centre_pixel(&render_samples(&open, camera, 16, 16), 16)[0];
+        assert!(unblocked > centre * 0.85, "cast_shadow off skips the occluder: {unblocked} vs {centre}");
+
+        // On a matte floor diffuse_factor = 0 kills the diffuse response; specular_factor = 0 leaves it.
+        let mut no_diffuse = base.clone();
+        no_diffuse.lighting.point_settings[0].diffuse_factor = 0.0;
+        let dark = centre_pixel(&render_samples(&no_diffuse, camera, 16, 16), 16)[0];
+        assert!(dark < centre * 0.05, "diffuse factor zero removes the diffuse lobe: {dark} vs {centre}");
+        let mut no_specular = base.clone();
+        no_specular.lighting.point_settings[0].specular_factor = 0.0;
+        let diffuse_still = centre_pixel(&render_samples(&no_specular, camera, 16, 16), 16)[0];
+        assert!(
+            diffuse_still > centre * 0.8,
+            "specular factor zero leaves the matte lobe: {diffuse_still} vs {centre}"
+        );
+
+        // The same factors apply to the key sun and to an additional sun.
+        let mut sun = floor_only();
+        sun.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+        sun.lighting.key_color = [1.0; 3];
+        sun.lighting.key_is_default = false;
+        let lit = centre_pixel(&render_samples(&sun, down_camera(DVec3::ZERO, 250.0), 8, 16), 16)[0];
+        assert!(lit > 0.01, "the key sun lights the floor: {lit}");
+        let mut sun_off = sun.clone();
+        sun_off.lighting.key_lobes.diffuse_factor = 0.0;
+        let sun_dark = centre_pixel(&render_samples(&sun_off, down_camera(DVec3::ZERO, 250.0), 8, 16), 16)[0];
+        assert!(sun_dark < lit * 0.05, "the key's diffuse factor scales its diffuse lobe: {sun_dark} vs {lit}");
+
+        let mut extra = floor_only();
+        extra.lighting.suns.push(scene::SunLight {
+            direction: DVec3::Z,
+            color: [1.0; 3],
+            angle: 0.0,
+            lobes: scene::LightLobeSettings::default(),
+        });
+        let extra_lit = centre_pixel(&render_samples(&extra, down_camera(DVec3::ZERO, 250.0), 8, 16), 16)[0];
+        assert!(extra_lit > 0.01, "an additional sun lights the floor: {extra_lit}");
+        extra.lighting.suns[0].lobes.diffuse_factor = 0.0;
+        let extra_dark = centre_pixel(&render_samples(&extra, down_camera(DVec3::ZERO, 250.0), 8, 16), 16)[0];
+        assert!(extra_dark < extra_lit * 0.05, "an extra sun's diffuse factor works: {extra_dark} vs {extra_lit}");
+    }
+
+    #[test]
+    fn area_forms_spread_normalize_and_exposure_are_carried_and_rendered() {
+        let mut lighting = scene::Lighting::default();
+        let area = |half_width: DVec3, half_height: DVec3| scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 1000.0),
+            half_width,
+            half_height,
+            color: [1.0; 3],
+            power: 1000.0,
+            portal: None,
+        };
+        lighting.areas.push(area(DVec3::new(500.0, 0.0, 0.0), DVec3::new(0.0, 500.0, 0.0)));
+        lighting
+            .area_settings
+            .push(scene::AreaSettings { form: scene::AreaForm::Ellipse, ..scene::AreaSettings::default() });
+        let rectangle_area = 4.0 * 500.0 * 500.0;
+        let ellipse_area = std::f64::consts::PI * 500.0 * 500.0;
+        assert!((lighting.area_extent(0) - ellipse_area).abs() < 1.0);
+        let rect_radiance = 1000.0f32 / (std::f32::consts::PI * (rectangle_area as f32 * 1.0e-6));
+        let ellipse_radiance = 1000.0f32 / (std::f32::consts::PI * (ellipse_area as f32 * 1.0e-6));
+        assert!((lighting.area_radiance(0)[0] - ellipse_radiance).abs() < 1.0e-3);
+        assert!(lighting.area_radiance(0)[0] > rect_radiance);
+
+        // normalize keeps the radiance independent of face size at the 1 m² reference.
+        lighting.area_settings[0].normalize = true;
+        let reference = 1000.0f32 / std::f32::consts::PI;
+        assert!((lighting.area_radiance(0)[0] - reference).abs() < 1.0e-3, "normalized radiance");
+        lighting.area_settings[0].lobes.exposure = 1.0;
+        assert!((lighting.area_radiance(0)[0] - 2.0 * reference).abs() < 1.0e-3, "area exposure doubles");
+        lighting.area_settings[0].lobes.exposure = 0.0;
+        lighting.area_settings[0].normalize = false;
+        lighting.areas[0].half_width = DVec3::new(0.0, 0.0, 0.0);
+        assert_eq!(lighting.area_extent(0), 0.0, "a degenerate face has no area");
+
+        // Sampling a disk/ellipse stays inside the unit disc under the half-edges.
+        let request = Request::new(16, 16, 4).expect("request");
+        let settings = Settings::new(request, 1.0).expect("settings");
+        let mut frame = floor_only();
+        frame.lighting = lighting.clone();
+        frame.lighting.areas[0].half_width = DVec3::new(500.0, 0.0, 0.0);
+        frame.lighting.areas[0].half_height = DVec3::new(0.0, 500.0, 0.0);
+        let bvh = Bvh::build(Vec::new());
+        let scene = CpuScene::new(bvh, &[], &frame.lighting, &settings, request).expect("CPU scene");
+        let mut outside = 0;
+        for ix in 0..16 {
+            for iy in 0..16 {
+                let point = scene.area_point(0, [ix as f64 / 16.0 + 0.01, iy as f64 / 16.0 + 0.01]).expect("point");
+                let local = point - DVec3::new(0.0, 0.0, 1000.0);
+                if local.x * local.x / 250_000.0 + local.y * local.y / 250_000.0 > 1.0 + 1.0e-6 {
+                    outside += 1;
+                }
+            }
+        }
+        assert_eq!(outside, 0, "every ellipse sample lies inside its face");
+
+        // Spread cuts the emission cone: 30 degrees misses a target 45 degrees off the face normal.
+        let mut rect = floor_only();
+        rect.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 1000.0),
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 500.0, 0.0),
+            color: [1.0; 3],
+            power: 1000.0,
+            portal: None,
+        });
+        rect.lighting.area_settings.push(scene::AreaSettings::default());
+        let camera = down_camera(DVec3::new(1000.0, 0.0, 0.0), 250.0);
+        let wide = centre_pixel(&render_samples(&rect, camera, 16, 16), 16)[0];
+        assert!(wide > 0.001, "the wide area light reaches the off-axis point: {wide}");
+        rect.lighting.area_settings[0].spread = 30.0f64.to_radians();
+        let narrow = centre_pixel(&render_samples(&rect, camera, 16, 16), 16)[0];
+        assert!(narrow < wide * 0.1, "a 30 degree spread misses the 45 degree target: {narrow} vs {wide}");
+
+        // cast_shadow off on an area light skips a blocker too.
+        let mut blocked = rect.clone();
+        blocked.lighting.area_settings[0].spread = std::f64::consts::PI;
+        blocked.push(Drawable::new(
+            id(3),
+            quad(3000.0),
+            DMat4::from_translation(DVec3::new(-1500.0, -1500.0, 500.0)),
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        let camera_centre = down_camera(DVec3::ZERO, 250.0);
+        let shadowed = centre_pixel(&render_samples(&blocked, camera_centre, 8, 16), 16)[0];
+        let open_ctx = centre_pixel(&render_samples(&rect, camera_centre, 8, 16), 16)[0];
+        assert!(shadowed < open_ctx * 0.2, "the area light is blocked: {shadowed} vs {open_ctx}");
+        blocked.lighting.area_settings[0].lobes.cast_shadow = false;
+        let opened = centre_pixel(&render_samples(&blocked, camera_centre, 8, 16), 16)[0];
+        assert!(opened > open_ctx * 0.7, "cast_shadow off opens the area light: {opened} vs {open_ctx}");
+    }
+
+    #[test]
+    fn every_authored_sun_point_and_area_reaches_the_cpu_tracer() {
+        let mut frame = floor_only();
+        // Two suns: the key plus one additional.
+        frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+        frame.lighting.key_color = [0.25, 0.25, 0.25];
+        frame.lighting.key_is_default = false;
+        frame.lighting.suns.push(scene::SunLight {
+            direction: DVec3::new(0.3, 0.0, 1.0).try_normalize().unwrap_or(DVec3::Z),
+            color: [0.25; 3],
+            angle: 0.0,
+            lobes: scene::LightLobeSettings::default(),
+        });
+        // Ten spots and five rectangles all point at the floor.
+        for index in 0..10 {
+            let x = (index as f64 - 4.5) * 120.0;
+            frame.lighting.points.push(scene::PointLight {
+                position: DVec3::new(x, 0.0, 1200.0),
+                color: [0.1; 3],
+                power: 500.0,
+                proxy: false,
+                radius: 0.0,
+                spot: Some(scene::SpotCone { direction: -DVec3::Z, half_angle: 30.0f64.to_radians(), blend: 0.2 }),
+            });
+            frame.lighting.point_settings.push(scene::LightLobeSettings::default());
+        }
+        for index in 0..5 {
+            let x = (index as f64 - 2.0) * 150.0;
+            frame.lighting.areas.push(scene::AreaLight {
+                origin: DVec3::new(x, 0.0, 1000.0),
+                half_width: DVec3::new(80.0, 0.0, 0.0),
+                half_height: DVec3::new(0.0, 80.0, 0.0),
+                color: [0.1; 3],
+                power: 300.0,
+                portal: None,
+            });
+            frame.lighting.area_settings.push(scene::AreaSettings::default());
+        }
+        let request = Request::new(16, 16, 8).expect("request");
+        let settings = Settings::new(request, 1.0).expect("settings");
+        let bvh = Bvh::build(Vec::new());
+        let scene = CpuScene::new(bvh, &[], &frame.lighting, &settings, request).expect("CPU scene");
+        assert_eq!(scene.suns.len(), 1, "the extra sun is carried");
+        assert_eq!(scene.points.len(), 10, "all ten spots are carried beyond the viewport's eight");
+        assert_eq!(scene.areas.len(), 5, "all five rectangles are carried beyond the viewport's four");
+
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let image = render_samples(&frame, camera, 8, 16);
+        assert!(mean_light(&image) > 0.001, "the mixed scene lights the floor: {:?}", mean_light(&image));
+
+        // Each additional group changes the picture when removed: every source contributes.
+        let mut no_sun = frame.clone();
+        no_sun.lighting.suns.clear();
+        let without_sun = mean_light(&render_samples(&no_sun, camera, 8, 16));
+        let all = mean_light(&image);
+        assert!(without_sun < all * 0.95, "the extra sun adds light: {without_sun} vs {all}");
+        let mut no_areas = frame.clone();
+        no_areas.lighting.areas.clear();
+        no_areas.lighting.area_settings.clear();
+        let without_areas = mean_light(&render_samples(&no_areas, camera, 8, 16));
+        assert!(without_areas < all * 0.95, "the five rectangles add light: {without_areas} vs {all}");
+        let mut no_points = frame.clone();
+        no_points.lighting.points.clear();
+        no_points.lighting.point_settings.clear();
+        let without_points = mean_light(&render_samples(&no_points, camera, 8, 16));
+        assert!(without_points < all * 0.95, "the ten spots add light: {without_points} vs {all}");
+    }
+
+    #[test]
+    fn a_lights_volume_factor_excludes_it_from_dust() {
+        let mut frame = floor_only();
+        frame.lighting.key_direction = DVec3::Z;
+        frame.lighting.key_color = [1.0; 3];
+        frame.lighting.key_is_default = false;
+        let request = Request::new(16, 16, 4).expect("request");
+        let volume = crate::Volume::new(true, 0.5, [1.0; 3], 1.0, 0.0).expect("volume");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu)
+            .with_volume(volume)
+            .expect("volume settings");
+        let camera = down_camera(DVec3::ZERO, 250.0);
+        let render_with = |frame: &SceneFrame, settings: &Settings| {
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            render(frame, camera, settings, &progress, &snapshots).expect("render").raw().linear().to_vec()
+        };
+        let dusty = render_with(&frame, &settings);
+        let mut no_dust = frame.clone();
+        no_dust.lighting.key_lobes.volume_factor = 0.0;
+        let clear = render_with(&no_dust, &settings);
+        let base = render_with(
+            &no_dust,
+            &Settings::new(request, 1.0)
+                .expect("settings")
+                .without_denoise()
+                .with_retire(false)
+                .with_backend(Backend::Cpu),
+        );
+        let dusty_mean = mean_light(&dusty);
+        let clear_mean = mean_light(&clear);
+        assert!(dusty_mean > clear_mean * 1.001, "volume adds in-scatter: {dusty_mean} vs {clear_mean}");
+        assert_eq!(clear, base, "volume_factor = 0 is the volume-off picture");
     }
 }

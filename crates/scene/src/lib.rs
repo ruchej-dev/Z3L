@@ -724,6 +724,109 @@ impl AreaLight {
     }
 }
 
+/// The non-geometric settings of one light that the final tracer applies per lobe.
+///
+/// A viewport reads only the geometry and colour it has always read; the final tracer applies
+/// these fields, so a neutral value leaves the legacy picture byte for byte (`Y99`, ADR 0424).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightLobeSettings {
+    /// Whether the light casts shadows; `false` turns every shadow ray into an open line.
+    pub cast_shadow: bool,
+    /// Exposure trim in stops, multiplying the emitted power or irradiance by `2^exposure`.
+    pub exposure: f32,
+    /// Scale on the diffuse response of the material, `0..=1`.
+    pub diffuse_factor: f32,
+    /// Scale on the specular/glossy response of the material, `0..=1`.
+    pub specular_factor: f32,
+    /// Scale on the light's dust/volume scattering, `0..=1`.
+    pub volume_factor: f32,
+}
+
+impl Default for LightLobeSettings {
+    fn default() -> Self {
+        Self { cast_shadow: true, exposure: 0.0, diffuse_factor: 1.0, specular_factor: 1.0, volume_factor: 1.0 }
+    }
+}
+
+impl LightLobeSettings {
+    /// The factor `2^exposure` in `f64`, clamped to a finite positive range.
+    pub fn exposure_scale(&self) -> f64 {
+        if !self.exposure.is_finite() {
+            return 1.0;
+        }
+        let stops = f64::from(self.exposure.clamp(-10.0, 10.0));
+        2.0f64.powf(stops)
+    }
+
+    /// The same settings with every field inside its valid range.
+    pub fn sanitised(self) -> Self {
+        let factor = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 };
+        Self {
+            cast_shadow: self.cast_shadow,
+            exposure: if self.exposure.is_finite() { self.exposure.clamp(-10.0, 10.0) } else { 0.0 },
+            diffuse_factor: factor(self.diffuse_factor),
+            specular_factor: factor(self.specular_factor),
+            volume_factor: factor(self.volume_factor),
+        }
+    }
+}
+
+/// The shape of a rectangular light's emitting face as the tracer samples it (`Y99`).
+///
+/// A square is a rectangle with equal sides; a disk is an ellipse with equal axes. The final
+/// tracer samples the disk/ellipse uniformly by area through the concentric map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AreaForm {
+    /// A rectangle (or square) face, sampled uniformly over its two half-edges.
+    #[default]
+    Rectangle,
+    /// A circular disk, sampled through the concentric map over equal half-axes.
+    Disk,
+    /// An ellipse with its two half-axes, sampled through the concentric map.
+    Ellipse,
+}
+
+/// The render settings of one rectangular light, aligned with [`Lighting::areas`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaSettings {
+    /// Cast shadow, exposure, diffuse/specular/volume lobe scales.
+    pub lobes: LightLobeSettings,
+    /// The shape of the emitting face.
+    pub form: AreaForm,
+    /// The full emission spread in radians, `0..=PI`; `PI` is the plain one-sided hemisphere.
+    pub spread: f64,
+    /// Whether the face keeps its radiance independent of its area (`normalize = true`).
+    pub normalize: bool,
+}
+
+impl Default for AreaSettings {
+    fn default() -> Self {
+        Self {
+            lobes: LightLobeSettings::default(),
+            form: AreaForm::Rectangle,
+            spread: std::f64::consts::PI,
+            normalize: false,
+        }
+    }
+}
+
+/// An authored sun beyond the first key light (`Y99`).
+///
+/// [`Lighting::key_direction`] and [`Lighting::key_color`] remain the first authored sun (or the
+/// built-in key) so the viewport keeps its one-sun shading unchanged; every additional authored
+/// sun is carried here and the final tracer samples all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunLight {
+    /// Unit direction from a surface towards the sun, in world space.
+    pub direction: DVec3,
+    /// Linear RGB irradiance on a surface facing the sun, already multiplied by its intensity.
+    pub color: [f32; 3],
+    /// The sun's angular diameter in radians, zero for the exact delta path.
+    pub angle: f64,
+    /// Cast shadow, exposure, and per-lobe scales.
+    pub lobes: LightLobeSettings,
+}
+
 /// The key light, point lights and ambient term used to shade solid drawables.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lighting {
@@ -743,15 +846,24 @@ pub struct Lighting {
     pub key_is_default: bool,
     /// Fraction of the surface colour visible without direct light.
     pub ambient: f32,
-    /// Point lights in tree order, at most [`MAX_POINT_LIGHTS`] of them when built from a scene.
+    /// Point lights in tree order; the viewport takes the first [`MAX_POINT_LIGHTS`] and the final
+    /// tracer samples every entry.
     pub points: Vec<PointLight>,
-    /// Rectangular emitters in tree order, at most [`MAX_AREA_LIGHTS`] of them when built from a
-    /// scene.
+    /// Rectangular emitters in tree order; the viewport takes the first [`MAX_AREA_LIGHTS`] and the
+    /// final tracer samples every entry.
     ///
     /// A viewport shades the model from [`Lighting::points`] and draws the faces; it is the final
     /// render that samples them, by solid angle, and that is why they are data here and not geometry
     /// in the soup.
     pub areas: Vec<AreaLight>,
+    /// The first sun's/tracker's non-geometric settings; neutral by default (`Y99`).
+    pub key_lobes: LightLobeSettings,
+    /// Every authored sun after the first, in tree order (`Y99`).
+    pub suns: Vec<SunLight>,
+    /// Per-point-light settings aligned with [`Lighting::points`]; a missing entry is neutral.
+    pub point_settings: Vec<LightLobeSettings>,
+    /// Per-area-light settings aligned with [`Lighting::areas`]; a missing entry is neutral.
+    pub area_settings: Vec<AreaSettings>,
     /// The radiance of an infinite, uniform environment, linear RGB and zero for none.
     ///
     /// This is the studio the workshop does not build: the light a final render sees where the frame
@@ -784,12 +896,88 @@ impl Default for Lighting {
             ambient: 0.32,
             points: Vec::new(),
             areas: Vec::new(),
+            key_lobes: LightLobeSettings::default(),
+            suns: Vec::new(),
+            point_settings: Vec::new(),
+            area_settings: Vec::new(),
             environment: [0.0; 3],
             sky: None,
             point_ies: Vec::new(),
             area_ies: Vec::new(),
             point_ies_frames: Vec::new(),
         }
+    }
+}
+
+impl Lighting {
+    /// The lobe settings of point light `index`, or the neutral defaults.
+    pub fn point_lobe(&self, index: usize) -> LightLobeSettings {
+        self.point_settings.get(index).copied().unwrap_or_default().sanitised()
+    }
+
+    /// The settings of rectangular light `index`, or the neutral defaults.
+    pub fn area_setting(&self, index: usize) -> AreaSettings {
+        let mut setting = self.area_settings.get(index).copied().unwrap_or_default();
+        setting.lobes = setting.lobes.sanitised();
+        if !setting.spread.is_finite() {
+            setting.spread = std::f64::consts::PI;
+        } else {
+            setting.spread = setting.spread.clamp(0.0, std::f64::consts::PI);
+        }
+        setting
+    }
+
+    /// The geometric area of rectangular light `index` in square millimetres, taking its form.
+    pub fn area_extent(&self, index: usize) -> f64 {
+        let Some(light) = self.areas.get(index) else { return 0.0 };
+        let setting = self.area_setting(index);
+        match setting.form {
+            AreaForm::Rectangle => light.area_mm2(),
+            AreaForm::Disk | AreaForm::Ellipse => {
+                let width = light.half_width.length();
+                let height = light.half_height.length();
+                let area = std::f64::consts::PI * width * height;
+                if area.is_finite() && area > 0.0 { area } else { 0.0 }
+            }
+        }
+    }
+
+    /// The radiance of rectangular light `index`, taking normalize and exposure into account.
+    pub fn area_radiance(&self, index: usize) -> [f32; 3] {
+        let Some(light) = self.areas.get(index) else { return [0.0; 3] };
+        let setting = self.area_setting(index);
+        let area = self.area_extent(index) * 1.0e-6;
+        if area <= 0.0 || !light.power.is_finite() || light.power <= 0.0 {
+            return [0.0; 3];
+        }
+        // `normalize = true` keeps the face's radiance fixed at the power of a one-square-metre
+        // face, so resizing the face does not change its brightness; `false` keeps the authored
+        // watts as the face's total emitted power, which is the legacy picture (`Y99`).
+        let reference = if setting.normalize { 1.0 } else { area };
+        let gain = f64::from(light.power) / (std::f64::consts::PI * reference) * setting.lobes.exposure_scale();
+        let color = light.color;
+        let mut out = [0.0f32; 3];
+        for (slot, channel) in out.iter_mut().zip(color) {
+            if channel.is_finite() {
+                let value = f64::from(channel) * gain;
+                *slot = if value.is_finite() { value.min(f32::MAX as f64) as f32 } else { 0.0 };
+            }
+        }
+        out
+    }
+
+    /// The total emitted power of rectangular light `index` for the alias weight, including its
+    /// form, normalize flag and exposure trim.
+    pub fn area_effective_power(&self, index: usize) -> f32 {
+        let Some(light) = self.areas.get(index) else { return 0.0 };
+        if !light.power.is_finite() || light.power <= 0.0 {
+            return 0.0;
+        }
+        let setting = self.area_setting(index);
+        let area = self.area_extent(index) * 1.0e-6;
+        let factor = if setting.normalize { area.max(0.0) } else { 1.0 };
+        let value = f64::from(light.power) * setting.lobes.exposure_scale() * factor;
+        if value.is_finite() && value > 0.0 { value.min(f32::MAX as f64) as f32 } else { 0.0 }
     }
 }
 

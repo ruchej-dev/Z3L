@@ -1619,7 +1619,7 @@ impl Tracer {
                     watch,
                     &photons,
                     tables,
-                    mix_layout,
+                    mix_layout.clone(),
                     reservoir,
                     plan,
                 );
@@ -1781,7 +1781,7 @@ impl Tracer {
                 watch,
                 photons,
                 photon_buffer,
-                mix_layout,
+                mix_layout.clone(),
                 reservoir,
                 plan,
             )?;
@@ -2113,7 +2113,7 @@ impl Tracer {
                 wavelet,
                 detail_samples,
                 detail_guides,
-                mix,
+                mix: mix.clone(),
                 aovs,
             },
             PhaseTiming { trace, denoise: denoise_started.elapsed() },
@@ -2436,7 +2436,7 @@ impl Tracer {
             photons: *photons,
             decor_base: scene.material.decor_base,
             tables,
-            mix,
+            mix: mix.clone(),
             reservoir,
             reservoir_base: 0,
             spectral: watch.spectral,
@@ -2456,7 +2456,7 @@ impl Tracer {
             && photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
         {
-            let mut first_quality = quality;
+            let mut first_quality = quality.clone();
             first_quality.reservoir_base = layout::reservoir_base(first.rows, request.width(), mix.channels);
             // The photon pass: one dispatch emits every photon into the world grid before the first
             // image sample, so all samples of the run gather the same frozen map.
@@ -2589,7 +2589,7 @@ impl Tracer {
                         });
                         for (slot, job) in chunk.iter().enumerate() {
                             let band = &accumulators.bands[job.band];
-                            let mut band_quality = quality;
+                            let mut band_quality = quality.clone();
                             band_quality.reservoir_base =
                                 layout::reservoir_base(band.rows, request.width(), mix.channels);
                             band_quality.tile = [job.column, job.row, job.width, job.height];
@@ -2600,7 +2600,7 @@ impl Tracer {
                                 counts,
                                 (band.first_row, band.rows),
                                 sample,
-                                band_quality,
+                                band_quality.clone(),
                             )?;
                             let offset = self.uniform_stride.saturating_mul(slot as u64);
                             let dynamic = u32::try_from(offset).unwrap_or(u32::MAX);
@@ -2640,7 +2640,7 @@ impl Tracer {
                 }
             } else {
                 for band in &accumulators.bands {
-                    let mut band_quality = quality;
+                    let mut band_quality = quality.clone();
                     band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
                     let width = request.width();
                     // Balanced tile partition: no thin remainder strip whose low occupancy reads as
@@ -2666,7 +2666,7 @@ impl Tracer {
                                 counts,
                                 (band.first_row, band.rows),
                                 sample,
-                                band_quality,
+                                band_quality.clone(),
                             )?;
                             // The previous tile's submission completed before this write, so no
                             // uniform write can race a live batch.
@@ -2828,7 +2828,8 @@ impl Checkpoints {
 }
 
 /// The empty light-id mapping the ordinary watch borrows (Y27).
-static NO_LIGHT_IDS: crate::job::LightIds = crate::job::LightIds { key: None, points: Vec::new(), areas: Vec::new() };
+static NO_LIGHT_IDS: crate::job::LightIds =
+    crate::job::LightIds { key: None, suns: Vec::new(), points: Vec::new(), areas: Vec::new() };
 
 /// What a surface watches while a run works: the counter it reads and the pictures it takes.
 ///

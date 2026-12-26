@@ -42,6 +42,8 @@ use crate::{FinalError, Request};
 pub struct LightIds {
     /// The authored sun that is the frame's key light, if one is named.
     pub key: Option<u64>,
+    /// One optional id per additional authored sun beyond the key (`Y99`).
+    pub suns: Vec<Option<u64>>,
     /// One optional id per entry of the frame's point-light table.
     pub points: Vec<Option<u64>>,
     /// One optional id per entry of the frame's rectangular-light table.

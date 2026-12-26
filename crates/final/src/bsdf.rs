@@ -1522,6 +1522,107 @@ pub fn eval(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> DVec3 {
     total
 }
 
+/// The surface's above-plane response split into its diffuse part (Lambertian and subsurface) and
+/// its specular/glossy part (metal, dielectric specular, sheen and coat), for lights that carry
+/// Blender-like diffuse and specular factors (`Y99`).
+pub fn eval_parts(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> (DVec3, DVec3) {
+    let material = material.sanitised();
+    if wo.z <= 0.0 || wi.z <= 0.0 || !wo.is_finite() || !wi.is_finite() {
+        return (DVec3::ZERO, DVec3::ZERO);
+    }
+    let alpha = material.alpha();
+    if material.is_pane() {
+        let value = if material.dispersion > 0.0 {
+            let reflectance = fresnel_dielectric_rgb;
+            ggx_eval(wo, wi, alpha, |cos| reflectance(cos, material, inside))
+        } else {
+            let ratio = interface_ratio(material, inside);
+            ggx_eval(wo, wi, alpha, |cos| DVec3::splat(fresnel_dielectric(cos, ratio)))
+        };
+        return (DVec3::ZERO, value);
+    }
+    let metal = f64::from(material.metallic);
+    let f0 = DVec3::from_array(material.albedo.map(f64::from));
+    let transmittance = material.transmittance(wo.z);
+    let nonmetal = (1.0 - metal) * transmittance;
+    let spec_share = material.dielectric_specular();
+    let after_spec = 1.0 - spec_share;
+    let sheen = material.sheen_share().min(1.0);
+    let mut diffuse = DVec3::ZERO;
+    let mut specular = DVec3::ZERO;
+    if metal > 0.0 {
+        if material.anisotropy > 0.0 {
+            let (alpha_t, alpha_b) = material.alpha_pair();
+            specular += ggx_eval_anisotropic(wo, wi, material.axis, alpha_t, alpha_b, |cos| fresnel_schlick(cos, f0))
+                * (metal * transmittance);
+        } else {
+            specular += ggx_eval(wo, wi, alpha, |cos| fresnel_schlick(cos, f0)) * (metal * transmittance);
+        }
+        specular += multiple_scatter_eval(
+            f0,
+            wo.z,
+            wi.z,
+            EnergyTable::get(),
+            f64::from(material.roughness),
+            f64::from(material.anisotropy),
+        ) * (metal * transmittance);
+    }
+    if metal < 1.0 {
+        let scatter_share = f64::from(material.subsurface).clamp(0.0, 1.0);
+        let diffuse_share = nonmetal * after_spec * (1.0 - sheen);
+        if scatter_share <= 0.0 {
+            diffuse += f0 * (diffuse_share / PI);
+        } else {
+            diffuse += f0 * (diffuse_share * (1.0 - scatter_share) / PI);
+            let subsurface = subsurface_reflectance(
+                f0,
+                DVec3::from_array(material.absorption.map(f64::from)),
+                f64::from(material.subsurface_radius),
+            );
+            diffuse += subsurface * (diffuse_share * scatter_share / PI);
+        }
+        if spec_share > 0.0 {
+            let ior = f64::from(material.ior.max(1.0));
+            let specular_level = f64::from(material.specular);
+            specular +=
+                ggx_eval(wo, wi, alpha, |cos| DVec3::splat(fresnel_dielectric(cos, ior) * specular_level * nonmetal));
+        }
+        if sheen > 0.0 {
+            let tint = DVec3::from_array(material.sheen_tint.map(f64::from));
+            let g = material.sheen_weight(wo.z) * material.sheen_weight(wi.z);
+            specular += tint * (sheen * g * nonmetal / PI);
+        }
+    }
+    if material.coat.weight > 0.0 {
+        let coat = material.coat;
+        let reflectance = coat.reflectance_rgb(wo.z);
+        if coat.anisotropy > 0.0 {
+            let (alpha_t, alpha_b) = material.coat_alpha_pair();
+            specular += ggx_eval_anisotropic(wo, wi, material.axis, alpha_t, alpha_b, |_| reflectance);
+        } else {
+            specular += ggx_eval(wo, wi, coat.alpha(), |_| reflectance);
+        }
+    }
+    (diffuse, specular)
+}
+
+/// The surface response with one light's diffuse and specular factors applied (`Y99`). A neutral
+/// pair answers [`eval`] directly so the legacy arithmetic is byte-identical.
+pub fn eval_factored(
+    material: Material,
+    wo: DVec3,
+    wi: DVec3,
+    inside: bool,
+    diffuse_factor: f64,
+    specular_factor: f64,
+) -> DVec3 {
+    if diffuse_factor == 1.0 && specular_factor == 1.0 {
+        return eval(material, wo, wi, inside);
+    }
+    let (diffuse, specular) = eval_parts(material, wo, wi, inside);
+    diffuse * diffuse_factor.clamp(0.0, 1.0) + specular * specular_factor.clamp(0.0, 1.0)
+}
+
 /// The mixture density of the surface's continuous lobes at `(wo, wi)`.
 ///
 /// A light sample is weighted by this density, and a light sample that would have to divide by a delta

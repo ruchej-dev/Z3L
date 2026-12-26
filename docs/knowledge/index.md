@@ -937,6 +937,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0425` | adr | 0425. An array is a first-class node with a dedicated card | `docs/decisions/0425-an-array-is-a-first-class-node-with-a-dedicated-card.md` |
 | `adr:0426` | adr | 0426. Scene markers are depth-tested render geometry | `docs/decisions/0426-scene-markers-are-depth-tested-render-geometry.md` |
 | `adr:0427` | adr | 0427. Drafting dimensions and annotations are document data | `docs/decisions/0427-drafting-annotations-are-document-data.md` |
+| `adr:0428` | adr | 0428. Light settings drive dynamic final-render light tables, and the viewport keeps its caps | `docs/decisions/0428-light-settings-drive-dynamic-final-light-tables.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

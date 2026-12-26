@@ -207,7 +207,7 @@ pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
 /// beside the guide; eight lights plus the world channel is what a mixed picture's memory cap
 /// carries at a screen plate. A frame with more live scene lights refuses the mix by name instead
 /// of silently folding one light into another.
-pub const MAX_LIGHT_MIX_LIGHTS: u32 = 8;
+pub const MAX_LIGHT_MIX_LIGHTS: u32 = 32;
 
 /// The most memory a light mix may keep, device and host pictures together, in bytes (Y27).
 ///

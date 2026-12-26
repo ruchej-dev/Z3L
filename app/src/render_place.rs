@@ -4786,7 +4786,12 @@ mod tests {
             radius: 0.0,
             spot: None,
         });
-        let ids = r#final::LightIds { key: Some(101), points: vec![Some(102), Some(103)], areas: Vec::new() };
+        let ids = r#final::LightIds {
+            key: Some(101),
+            suns: Vec::new(),
+            points: vec![Some(102), Some(103)],
+            areas: Vec::new(),
+        };
         let bases = vec![(101, [1.0, 1.0, 1.0]), (102, first_colour), (103, second_colour)];
         (frame, camera, ids, bases)
     }
