@@ -505,6 +505,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:view-camera-mode` | map | View camera mode | `plan/map.md` |
 | `map:viewport-cluster` | map | Viewport cluster | `plan/map.md` |
 | `map:viewport-selection-and-creation-target` | map | Viewport selection and creation target | `plan/map.md` |
+| `map:volume-dust-shafts` | map | Volume dust shafts | `plan/map.md` |
 | `map:wiki` | map | Wiki | `plan/map.md` |
 | `map:work-cursor` | map | Work cursor | `plan/map.md` |
 | `map:work-plane` | map | Work plane | `plan/map.md` |

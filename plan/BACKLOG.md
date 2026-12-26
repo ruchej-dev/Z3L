@@ -156,38 +156,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
-- `[ ]` **Y94** Dust shafts from every light source (windows/area, emitters, environment, point, sun) with per-light Volume Scatter toggle and persisted volume settings
-  Why: Owner report 2026-12-25: light shafts in dust stopped appearing and the owner wants
-   renders like /home/alx/Pictures/sun_windows.jpg with visible rays from any light source.
-   Today the volume is off by default and its render-page settings are not persisted, and
-   volumetric scattering uses only the key/sun, sky sun and point lamps — rectangular area
-   lights such as windows (the source of sun-window shafts), emitting faces, HDRI/environment
-   and area IES are excluded (ADR 0412). The owner also asks for a per-light setting so a light
-   can illuminate surfaces without spending rays on dust, like Blender Cycles' per-light/object
-   ray visibility 'Volume Scatter' switch.
-  Shape: Extend the dust volume so every light source contributes single-scattered shafts with
-   the same shadow/glass-aware visibility, phase and soft penumbra: key/sun, point lamps,
-   rectangular area lights/windows and strips, emitting faces/materials, HDRI/environment and
-   sky dome, and IES profiles; avoid double counting and keep OFF/zero byte-identical. Mirror
-   the same physics in GPU WGSL and CPU backend (Y92) with shared helpers/tests. Add a
-   per-source volume-scatter contribution setting modeled on Blender Cycles' Visibility ->
-   Volume Scatter: each authored light (point/sun/area) gets a typed bool (default true) stored
-   in the document with one undo command and a card checkbox in EN/RU ('Dust rays' / 'Лучи в
-   пыли' or 'Volume scatter'), so it still lights surfaces normally but contributes nothing to
-   dust/volume when off; extend the same gate to emissive faces/environment where applicable
-   (per-object/material or world control). Persist Render place Volume settings (enabled,
-   density, colour, brightness, falloff, anisotropy, noise scale, band depth) in workspace
-   settings so dust shafts survive restarts/scenes. Update ADR (supersede 0412 extension
-   points), schema per ADR 0096 if a document field is added, map/changelog, and verify the
-   window-lit example PNG.
-  Done: Tests prove volumetric scattering from rectangular windows/area lights, emitting faces,
-   environment/HDRI and point/sun sources on GPU and CPU in tolerance, blocked/tinted by walls
-   and glass without double count, OFF/zero byte-identical; a per-light volume-scatter toggle
-   (plus emitter/environment where applicable) excludes that source from dust while keeping its
-   surface lighting and survives save/load/undo; Volume settings persist across restart; a
-   window-lit evidence PNG like sun_windows.jpg shows visible shafts; performance
-   measured/recorded; render tests and cargo xtask ci --changed green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 - `[ ]` **X190** Home scene chooser rework (list/tiles, previews, pin/trash, persist, resize) and optional preview.png in the scene container
   Why: Owner 2026-12-26: rework the Home scene chooser and store a scene preview in the scene
    file container. Today Home (opened by the header Home button) is a plain list with an empty
@@ -256,6 +224,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y94** Dust shafts from every light source (windows/area, emitters, environment, point, sun) with per-light Volume Scatter toggle and persisted volume settings
+  Why: Owner report 2026-12-25: light shafts in dust stopped appearing and the owner wants
+   renders like /home/alx/Pictures/sun_windows.jpg with visible rays from any light source.
+   Today the volume is off by default and its render-page settings are not persisted, and
+   volumetric scattering uses only the key/sun, sky sun and point lamps — rectangular area
+   lights such as windows (the source of sun-window shafts), emitting faces, HDRI/environment
+   and area IES are excluded (ADR 0412). The owner also asks for a per-light setting so a light
+   can illuminate surfaces without spending rays on dust, like Blender Cycles' per-light/object
+   ray visibility 'Volume Scatter' switch.
+  Shape: Extend the dust volume so every light source contributes single-scattered shafts with
+   the same shadow/glass-aware visibility, phase and soft penumbra: key/sun, point lamps,
+   rectangular area lights/windows and strips, emitting faces/materials, HDRI/environment and
+   sky dome, and IES profiles; avoid double counting and keep OFF/zero byte-identical. Mirror
+   the same physics in GPU WGSL and CPU backend (Y92) with shared helpers/tests. Add a
+   per-source volume-scatter contribution setting modeled on Blender Cycles' Visibility ->
+   Volume Scatter: each authored light (point/sun/area) gets a typed bool (default true) stored
+   in the document with one undo command and a card checkbox in EN/RU ('Dust rays' / 'Лучи в
+   пыли' or 'Volume scatter'), so it still lights surfaces normally but contributes nothing to
+   dust/volume when off; extend the same gate to emissive faces/environment where applicable
+   (per-object/material or world control). Persist Render place Volume settings (enabled,
+   density, colour, brightness, falloff, anisotropy, noise scale, band depth) in workspace
+   settings so dust shafts survive restarts/scenes. Update ADR (supersede 0412 extension
+   points), schema per ADR 0096 if a document field is added, map/changelog, and verify the
+   window-lit example PNG.
+  Done: Tests prove volumetric scattering from rectangular windows/area lights, emitting faces,
+   environment/HDRI and point/sun sources on GPU and CPU in tolerance, blocked/tinted by walls
+   and glass without double count, OFF/zero byte-identical; a per-light volume-scatter toggle
+   (plus emitter/environment where applicable) excludes that source from dust while keeping its
+   surface lighting and survives save/load/undo; Volume settings persist across restart; a
+   window-lit evidence PNG like sun_windows.jpg shows visible shafts; performance
+   measured/recorded; render tests and cargo xtask ci --changed green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs` — `7c1247b`
 
 - `[x]` **Y99** T4 Remaining Blender light settings and remove final light caps/truncation (shapes, spread, temperature, exposure, cast_shadow, factors, multiple suns, dynamic tables, light mix)
   Why: Owner directive 2026-12-25: add every Blender light setting that fits our functionality
