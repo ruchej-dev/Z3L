@@ -41,7 +41,7 @@ mod shadow;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use geom::{Aabb, DMat4, DVec3, MeshData};
+use geom::{Aabb, DMat4, DVec2, DVec3, MeshData};
 use scene::{
     Camera, ContactShadows, DecorId, FaceShading, Faced, Frustum, Grid, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS,
     Polyline, ProductEnvelope, SceneFrame, ShadingStyle,
@@ -54,14 +54,14 @@ use self::cache::{EdgeKey, FaceKey, Rebuilt, SlotCache};
 pub use self::dof::DepthOfField;
 use self::dof::{Dof, DofUniform};
 use self::geometry::{
-    edge_ink, edge_vertices, faces_centre, grid_vertices, polyline_vertices, product_envelope_vertices, sanitize_color,
-    sort_back_to_front, sort_subset_back_to_front, stencil_slot, world_vertices,
+    MarkerVertex, edge_ink, edge_vertices, faces_centre, grid_vertices, polyline_vertices, product_envelope_vertices,
+    sanitize_color, sort_back_to_front, sort_subset_back_to_front, stencil_slot, world_vertices,
 };
 use self::gpu::{DecorGroup, GpuEdges, GpuLineList, GpuMesh, clamp_size, line_list};
 use self::ground::{Ground, GroundKey, PlateKey};
 use self::pipelines::{
-    create_line_pipeline, create_source_pipeline, create_triangle_pipeline, edge_depth_state, line_depth_state,
-    pipeline_layout,
+    create_line_pipeline, create_marker_pipeline, create_source_pipeline, create_triangle_pipeline, edge_depth_state,
+    line_depth_state, pipeline_layout,
 };
 use self::shadow::{LightSpace, ShadowKey, ShadowMap, scene_box};
 
@@ -508,6 +508,146 @@ impl ViewSpec {
     }
 }
 
+/// One depth-tested scene marker drawn over the viewport image.
+///
+/// A marker is a world-space line segment or point with a width in physical pixels. The renderer
+/// projects and widens it on the CPU per view and the marker pipeline tests it against the depth the
+/// opaque scene wrote, so a mark behind a body is hidden while a visible one draws; the kept 2D
+/// interaction layers stay egui paint over the image. A marker may name one view index to belong to a
+/// split view alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// What the marker draws in world space.
+    pub shape: MarkerShape,
+    /// Gamma-space RGB and opacity.
+    pub color: [f32; 4],
+    /// Stroke width in physical pixels; for a point, the quad's side.
+    pub width_px: f32,
+    /// The view index it belongs to, or `None` for every view.
+    pub view: Option<u8>,
+}
+
+/// The world-space shape a [`Marker`] draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkerShape {
+    /// A line segment between two world points.
+    Segment {
+        /// The start point.
+        from: DVec3,
+        /// The end point.
+        to: DVec3,
+    },
+    /// A screen-space-sized square marker centred on a world point.
+    Point {
+        /// The world point.
+        at: DVec3,
+    },
+}
+
+impl Marker {
+    /// A line marker visible in every view.
+    pub const fn segment(from: DVec3, to: DVec3, color: [f32; 4], width_px: f32) -> Self {
+        Self { shape: MarkerShape::Segment { from, to }, color, width_px, view: None }
+    }
+
+    /// A point marker visible in every view.
+    pub const fn point(at: DVec3, color: [f32; 4], width_px: f32) -> Self {
+        Self { shape: MarkerShape::Point { at }, color, width_px, view: None }
+    }
+
+    /// The same marker belonging to one split view.
+    pub const fn in_view(mut self, view: u8) -> Self {
+        self.view = Some(view);
+        self
+    }
+}
+
+/// Builds the clip-space triangles of the markers for every view, with one vertex range per view.
+///
+/// The CPU projection keeps the width in physical pixels and tests both endpoints in front of the
+/// camera before widening; a marker belonging to another view is skipped, and a marker outside every
+/// view's range leaves empty ranges. The result is pure data, so headless tests read the exact
+/// vertices without a GPU.
+pub(crate) fn marker_vertices(markers: &[Marker], views: &[ViewSpec]) -> (Vec<MarkerVertex>, Vec<(u32, u32)>) {
+    let mut vertices = Vec::new();
+    let mut ranges = Vec::with_capacity(views.len());
+    for (index, view) in views.iter().enumerate() {
+        let start = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+        let width = f64::from(view.region.width.max(1));
+        let height = f64::from(view.region.height.max(1));
+        let aspect = width / height;
+        let vp = view.camera.view_projection(aspect);
+        for marker in markers {
+            if marker.view.is_some_and(|only| usize::from(only) != index) {
+                continue;
+            }
+            let color = sanitize_color(marker.color);
+            let stroke = if marker.width_px.is_finite() { f64::from(marker.width_px.max(0.0)) } else { 0.0 };
+            if stroke <= 0.0 {
+                continue;
+            }
+            match marker.shape {
+                MarkerShape::Segment { from, to } => {
+                    let a = vp * from.extend(1.0);
+                    let b = vp * to.extend(1.0);
+                    if !a.is_finite() || !b.is_finite() || a.w <= 1.0e-9 || b.w <= 1.0e-9 {
+                        continue;
+                    }
+                    let ndc_a = DVec2::new(a.x / a.w, a.y / a.w);
+                    let ndc_b = DVec2::new(b.x / b.w, b.y / b.w);
+                    let dx = (ndc_b.x - ndc_a.x) * width * 0.5;
+                    let dy = (ndc_b.y - ndc_a.y) * height * 0.5;
+                    let length = (dx * dx + dy * dy).sqrt();
+                    if !length.is_finite() || length <= 1.0e-9 {
+                        continue;
+                    }
+                    let nx = -dy / length;
+                    let ny = dx / length;
+                    let half = stroke * 0.5;
+                    let off_x = nx * half * 2.0 / width;
+                    let off_y = ny * half * 2.0 / height;
+                    let clip = |ndc: DVec2, w: f64, sx: f64, sy: f64, z: f64| MarkerVertex {
+                        clip_position: [((ndc.x + sx) * w) as f32, ((ndc.y + sy) * w) as f32, z as f32, w as f32],
+                        color,
+                    };
+                    let p0 = clip(ndc_a, a.w, -off_x, -off_y, a.z);
+                    let p1 = clip(ndc_a, a.w, off_x, off_y, a.z);
+                    let p2 = clip(ndc_b, b.w, off_x, off_y, b.z);
+                    let p3 = clip(ndc_b, b.w, -off_x, -off_y, b.z);
+                    vertices.extend_from_slice(&[p0, p1, p2, p0, p2, p3]);
+                }
+                MarkerShape::Point { at } => {
+                    let c = vp * at.extend(1.0);
+                    if !c.is_finite() || c.w <= 1.0e-9 {
+                        continue;
+                    }
+                    let ndc = DVec2::new(c.x / c.w, c.y / c.w);
+                    let half = stroke * 0.5;
+                    let off_x = half * 2.0 / width;
+                    let off_y = half * 2.0 / height;
+                    let clip = |sx: f64, sy: f64| MarkerVertex {
+                        clip_position: [
+                            ((ndc.x + sx) * c.w) as f32,
+                            ((ndc.y + sy) * c.w) as f32,
+                            c.z as f32,
+                            c.w as f32,
+                        ],
+                        color,
+                    };
+                    let p0 = clip(-off_x, -off_y);
+                    let p1 = clip(off_x, -off_y);
+                    let p2 = clip(off_x, off_y);
+                    let p3 = clip(-off_x, off_y);
+                    vertices.extend_from_slice(&[p0, p1, p2, p0, p2, p3]);
+                }
+            }
+        }
+        let end = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+        ranges.push((start, end.saturating_sub(start)));
+    }
+    (vertices, ranges)
+}
+
 /// Splits the visible drawables into the bodies the shaded passes draw and the sources, which the
 /// viewport draws once, unlit and blended (L2).
 ///
@@ -560,6 +700,12 @@ pub struct ViewportRenderer {
     line_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     hidden_edge_pipeline: wgpu::RenderPipeline,
+    /// Screen-widened depth-tested scene markers, drawn after the solid and edge passes.
+    marker_pipeline: wgpu::RenderPipeline,
+    /// The dynamic marker vertex buffer: it follows the pointer, so it is rewritten per frame.
+    marker_buffer: Option<wgpu::Buffer>,
+    /// How many marker vertices the last frame cached, for the cost probe and tests.
+    marker_count: u32,
     /// The floor plate, the shadow mask the key light casts on it and the blur between them.
     ground: Ground,
     camera_buffer: wgpu::Buffer,
@@ -713,6 +859,7 @@ impl ViewportRenderer {
             create_line_pipeline(device, &camera_only, &shader, "Z3L edge pipeline", edge_depth_state(false));
         let hidden_edge_pipeline =
             create_line_pipeline(device, &camera_only, &shader, "Z3L hidden edge pipeline", edge_depth_state(true));
+        let marker_pipeline = create_marker_pipeline(device, &camera_only, &shader);
         // The ground's own group: the mask it reads and the two blur steps it takes.
         let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Z3L ground mask layout"),
@@ -754,6 +901,9 @@ impl ViewportRenderer {
             line_pipeline,
             edge_pipeline,
             hidden_edge_pipeline,
+            marker_pipeline,
+            marker_buffer: None,
+            marker_count: 0,
             shadow,
             ground,
             camera_buffer,
@@ -818,6 +968,11 @@ impl ViewportRenderer {
     /// How many per-view screen-space ambient occlusion passes the renderer has run (Y80).
     pub const fn ao_passes(&self) -> u64 {
         self.ao_passes
+    }
+
+    /// How many marker vertices the last frame wrote, for the cost probe and tests.
+    pub const fn marker_vertex_count(&self) -> u32 {
+        self.marker_count
     }
 
     /// The view egui should sample.
@@ -1160,6 +1315,24 @@ impl ViewportRenderer {
         lighting: &Lighting,
         views: &[ViewSpec],
     ) {
+        self.render_views_with_markers(device, queue, frame, lighting, views, &[]);
+    }
+
+    /// Draws the frame once per view with depth-tested scene markers over the scene passes.
+    ///
+    /// The markers are projected and widened per view on the CPU, uploaded into one dynamic buffer
+    /// and drawn inside the same view pass after the solids, so they test the depth the opaque scene
+    /// wrote: a marker behind a body is hidden, while the kept 2D interaction layers stay egui paint
+    /// over the image.
+    pub fn render_views_with_markers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &SceneFrame,
+        lighting: &Lighting,
+        views: &[ViewSpec],
+        markers: &[Marker],
+    ) {
         let background = sanitize_color(frame.background);
         let clear = wgpu::Color {
             r: f64::from(background[0]),
@@ -1233,6 +1406,29 @@ impl ViewportRenderer {
         let shadow = ShadowKey::of(self.generation, lighting.key_direction);
         if needs_shadows && self.shadow.is_stale(&shadow) {
             self.shadow.update(device, queue, &shadow, light_space, (&self.camera_bind_group, 0), &self.drawables);
+        }
+
+        let (marker_vertices, marker_ranges) = marker_vertices(markers, views);
+        self.marker_count = u32::try_from(marker_vertices.len()).unwrap_or(u32::MAX);
+        if !marker_vertices.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&marker_vertices);
+            let needed = bytes.len() as u64;
+            let create = match self.marker_buffer.as_ref() {
+                Some(buffer) => buffer.size() < needed,
+                None => true,
+            };
+            if create {
+                let size = needed.max(1024).next_power_of_two();
+                self.marker_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Z3L scene markers"),
+                    size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = self.marker_buffer.as_ref() {
+                queue.write_buffer(buffer, 0, bytes);
+            }
         }
 
         let mut encoder =
@@ -1462,6 +1658,16 @@ impl ViewportRenderer {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_vertex_buffer(0, envelopes.vertex_buffer.slice(..));
                 pass.draw(0..envelopes.vertex_count, 0..1);
+            }
+
+            // Depth-tested scene markers come last: they test the depth the opaque scene wrote and
+            // write none, so a marker behind a body is hidden while a visible one draws.
+            if let (Some(buffer), Some(&(start, count))) = (self.marker_buffer.as_ref(), marker_ranges.get(view_index))
+                && count > 0
+            {
+                pass.set_pipeline(&self.marker_pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(start..start.saturating_add(count), 0..1);
             }
         }
         // Screen-space ambient occlusion runs only for views that drew opaque faces (Y80): one
@@ -4055,6 +4261,54 @@ mod tests {
         let mut validator =
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
         validator.validate(&module).expect("the AO shader validates");
+    }
+
+    #[test]
+    fn markers_become_screen_widened_depth_tested_quads_per_view() {
+        // X188: a marker is projected per view and widened in physical pixels, carrying the depth of
+        // its world endpoints; a behind-camera or other-view marker emits nothing.
+        let region = ViewRegion { x: 0, y: 0, width: 800, height: 600 };
+        let view = |region| ViewSpec {
+            camera: Camera::default(),
+            region,
+            shading: ShadingStyle::Shaded,
+            shadows: ContactShadows::default(),
+            decor_grid: None,
+            dof: None,
+            tone: ToneCurve::Filmic,
+        };
+        let views = [view(region)];
+        let color = [1.0, 0.5, 0.25, 1.0];
+        let mark = Marker::segment(DVec3::new(-100.0, 0.0, 0.0), DVec3::new(100.0, 0.0, 0.0), color, 4.0);
+        let (vertices, ranges) = marker_vertices(&[mark], &views);
+        assert_eq!(vertices.len(), 6, "one segment is two triangles");
+        assert_eq!(ranges, vec![(0, 6)]);
+        assert!(vertices.iter().all(|vertex| vertex.color == color));
+        assert!(vertices.iter().all(|vertex| vertex.clip_position.iter().all(|value| value.is_finite())));
+        // The quad is widened across the segment: vertical extents differ from zero.
+        let ys: Vec<f32> = vertices.iter().map(|vertex| vertex.clip_position[1]).collect();
+        let min = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min > 0.0, "the marker has screen width");
+
+        let other_view = mark.in_view(1);
+        let (hidden, ranges) = marker_vertices(&[other_view], &views);
+        assert!(hidden.is_empty() && ranges == vec![(0, 0)], "a marker of another view lays no vertex");
+
+        let point = Marker::point(DVec3::ZERO, color, 8.0);
+        let (vertices, _) = marker_vertices(&[point], &views);
+        assert_eq!(vertices.len(), 6, "a point is one screen-space quad");
+
+        let behind = Marker::segment(Camera::default().eye(), Camera::default().eye(), color, 4.0);
+        let (vertices, _) = marker_vertices(&[behind], &views);
+        assert!(vertices.is_empty(), "a marker at the camera eye has no segment to draw");
+    }
+
+    #[test]
+    fn the_marker_pass_tests_depth_without_writing_it() {
+        let state = line_depth_state();
+        assert_eq!(state.depth_write_enabled, Some(false), "a marker never occludes the scene");
+        assert_eq!(state.depth_compare, Some(wgpu::CompareFunction::LessEqual), "but is hidden behind it");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Pos2, Rect, Stroke, Ui};
 use geom::{DMat4, DVec3, MeshData};
 use model::{ContactPlane, ContactPlaneId, Id, Placement, Project, Sight};
+use render::{Marker, MarkerShape};
 use scene::{Camera, Drawable};
 use ui::theme;
 use ui::{ContactArm, ContactTarget, Lang, Message};
@@ -397,20 +398,64 @@ impl ContactGizmo {
         Ok(None)
     }
 
-    /// Paints the plane or the host face the next click would commit.
+    /// The depth-tested fill and marker lines of the plane or host face the next click would commit.
+    ///
+    /// The fill is a source drawable uploaded through the plane pass and the outline, normal arrow
+    /// and tip are depth-tested scene markers, so geometry in front hides them. Only the ghost
+    /// preview stays screen-space (`paint`).
+    pub(crate) fn depth_overlays(
+        &self,
+        ui: &Ui,
+        project: &Project,
+        points_per_pixel: f32,
+    ) -> (Vec<Drawable>, Vec<Marker>) {
+        let Some(preview) = &self.preview else { return (Vec::new(), Vec::new()) };
+        let accent = theme::accent(ui);
+        let fill = theme::accent_fill(ui);
+        let stroke = theme::HELPER_STROKE * points_per_pixel;
+        let ink = marker_ink(accent);
+        let mut drawables = Vec::new();
+        let mut markers = Vec::new();
+        let corners = match preview {
+            ContactPreview::Plane { world_origin, world_normal } => plane_corners(*world_origin, *world_normal, 60.0),
+            ContactPreview::Host { point, normal, host, .. } => {
+                host_face_corners(project, *host, *point, *normal).or_else(|| plane_corners(*point, *normal, 40.0))
+            }
+            ContactPreview::Mate { .. } => None,
+        };
+        if let Some(corners) = corners {
+            if let Some(drawable) = fill_drawable(&corners, marker_ink(fill)) {
+                drawables.push(drawable);
+            }
+            for index in 0..corners.len() {
+                let Some(&from) = corners.get(index) else { continue };
+                let Some(&to) = corners.get((index + 1) % corners.len()) else { continue };
+                markers.push(Marker::segment(from, to, ink, stroke));
+            }
+            if let ContactPreview::Plane { world_origin, world_normal } = preview
+                && let Some(tip) =
+                    (*world_origin + *world_normal * 40.0).is_finite().then_some(*world_origin + *world_normal * 40.0)
+            {
+                markers.push(Marker::segment(*world_origin, tip, ink, stroke));
+                markers.push(Marker {
+                    shape: MarkerShape::Point { at: tip },
+                    color: ink,
+                    width_px: 6.0 * points_per_pixel,
+                    view: None,
+                });
+            }
+        }
+        (drawables, markers)
+    }
+
+    /// Paints the ghost preview over the viewport image; the contact plane and host face themselves
+    /// are depth-tested scene geometry in [`ContactGizmo::depth_overlays`].
     pub(crate) fn paint(&self, ui: &Ui, rect: Rect, camera: Camera, project: &Project) {
         let Some(preview) = &self.preview else { return };
         match preview {
-            ContactPreview::Plane { world_origin, world_normal } => {
-                paint_plane(ui, rect, camera, *world_origin, *world_normal);
-            }
-            ContactPreview::Host { node, host, point, normal, from_world, to_world } => {
-                paint_world_face(ui, rect, camera, project, *host, *point, *normal);
-                paint_ghost(ui, rect, camera, project, *node, *from_world, *to_world);
-            }
-            ContactPreview::Mate { node, from_world, to_world, .. } => {
-                // The two planes are depth-tested source geometry in the plane pass; the ghost
-                // carries the aligned piece before the one confirm (U217).
+            ContactPreview::Plane { .. } => {}
+            ContactPreview::Host { node, from_world, to_world, .. }
+            | ContactPreview::Mate { node, from_world, to_world, .. } => {
                 paint_ghost(ui, rect, camera, project, *node, *from_world, *to_world);
             }
         }
@@ -644,77 +689,65 @@ fn plane_corners(origin: DVec3, normal: DVec3, reach: f64) -> Option<[DVec3; 4]>
     ])
 }
 
-/// Paints the plane a contact-plane click would write: the quad of its plane and its outward normal.
-fn paint_plane(ui: &Ui, rect: Rect, camera: Camera, origin: DVec3, normal: DVec3) {
-    let painter = ui.painter_at(rect);
-    let ink = theme::accent(ui);
-    let fill = theme::accent_fill(ui);
-    let stroke = Stroke::new(theme::HELPER_STROKE, ink);
-    if let Some(corners) = plane_corners(origin, normal, 60.0) {
-        let screen: Option<Vec<Pos2>> = corners.into_iter().map(|point| screen_point(camera, rect, point)).collect();
-        if let Some(points) = screen {
-            painter.add(egui::Shape::convex_polygon(points, fill, stroke));
-        }
-        if let Some(tip) = screen_point(camera, rect, origin + normal * 40.0)
-            && let Some(home) = screen_point(camera, rect, origin)
-        {
-            painter.line_segment([home, tip], stroke);
-            painter.circle_filled(tip, 3.0, ink);
-        }
+/// Converts an egui colour to the straight gamma ink a drawable or marker uses.
+fn marker_ink(color: egui::Color32) -> [f32; 4] {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0]
+}
+
+/// A depth-tested source quad of the contact preview's fill, from world-space corners.
+fn fill_drawable(corners: &[DVec3], color: [f32; 4]) -> Option<Drawable> {
+    if corners.len() < 3 {
+        return None;
     }
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for index in 1..corners.len().saturating_sub(1) {
+        let a = corners[0];
+        let b = corners[index];
+        let c = corners[index + 1];
+        let normal = (b - a).cross(c - a).try_normalize().unwrap_or(DVec3::Z);
+        let base = positions.len() as u32;
+        for point in [a, b, c] {
+            positions.push([point.x as f32, point.y as f32, point.z as f32]);
+            normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 1]);
+    }
+    let synthetic = Id::new(u64::MAX)?;
+    let mesh = Arc::new(MeshData { positions, normals, indices });
+    Some(Drawable::new(synthetic, mesh, DMat4::IDENTITY, color).as_source())
+}
+
+/// The four world corners of the host face containing `point` with outward `normal`.
+fn host_face_corners(project: &Project, host: Id, _point: DVec3, normal: DVec3) -> Option<[DVec3; 4]> {
+    let (world, (min, max)) = project.world_placement(host).zip(project.bounds_local(host))?;
+    let local_normal = world.rotation().conjugate() * normal;
+    let axis = [0usize, 1, 2].into_iter().max_by(|a, b| local_normal[*a].abs().total_cmp(&local_normal[*b].abs()))?;
+    let positive = local_normal[axis] >= 0.0;
+    let fixed = if positive { max[axis] } else { min[axis] };
+    let others: Vec<usize> = (0..3).filter(|index| *index != axis).collect();
+    let first = *others.first()?;
+    let second = *others.get(1)?;
+    let corner = |a: f64, b: f64| {
+        let mut local = min;
+        local[axis] = fixed;
+        local[first] = a;
+        local[second] = b;
+        world.transform_point(local)
+    };
+    Some([
+        corner(min[first], min[second]),
+        corner(max[first], min[second]),
+        corner(max[first], max[second]),
+        corner(min[first], max[second]),
+    ])
 }
 
 /// The twelve edges of a box over eight local corners.
 const EDGES: [(usize, usize); 12] =
     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
-
-/// Paints the host face under the pointer as the plane a click will attach to.
-pub(crate) fn paint_world_face(
-    ui: &Ui,
-    rect: Rect,
-    camera: Camera,
-    project: &Project,
-    host: Id,
-    point: DVec3,
-    normal: DVec3,
-) {
-    let painter = ui.painter_at(rect);
-    let ink = theme::accent(ui);
-    let fill = theme::accent_fill(ui);
-    let stroke = Stroke::new(theme::HELPER_STROKE, ink);
-    let corners = project
-        .world_placement(host)
-        .zip(project.bounds_local(host))
-        .and_then(|(world, (min, max))| {
-            let local_normal = world.rotation().conjugate() * normal;
-            let axis =
-                [0usize, 1, 2].into_iter().max_by(|a, b| local_normal[*a].abs().total_cmp(&local_normal[*b].abs()))?;
-            let positive = local_normal[axis] >= 0.0;
-            let fixed = if positive { max[axis] } else { min[axis] };
-            let others: Vec<usize> = (0..3).filter(|index| *index != axis).collect();
-            let first = *others.first()?;
-            let second = *others.get(1)?;
-            let corner = |a: f64, b: f64| {
-                let mut local = min;
-                local[axis] = fixed;
-                local[first] = a;
-                local[second] = b;
-                world.transform_point(local)
-            };
-            Some([
-                corner(min[first], min[second]),
-                corner(max[first], min[second]),
-                corner(max[first], max[second]),
-                corner(min[first], max[second]),
-            ])
-        })
-        .or_else(|| plane_corners(point, normal, 40.0));
-    let Some(corners) = corners else { return };
-    let screen: Option<Vec<Pos2>> = corners.into_iter().map(|corner| screen_point(camera, rect, corner)).collect();
-    if let Some(points) = screen {
-        painter.add(egui::Shape::convex_polygon(points, fill, stroke));
-    }
-}
 
 /// Paints the ghost box of the item at the placement the attach click would write.
 fn paint_ghost(

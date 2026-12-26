@@ -11246,6 +11246,50 @@ fn a_selected_camera_gets_the_selection_halo_and_its_wireframe_stays_drawn() {
 }
 
 #[test]
+fn a_light_glyph_is_depth_tested_frame_geometry_and_takes_the_selection_ink() {
+    // X188: an authored light draws its star and arrow as frame polylines, not a screen-space icon,
+    // and selecting the light highlights those chains in the selection ink.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let light = project
+        .add_light(
+            root,
+            "Key",
+            model::Placement::new(geom::DVec3::new(100.0, 50.0, 300.0), geom::DQuat::IDENTITY).expect("placement"),
+            model::LightSpec::sun([1.0; 3], 1.0),
+        )
+        .expect("a light");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-light-glyph", session);
+    harness.settle();
+    let chains = |document: &crate::document::Document| -> Vec<scene::Polyline> {
+        document.frame().polylines().iter().filter(|line| line.id == light).cloned().collect()
+    };
+    let glyph = chains(harness.app.tabs.active());
+    assert!(glyph.len() > 1, "the star and dashed arrow are frame polylines");
+    assert!(
+        glyph.iter().all(|line| line.color == Some(crate::scene_build::LIGHT_GLYPH_COLOR)),
+        "the glyph wears the light ink before selection"
+    );
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![light]);
+    harness.settle();
+    let highlighted = harness.app.tabs.active().highlighted_chains();
+    assert!(!highlighted.is_empty(), "the selected light highlights its glyph chains");
+    assert!(highlighted.iter().all(|line| line.id == light));
+    assert!(
+        highlighted.iter().all(|line| line.color == Some(scene::SELECTION_LINE_COLOR)),
+        "the glyph takes the selection ink"
+    );
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(
+        chains(harness.app.tabs.active()).iter().all(|line| line.color == Some(crate::scene_build::LIGHT_GLYPH_COLOR)),
+        "clearing the selection restores the light ink"
+    );
+}
+
+#[test]
 fn focusing_the_still_life_spheres_reaches_its_lens_and_a_free_render_camera() {
     // U232: reproduce on the still life. Picking the glass ball (sphere 2) and the brass ball
     // (sphere 1) writes two different focal depths, the frame camera carries the new focus, and a

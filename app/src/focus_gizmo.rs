@@ -20,11 +20,11 @@
 //! shared frame ray cast and clamp the derived depth to the camera lens range before the shell
 //! dispatches the lens command.
 
-use eframe::egui::{self, FontId, Pos2, Rect, Response, Stroke, Ui, Vec2};
-use egui::StrokeKind;
+use eframe::egui::{self, FontId, Pos2, Rect, Response, Ui, Vec2};
 use engine::EditScope;
 use geom::DVec3;
 use model::{CameraLens, Id, Project};
+use render::{Marker, MarkerShape};
 use scene::{Camera, Ray, SceneFrame};
 use text::Message;
 use ui::{language, theme};
@@ -436,7 +436,129 @@ pub(crate) fn overlay(
     Some(FocusOverlay { camera: target.camera, target: target_point, target_screen, distance, handle, eye: aim.eye() })
 }
 
-/// Paints the focus marker, the optional aim-target ring and its readable distance.
+/// Converts an egui colour to the straight gamma ink a depth-tested marker draws with.
+fn marker_ink(color: egui::Color32) -> [f32; 4] {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0]
+}
+
+/// The depth-tested scene markers of the focus overlay for one view.
+///
+/// The aim cube, reticle, eye ray and look-through ring are 3D scene marks now: each screen-space
+/// point is unprojected onto the plane through the focus target facing the view, so the renderer
+/// draws and depth-tests them and a body in front hides them. The readable distance stays egui text
+/// (`paint`).
+#[allow(clippy::too_many_arguments, reason = "one overlay's view, paints, pointer state and render scale")]
+pub(crate) fn markers(
+    ui: &Ui,
+    project: &Project,
+    target: Option<FocusTarget>,
+    camera: Camera,
+    viewport: Rect,
+    hovered: bool,
+    marker_visible: bool,
+    target_hovered: bool,
+    target_pointer: Option<Pos2>,
+    points_per_pixel: f32,
+    view_index: u8,
+) -> Vec<Marker> {
+    let Some(target) = target else { return Vec::new() };
+    if !marker_visible {
+        return Vec::new();
+    }
+    let Some(overlay) = overlay(project, Some(target), camera, viewport) else { return Vec::new() };
+    let accent = theme::accent(ui);
+    let stroke_width = if hovered { 2.0 } else { 1.5 } * points_per_pixel;
+    let at = overlay.target_screen;
+    let anchor = overlay.target;
+    let to_world = |point: Pos2| plane_point(point, viewport, camera, anchor, camera.forward());
+    let mut markers = Vec::new();
+    let segment = |from: Pos2, to: Pos2, color: egui::Color32, width: f32| -> Option<Marker> {
+        let (from, to) = (to_world(from)?, to_world(to)?);
+        Some(Marker::segment(from, to, marker_ink(color), width).in_view(view_index))
+    };
+    macro_rules! push_segment {
+        ($from:expr, $to:expr, $color:expr, $width:expr $(,)?) => {
+            if let Some(marker) = segment($from, $to, $color, $width) {
+                markers.push(marker);
+            }
+        };
+    }
+    if !target.look_through && (overlay.eye - anchor).length() > 1.0e-6 {
+        markers.push(
+            Marker::segment(overlay.eye, anchor, marker_ink(theme::at_opacity(accent, 160)), 1.5 * points_per_pixel)
+                .in_view(view_index),
+        );
+    }
+    let stroke = accent;
+    push_segment!(
+        egui::pos2(at.x - RETICLE_HALF, at.y),
+        egui::pos2(at.x - HANDLE_HALF - 2.0, at.y),
+        stroke,
+        stroke_width,
+    );
+    push_segment!(
+        egui::pos2(at.x + HANDLE_HALF + 2.0, at.y),
+        egui::pos2(at.x + RETICLE_HALF, at.y),
+        stroke,
+        stroke_width,
+    );
+    push_segment!(
+        egui::pos2(at.x, at.y - RETICLE_HALF),
+        egui::pos2(at.x, at.y - HANDLE_HALF - 2.0),
+        stroke,
+        stroke_width,
+    );
+    push_segment!(
+        egui::pos2(at.x, at.y + HANDLE_HALF + 2.0),
+        egui::pos2(at.x, at.y + RETICLE_HALF),
+        stroke,
+        stroke_width,
+    );
+    let fill = theme::at_opacity(accent, if hovered { 60 } else { 32 });
+    markers.push(Marker {
+        shape: MarkerShape::Point { at: anchor },
+        color: marker_ink(fill),
+        width_px: overlay.handle.width() * points_per_pixel,
+        view: Some(view_index),
+    });
+    let corners = [
+        overlay.handle.left_top(),
+        overlay.handle.right_top(),
+        overlay.handle.right_bottom(),
+        overlay.handle.left_bottom(),
+    ];
+    for index in 0..4 {
+        push_segment!(corners[index], corners[(index + 1) % 4], accent, 2.0 * points_per_pixel);
+    }
+    if target.look_through {
+        let marker = target_pointer.unwrap_or(at);
+        let ring_color = accent;
+        let ring_width = if target_hovered || target_pointer.is_some() { 2.5 } else { 2.0 } * points_per_pixel;
+        let steps = 32;
+        for step in 0..steps {
+            let first = std::f32::consts::TAU * step as f32 / steps as f32;
+            let second = std::f32::consts::TAU * (step + 1) as f32 / steps as f32;
+            push_segment!(
+                egui::pos2(marker.x + first.cos() * TARGET_RING_RADIUS, marker.y + first.sin() * TARGET_RING_RADIUS),
+                egui::pos2(marker.x + second.cos() * TARGET_RING_RADIUS, marker.y + second.sin() * TARGET_RING_RADIUS),
+                ring_color,
+                ring_width,
+            );
+        }
+        for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let inner = egui::pos2(marker.x + dx * TARGET_RING_RADIUS, marker.y + dy * TARGET_RING_RADIUS);
+            let outer = egui::pos2(
+                marker.x + dx * (TARGET_RING_RADIUS + TARGET_TICK_HALF),
+                marker.y + dy * (TARGET_RING_RADIUS + TARGET_TICK_HALF),
+            );
+            push_segment!(inner, outer, accent, ring_width);
+        }
+    }
+    markers
+}
+
+/// Paints the focus distance label, the only part of the focus overlay that stays 2D chrome.
 ///
 /// `target_pointer` is where the aim-target ring sits (live drag or picked point); `None` draws it
 /// around the focus centre. `marker_visible` gates the whole marker: it paints nothing unless the
@@ -448,9 +570,7 @@ pub(crate) fn paint(
     target: Option<FocusTarget>,
     camera: Camera,
     viewport: Rect,
-    hovered: bool,
     marker_visible: bool,
-    target_hovered: bool,
     target_pointer: Option<Pos2>,
 ) -> Option<FocusOverlay> {
     let target = target?;
@@ -459,43 +579,9 @@ pub(crate) fn paint(
     }
     let overlay = overlay(project, Some(target), camera, viewport)?;
     let painter = ui.painter().with_clip_rect(viewport);
-    let accent = theme::accent(ui);
-    let stroke = Stroke::new(if hovered { 2.0 } else { 1.5 }, accent);
-    let at = overlay.target_screen;
-    // The free view draws the camera's eye ray as a visible line; in a look-through view the eye is
-    // the viewer, so the ray collapses to the reticle and no guide is drawn (U238).
-    if !target.look_through
-        && let Some(eye) = crate::gizmo_math::screen_point(camera, viewport, overlay.eye)
-        && (eye - at).length() > 1.0
-    {
-        painter.line_segment([eye, at], Stroke::new(1.5, theme::at_opacity(accent, 160)));
-    }
-    painter.line_segment([egui::pos2(at.x - RETICLE_HALF, at.y), egui::pos2(at.x - HANDLE_HALF - 2.0, at.y)], stroke);
-    painter.line_segment([egui::pos2(at.x + HANDLE_HALF + 2.0, at.y), egui::pos2(at.x + RETICLE_HALF, at.y)], stroke);
-    painter.line_segment([egui::pos2(at.x, at.y - RETICLE_HALF), egui::pos2(at.x, at.y - HANDLE_HALF - 2.0)], stroke);
-    painter.line_segment([egui::pos2(at.x, at.y + HANDLE_HALF + 2.0), egui::pos2(at.x, at.y + RETICLE_HALF)], stroke);
-    let fill = theme::at_opacity(accent, if hovered { 60 } else { 32 });
-    painter.rect_filled(overlay.handle, 2.0, fill);
-    painter.rect_stroke(overlay.handle, 2.0, Stroke::new(2.0, accent), StrokeKind::Inside);
-    if target.look_through {
-        let marker = target_pointer.unwrap_or(at);
-        let ring_stroke = Stroke::new(if target_hovered || target_pointer.is_some() { 2.5 } else { 2.0 }, accent);
-        painter.circle_stroke(marker, TARGET_RING_RADIUS, ring_stroke);
-        if target_pointer.is_some() || target_hovered {
-            painter.circle_filled(marker, TARGET_RING_RADIUS, theme::at_opacity(accent, 24));
-        }
-        for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let inner = egui::pos2(marker.x + dx * TARGET_RING_RADIUS, marker.y + dy * TARGET_RING_RADIUS);
-            let outer = egui::pos2(
-                marker.x + dx * (TARGET_RING_RADIUS + TARGET_TICK_HALF),
-                marker.y + dy * (TARGET_RING_RADIUS + TARGET_TICK_HALF),
-            );
-            painter.line_segment([inner, outer], ring_stroke);
-        }
-    }
     let lang = language(ui.ctx());
     let label = Message::FocusDistance.with(lang, [overlay.distance.to_string()]);
-    let anchor = if let Some(pointer) = target_pointer { pointer } else { at };
+    let anchor = if let Some(pointer) = target_pointer { pointer } else { overlay.target_screen };
     paint_label(&painter, viewport, anchor, &label, ui);
     Some(overlay)
 }
@@ -705,7 +791,7 @@ mod tests {
         ui::set_language(&ctx, text::Lang::En);
         let draw = |target| {
             let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-                let _ = paint(ui, &project, target, camera, viewport(), false, true, false, None);
+                let _ = paint(ui, &project, target, camera, viewport(), true, None);
             });
             let words = crate::test_support::drawn_text(&output.shapes);
             output.textures_delta.clear();
@@ -715,8 +801,7 @@ mod tests {
         // A hidden marker paints neither the marker nor its label.
         let mut hidden_marker = false;
         let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            hidden_marker =
-                paint(ui, &project, Some(look_through), camera, viewport(), false, false, false, None).is_some();
+            hidden_marker = paint(ui, &project, Some(look_through), camera, viewport(), false, None).is_some();
         });
         let hidden = crate::test_support::drawn_text(&output.shapes);
         output.textures_delta.clear();
@@ -750,7 +835,7 @@ mod tests {
         ui::set_language(&ctx, text::Lang::En);
         let mut painted = None;
         let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            painted = paint(ui, &project, Some(target), view_camera, viewport(), false, true, false, None);
+            painted = paint(ui, &project, Some(target), view_camera, viewport(), true, None);
         });
         let words = crate::test_support::drawn_text(&output.shapes);
         output.textures_delta.clear();
@@ -1384,31 +1469,30 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         ui::set_language(&ctx, text::Lang::En);
+        let mut drawn_markers = Vec::new();
         let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            let _ = paint(ui, &project, Some(target), camera, viewport(), false, true, false, None);
+            drawn_markers = markers(ui, &project, Some(target), camera, viewport(), false, true, false, None, 1.0, 0);
         });
-        fn walk(shape: &egui::Shape, out: &mut Vec<[(egui::Pos2, egui::Pos2); 1]>) {
-            match shape {
-                egui::Shape::LineSegment { points, .. } => out.push([(points[0], points[1])]),
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        walk(shape, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut segments = Vec::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut segments);
-        }
         output.textures_delta.clear();
         // Ignore the selected-camera ring's own top tick just above the reticle; a guide from the
         // camera badge to the cube would reach well above the ring (U238, U242).
         let ring_top = at.y - TARGET_RING_RADIUS - TARGET_TICK_HALF - 0.5;
+        let mut segments = Vec::new();
+        for marker in drawn_markers {
+            match marker.shape {
+                MarkerShape::Segment { from, to } => {
+                    if let (Some(a), Some(b)) = (
+                        crate::gizmo_math::screen_point(camera, viewport(), from),
+                        crate::gizmo_math::screen_point(camera, viewport(), to),
+                    ) {
+                        segments.push((a, b));
+                    }
+                }
+                MarkerShape::Point { .. } => {}
+            }
+        }
         let guide = segments
             .iter()
-            .flatten()
             .any(|(a, b)| (a.x - at.x).abs() < 0.5 && (b.x - at.x).abs() < 0.5 && a.y.max(b.y) < ring_top);
         assert!(!guide, "the look-through reticle draws no dashed guide above the cube (U238)");
     }

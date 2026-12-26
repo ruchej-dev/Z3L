@@ -474,9 +474,17 @@ impl Target {
         }
     }
 
-    /// One pass per view into this target, in the order the layout tiles them.
-    fn render(&mut self, scene: &SceneFrame, lighting: &Lighting, views: &[ViewSpec]) {
-        self.renderer.render_views(&self.render_state.device, &self.render_state.queue, scene, lighting, views);
+    /// One pass per view into this target, in the order the layout tiles them, with depth-tested
+    /// scene markers drawn over the scene passes.
+    fn render(&mut self, scene: &SceneFrame, lighting: &Lighting, views: &[ViewSpec], markers: &[render::Marker]) {
+        self.renderer.render_views_with_markers(
+            &self.render_state.device,
+            &self.render_state.queue,
+            scene,
+            lighting,
+            views,
+            markers,
+        );
     }
 
     /// Hands the texture back to the window's renderer, so a closed document leaves no target behind.
@@ -812,6 +820,10 @@ pub(crate) struct Document {
     /// No field owns it — the pitch is what the count and the two airs add up to, not an input — so
     /// it is drawn as a thin run in the quiet ink, coaxially with the two measured airs (X135).
     pitch_dimension: Option<(egui::Pos2, egui::Pos2, String)>,
+    /// The world endpoints of the pitch run, for its depth-tested marker.
+    pitch_points: Option<(DVec3, DVec3)>,
+    /// World capture lines drawn this frame as depth-tested markers, with their gamma ink.
+    capture_segments: Vec<(DVec3, DVec3, [f32; 4])>,
     /// The context menu a right click opened over the scene, and what it is about (U92).
     ///
     /// It is view state of this document: the menu closes when the pointer picks outside it, when
@@ -1224,6 +1236,8 @@ impl Document {
             distance_plates: [None; 2],
             dimensions: Vec::new(),
             pitch_dimension: None,
+            pitch_points: None,
+            capture_segments: Vec::new(),
             count_plate_rect: None,
             count_plate_wanted: None,
             tool_card_anchor: None,
@@ -3963,11 +3977,12 @@ impl Document {
             if open_product == Some(node) {
                 continue;
             }
-            // A camera draws as a line chain, not a solid, so geometry_ids_under leaves it out; the
-            // selection still marks its wireframe and adds its chains to the screen-space halo (U232).
+            // A camera and a light draw as line chains, not solids, so geometry_ids_under leaves
+            // them out; the selection still marks their chains (U232, X188).
             if self.session.project().camera(node).is_some() {
                 geometry.push(node);
             }
+            geometry.extend(self.session.project().light_ids_under(node).unwrap_or_default());
             geometry.extend(self.session.project().geometry_ids_under(node).unwrap_or_default());
         }
         // The base is marked whether or not it is still selected: a click on the tool replaces the
@@ -4836,7 +4851,13 @@ impl Document {
             // The gap under the hand is the one lit, as the move measures it: a pointer elsewhere
             // leaves the run dim, so two numbers never shout over the model (N26).
             let lit = pointer.is_some_and(|pointer| distance_to_run(pointer, face_screen, wall_screen) <= GAP_REACH);
-            self.dimensions.push(Dimension { from: face_screen, to: wall_screen, lit });
+            self.dimensions.push(Dimension {
+                from: face_screen,
+                to: wall_screen,
+                world_from: face,
+                world_to: wall_point,
+                lit,
+            });
             placements.push(FieldPlacement { side, position: middle_screen });
         }
         placements
@@ -5108,6 +5129,7 @@ impl Document {
         // is what the count and the two airs add up to — so it draws as a thin quiet run with its
         // number, coaxially with the two airs the maker can type (X135).
         self.pitch_dimension = None;
+        self.pitch_points = None;
         if let Ok(plan) = &plan
             && plan.count > 1
             && plan.gap >= 0.5
@@ -5138,11 +5160,11 @@ impl Document {
             let nearest = ((at - plan.start - anchor.size_mm.z - plan.gap * 0.5) / plan.pitch)
                 .round()
                 .clamp(0.0, (plan.count - 2) as f64);
-            let from = first_low + axis_world * (nearest * plan.pitch + anchor.size_mm.z);
-            let to = first_low + axis_world * ((nearest + 1.0) * plan.pitch);
+            let from_world = first_low + axis_world * (nearest * plan.pitch + anchor.size_mm.z);
+            let to_world = first_low + axis_world * ((nearest + 1.0) * plan.pitch);
             if let (Some(from), Some(to)) = (
-                gizmo_math::screen_point(self.scene.camera, rect, from),
-                gizmo_math::screen_point(self.scene.camera, rect, to),
+                gizmo_math::screen_point(self.scene.camera, rect, from_world),
+                gizmo_math::screen_point(self.scene.camera, rect, to_world),
             ) {
                 // Whole millimetres through `units`, and the number alone: the scene carries no unit,
                 // the inspector writes it out beside the same value.
@@ -5151,6 +5173,7 @@ impl Document {
                     .unwrap_or_default();
                 let pitch = pitch.strip_suffix(" mm").unwrap_or(&pitch).to_owned();
                 self.pitch_dimension = Some((from, to, pitch));
+                self.pitch_points = Some((from_world, to_world));
             }
         }
         let placements = self.gap_fields(rect, Some(pointer), axis_world, [low_wall, high_wall], faces);
@@ -5810,21 +5833,21 @@ impl Document {
         measure.distances.sync(wall_low, wall_high, low, high);
         let low_face = measure.low_face + direction * delta;
         let high_face = measure.high_face + direction * delta;
-        // The snap moved the piece on its own, so it draws the surface the face landed on.
+        // The snap moved the piece on its own, so it draws the surface the face landed on as
+        // depth-tested scene markers.
         if let Some(capture) = capture {
             let centre = match capture.end {
                 model::SnapEnd::Low => low_face,
                 model::SnapEnd::High => high_face,
             };
-            paint_capture(
-                &ui.painter().with_clip_rect(rect),
-                self.scene.camera,
-                rect,
-                measure,
-                centre,
-                axis,
-                ui::theme::helper(ui),
-            );
+            let [r, g, b, a] = ui::theme::helper(ui).to_srgba_unmultiplied();
+            let ink = [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0];
+            let (first, second) = measure.frame.beside(axis);
+            let half = measure.size * 0.5;
+            for (unit, reach) in [(first, half.dot(first)), (second, half.dot(second))] {
+                let end = unit * (reach + CAPTURE_OVERHANG_MM);
+                self.capture_segments.push((centre - end, centre + end, ink));
+            }
         }
         // The walls stay where the start measurement found them; only the faces travel.
         let low_wall_point = measure.wall_low.map(|wall| measure.low_face + direction * (wall - measure.start_low));
@@ -5856,7 +5879,13 @@ impl Document {
             // The gap under the hand is the one lit; a pointer elsewhere in the room leaves the
             // dimension dim, so two numbers never shout over the model (N26).
             let lit = pointer.is_some_and(|pointer| distance_to_run(pointer, face_screen, wall_screen) <= GAP_REACH);
-            self.dimensions.push(Dimension { from: face_screen, to: wall_screen, lit });
+            self.dimensions.push(Dimension {
+                from: face_screen,
+                to: wall_screen,
+                world_from: face,
+                world_to: wall_point,
+                lit,
+            });
             placements.push(FieldPlacement { side, position: face_screen + (wall_screen - face_screen) * 0.5 });
         }
         // Both layouts of the move are the same one now (U128): the field sits in the middle of
@@ -7223,6 +7252,8 @@ impl Document {
         self.tool_card_rect = None;
         self.dimensions.clear();
         self.pitch_dimension = None;
+        self.pitch_points = None;
+        self.capture_segments.clear();
 
         // The viewport is the whole central area; the layout divides the scene rectangle into
         // views. Every view has its own camera and every border is draggable. A press on a border
@@ -8447,11 +8478,17 @@ impl Document {
         {
             planes.extend(styled_plane_overlay(self.session.project(), node, plane, style, inks));
         }
+        let (contact_fills, contact_markers) =
+            self.contact_gizmo.depth_overlays(ui, self.session.project(), points_per_pixel);
+        planes.extend(contact_fills);
+        planes.extend(self.mesh_selection_drawables());
         if let Some(target) = self.target.as_mut()
             && let Err(error) = target.planes(&planes)
         {
             self.last_error = Some(error);
         }
+        let mut markers = self.collect_markers(ui, &regions, points_per_pixel, &previewed);
+        markers.extend(contact_markers);
         //
         // The passes and the image are the only part of the frame that needs a GPU. A headless
         // application draws the window's own background in their place, so the scene rectangle, the
@@ -8464,7 +8501,7 @@ impl Document {
                     crate::scene_build::authored_lighting_with(self.session.project(), &previewed, self.editor.flags())
                         .unwrap_or_else(|| self.scene.lighting.clone())
                 };
-                target.render(&self.scene, &lighting, &views);
+                target.render(&self.scene, &lighting, &views, &markers);
                 ui.painter().with_clip_rect(area).image(
                     target.texture_id,
                     area,
@@ -8478,17 +8515,10 @@ impl Document {
         }
         self.paint_render_panes(ui, &regions, target_leaf, opacity);
         self.paint_view_camera_modes(ui, &regions, ui::language(ui.ctx()));
-        // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
-        // camera glyph or a selection outline lands where its own pass drew the model. A piece in
-        // hand takes its brackets with it: the overlay reads the drag's preview, as the renderer
-        // does, and not the placements the document still holds (X75).
-        let open_boxes = open_frame::OpenBoxes::collect(
-            &self.level_bounds,
-            self.editor.open_containers(),
-            self.scene.product_envelopes(),
-            self.preview(),
-        );
-        self.brackets.clear();
+        // The kept 2D interaction layers draw per view over the image: the camera passepartout
+        // frame, the render overlay plate and the readable focus distance label. Scene markers
+        // (light glyphs, brackets, selection outline, focus ring, dimension runs and mesh markers)
+        // are depth-tested in the render pass instead.
         for (leaf, view_rect) in &regions {
             if self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render) {
                 continue;
@@ -8499,19 +8529,12 @@ impl Document {
             let camera = self.leaf_camera_with_preview(*leaf, &previewed);
             // The camera this leaf looks through, if any: its render field is drawn as a frame.
             let look_through = self.layout.leaf(*leaf).and_then(|leaf| leaf.camera_mode().camera());
-            // Y69: the overlay plate sits inside the U213 frame, under its dashed border, the
-            // gizmos, the aim/focus handles and the selection overlays.
+            // Y69: the overlay plate sits inside the U213 frame, under its dashed border.
             self.paint_render_overlay_plate(ui, *leaf, *view_rect, look_through, ui::language(ui.ctx()));
-            // The brackets come first: they mark the level the next click works in, and a gizmo over
-            // them is a handle of the object that level holds (U89).
-            self.brackets.extend(open_frame::show(ui, *view_rect, camera, &open_boxes));
             scene_gizmo::paint(
                 ui,
                 self.session.project(),
-                self.editor.selected_nodes(),
-                &previewed,
-                self.editor.flags(),
-                scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
+                scene_gizmo::GizmoView { viewport: *view_rect, look_through },
             );
             let focus_target = self.focus_target(look_through);
             let marker_visible = self.focus_marker_visible(focus_target);
@@ -8521,23 +8544,11 @@ impl Document {
                 focus_target,
                 camera,
                 *view_rect,
-                active && self.focus_gizmo.hovered(),
                 active && marker_visible,
-                active && self.focus_gizmo.target_hovered(),
                 active.then(|| self.focus_gizmo.target_pointer()).flatten(),
             );
-            // A drilling's picture is the frame's own: its axis and its bores are chains of the
-            // depth-tested line pass, built with the scene and drawn in one call, so the shell paints
-            // none of it (I4). The line a maker is dragging follows the same preview the drawables do,
-            // because its id travels with theirs (`gizmo_math::Target::drawables`).
-            if active {
-                self.paint_mesh_selection(ui, *view_rect);
-                self.paint_selection_outline(ui, *view_rect);
-            }
         }
-        // The measured gaps are drawn here and not where they were measured: the viewport is an
-        // image painted above everything `update_fill` did, so a run drawn there would be covered by
-        // the model it measures (U128).
+        // The pitch reading is a label over its depth-tested run.
         self.paint_dimensions(ui, rect);
         self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
         // A contact face under a move or turn is shown by its depth-tested plane geometry in the
@@ -9816,32 +9827,11 @@ impl Document {
         }
     }
 
-    /// Paints the dimension runs the frame measured, over the model they measure.
-    ///
-    /// One ink for every run — the guide's amber — and one width; the run under the hand is drawn
-    /// lit and the other recedes by one tone of the same ink (N26, U128).
+    /// Paints the pitch reading's number; the dimension runs and ticks are depth-tested scene
+    /// markers now, and the gap numbers are drawn by the distance fields.
     fn paint_dimensions(&self, ui: &egui::Ui, rect: egui::Rect) {
-        if self.dimensions.is_empty() {
-            return;
-        }
-        let painter = ui.painter().with_clip_rect(rect);
-        let ink = ui::theme::helper(ui);
-        for dimension in &self.dimensions {
-            let run = if dimension.lit { ink } else { ink.gamma_multiply(GAP_DIM) };
-            paint_dimension(&painter, dimension.from, dimension.to, run);
-        }
-        // The row's pitch is a reading, not an input: a thin run in the quiet ink with its number on
-        // it, so the two airs the maker can type stay the loud ones (X135).
         if let Some((from, to, text)) = &self.pitch_dimension {
-            let quiet = theme::text_dim(ui);
-            painter.line_segment([*from, *to], egui::Stroke::new(PITCH_LINE_WIDTH, quiet));
-            for end in [*from, *to] {
-                let across = (*to - *from).normalized();
-                let across = egui::vec2(-across.y, across.x) * GAP_TICK_HALF * 0.7;
-                painter.line_segment([end - across, end + across], egui::Stroke::new(PITCH_LINE_WIDTH, quiet));
-            }
-            // The number stands off the run, to the side the hand is not on: the count plate rides at
-            // the pointer's lower right, so a pitch label on the left or above never covers it.
+            let painter = ui.painter().with_clip_rect(rect);
             let along = (*to - *from).normalized();
             let across = if along.x.abs() >= along.y.abs() { egui::vec2(0.0, -1.0) } else { egui::vec2(-1.0, 0.0) };
             let middle = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
@@ -9882,124 +9872,273 @@ impl Document {
         }
     }
 
-    /// Paints the selected sub-object elements over the viewport image.
+    /// Builds the depth-tested scene markers of this frame for every split view.
     ///
-    /// Markers and face fills are drawn by the egui painter, so sub-object mode needs no renderer
-    /// change and leaves the uploaded scene untouched. In vertex mode every vertex is shown with
-    /// the selected ones highlighted; in face mode only the selected faces are tinted.
-    fn paint_mesh_selection(&self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let Some(edit) = self.editor.mesh_edit() else {
-            return;
-        };
-        let Some((placement, mesh)) = mesh_pick::vertex_frame(self.session.project(), edit.object()) else {
-            return;
-        };
-        let preview = self.vertex_gizmo.preview();
-        let painter = ui.painter().with_clip_rect(rect);
-        match edit.element() {
-            MeshElement::Vertex => {
-                let selected: HashSet<u32> = edit.vertices().iter().copied().collect();
-                for (index, local) in mesh.positions().iter().enumerate() {
-                    let Ok(vertex) = u32::try_from(index) else {
-                        continue;
-                    };
-                    // A marker follows the preview during a drag, so the dots stay inside the moved
-                    // mesh instead of lagging at the old positions until the release.
-                    let local = preview.as_ref().and_then(|preview| preview.moved(vertex, *local)).unwrap_or(*local);
-                    let world = mesh_pick::to_world(placement, local);
-                    let Some(position) = gizmo_math::screen_point(self.scene.camera, rect, world) else {
-                        continue;
-                    };
-                    let is_selected = selected.contains(&vertex);
-                    let radius = if is_selected { MESH_VERTEX_RADIUS + 1.0 } else { MESH_VERTEX_RADIUS };
-                    let color = if is_selected { gizmo_math::ACTIVE_COLOR } else { MESH_VERTEX_COLOR };
-                    painter.circle_filled(position, radius, color);
-                    painter.circle_stroke(
-                        position,
-                        radius,
-                        egui::Stroke::new(1.0, egui::Color32::from_black_alpha(160)),
-                    );
-                }
-            }
-            MeshElement::Face => {
-                for face in edit.faces() {
-                    let Ok(index) = usize::try_from(*face) else {
-                        continue;
-                    };
-                    let Some(polygon) = mesh.faces().get(index) else {
-                        continue;
-                    };
-                    let mut points = Vec::with_capacity(polygon.len());
-                    let mut complete = true;
-                    for vertex in polygon {
-                        let Ok(vertex_index) = usize::try_from(*vertex) else {
-                            complete = false;
-                            break;
-                        };
-                        let Some(local) = mesh.positions().get(vertex_index) else {
-                            complete = false;
-                            break;
-                        };
-                        let local =
-                            preview.as_ref().and_then(|preview| preview.moved(*vertex, *local)).unwrap_or(*local);
-                        let world = mesh_pick::to_world(placement, local);
-                        let Some(position) = gizmo_math::screen_point(self.scene.camera, rect, world) else {
-                            complete = false;
-                            break;
-                        };
-                        points.push(position);
-                    }
-                    if !complete || points.len() < 3 {
-                        continue;
-                    }
-                    painter.add(egui::Shape::convex_polygon(
-                        points,
-                        MESH_FACE_FILL,
-                        egui::Stroke::new(1.5, gizmo_math::ACTIVE_COLOR),
-                    ));
-                }
-            }
+    /// Light glyphs, the camera figure and drilling lines are frame geometry; these are the view
+    /// marks that used to sit on top of the image: open-level brackets, the picked silhouettes and
+    /// chains, the focus marker, dimension runs, capture lines and mesh sub-object markers. The
+    /// renderer projects and widens them per view and tests them against the scene depth, so a
+    /// marker behind a body is hidden. The kept 2D interaction layers stay egui paint.
+    fn collect_markers(
+        &mut self,
+        ui: &egui::Ui,
+        regions: &[(crate::view_layout::LeafId, egui::Rect)],
+        points_per_pixel: f32,
+        previewed: &[(Id, Placement)],
+    ) -> Vec<render::Marker> {
+        use render::Marker;
+        let mut markers = Vec::new();
+        let helper = gamma_ink(ui::theme::helper(ui));
+        let selection_ink = self.selection.ink();
+        let underlay = gamma_ink(SELECTION_UNDERLAY);
+        let selection_width = self.selection.width() * points_per_pixel;
+        let underlay_width = self.selection.underlay_width() * points_per_pixel;
+        for (from, to, color) in self.capture_segments.drain(..) {
+            markers.push(Marker::segment(from, to, color, points_per_pixel));
         }
-    }
-
-    /// Paints the picked line chains over the viewport image as a screen-space outline.
-    ///
-    /// The renderer draws a chain as a one-pixel `LineList`, which wgpu cannot widen, so a picked
-    /// chain is repeated here: a dark underlay first, then the bright stroke. The drawables' picks
-    /// add their silhouettes the same way, so a box shows its outer contour rather than every form
-    /// edge (X168). The shapes come from the frame last uploaded, so a drag preview and its outline
-    /// agree — and so the stroke takes the ink the frame gave the shape, which is the base ink on an
-    /// armed boolean's target and the selection ink on every operand (X99).
-    fn paint_selection_outline(&self, ui: &mut egui::Ui, rect: egui::Rect) {
-        if self.selected_chains.is_empty() && self.selected_edges.is_empty() && self.selected_envelopes.is_empty() {
-            return;
-        }
-        let painter = ui.painter().with_clip_rect(rect);
-        let width = self.selection.width();
-        let underlay = self.selection.underlay_width();
         for chain in &self.selected_chains {
-            let ink = theme::scene_ink(chain.color.unwrap_or_else(|| self.selection.ink()));
-            for points in selection_outline(self.scene.camera, rect, std::slice::from_ref(chain)) {
-                painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
-                painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
-            }
-        }
-        for selected in &self.selected_edges {
-            let ink = theme::scene_ink(selected.color);
-            for points in selection_edges_outline(self.scene.camera, rect, std::slice::from_ref(selected)) {
-                painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
-                painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
-            }
+            let ink = chain.color.unwrap_or(selection_ink);
+            push_chain_markers(
+                &mut markers,
+                &chain.points,
+                chain.world_transform,
+                ink,
+                underlay,
+                selection_width,
+                underlay_width,
+            );
         }
         for envelope in &self.selected_envelopes {
-            let ink = theme::scene_ink(envelope.color);
             for line in &envelope.lines {
-                for points in project_polyline(self.scene.camera, rect, line, envelope.world_transform) {
-                    painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
-                    painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
+                push_chain_markers(
+                    &mut markers,
+                    line,
+                    envelope.world_transform,
+                    envelope.color,
+                    underlay,
+                    selection_width,
+                    underlay_width,
+                );
+            }
+        }
+        // Mesh vertices are world points; selected faces draw their fill as source geometry and
+        // their boundary lines as markers. A previewed drag moves both with the vertex preview.
+        if let Some(edit) = self.editor.mesh_edit()
+            && let Some((placement, mesh)) = mesh_pick::vertex_frame(self.session.project(), edit.object())
+        {
+            let preview = self.vertex_gizmo.preview();
+            match edit.element() {
+                MeshElement::Vertex => {
+                    let selected: HashSet<u32> = edit.vertices().iter().copied().collect();
+                    for (index, local) in mesh.positions().iter().enumerate() {
+                        let Ok(vertex) = u32::try_from(index) else { continue };
+                        let local =
+                            preview.as_ref().and_then(|preview| preview.moved(vertex, *local)).unwrap_or(*local);
+                        let world = mesh_pick::to_world(placement, local);
+                        let is_selected = selected.contains(&vertex);
+                        let radius = if is_selected { MESH_VERTEX_RADIUS + 1.0 } else { MESH_VERTEX_RADIUS };
+                        let color = if is_selected {
+                            gamma_ink(gizmo_math::ACTIVE_COLOR)
+                        } else {
+                            gamma_ink(MESH_VERTEX_COLOR)
+                        };
+                        markers.push(Marker {
+                            shape: render::MarkerShape::Point { at: world },
+                            color: gamma_ink(egui::Color32::from_black_alpha(160)),
+                            width_px: (radius * 2.0 + 2.0) * points_per_pixel,
+                            view: None,
+                        });
+                        markers.push(Marker {
+                            shape: render::MarkerShape::Point { at: world },
+                            color,
+                            width_px: radius * 2.0 * points_per_pixel,
+                            view: None,
+                        });
+                    }
+                }
+                MeshElement::Face => {
+                    let ink = gamma_ink(gizmo_math::ACTIVE_COLOR);
+                    let width = 1.5 * points_per_pixel;
+                    for face in edit.faces() {
+                        let Ok(index) = usize::try_from(*face) else { continue };
+                        let Some(polygon) = mesh.faces().get(index) else { continue };
+                        let mut points = Vec::with_capacity(polygon.len());
+                        for vertex in polygon {
+                            let Ok(vertex_index) = usize::try_from(*vertex) else { continue };
+                            let Some(local) = mesh.positions().get(vertex_index) else { continue };
+                            let local =
+                                preview.as_ref().and_then(|preview| preview.moved(*vertex, *local)).unwrap_or(*local);
+                            points.push(mesh_pick::to_world(placement, local));
+                        }
+                        for edge in 0..points.len() {
+                            let from = points[edge];
+                            let to = points[(edge + 1) % points.len()];
+                            if from.is_finite() && to.is_finite() {
+                                markers.push(Marker::segment(from, to, ink, width));
+                            }
+                        }
+                    }
                 }
             }
         }
+        // Open-level brackets per view, keeping their screen-space share and clamps.
+        let open_boxes = open_frame::OpenBoxes::collect(
+            &self.level_bounds,
+            self.editor.open_containers(),
+            self.scene.product_envelopes(),
+            self.preview(),
+        );
+        self.brackets.clear();
+        let bracket_width = ui::theme::HELPER_OPEN_STROKE * points_per_pixel;
+        let mut view_index = 0u8;
+        for (leaf, view_rect) in regions {
+            if self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render) {
+                continue;
+            }
+            let active = *leaf == self.layout.active();
+            let camera = self.leaf_camera_with_preview(*leaf, previewed);
+            self.brackets.extend(open_frame::brackets(camera, *view_rect, &open_boxes));
+            for (from, to) in open_frame::marker_segments(camera, *view_rect, &open_boxes) {
+                markers.push(render::Marker::segment(from, to, helper, bracket_width).in_view(view_index));
+            }
+            for selected in &self.selected_edges {
+                for (from, to) in selection_edges_world(camera, *view_rect, std::slice::from_ref(selected)) {
+                    markers.push(render::Marker::segment(from, to, underlay, underlay_width).in_view(view_index));
+                    markers
+                        .push(render::Marker::segment(from, to, selected.color, selection_width).in_view(view_index));
+                }
+            }
+            let look_through = self.layout.leaf(*leaf).and_then(|leaf| leaf.camera_mode().camera());
+            let focus_target = self.focus_target(look_through);
+            let marker_visible = self.focus_marker_visible(focus_target);
+            markers.extend(focus_gizmo::markers(
+                ui,
+                self.session.project(),
+                focus_target,
+                camera,
+                *view_rect,
+                active && self.focus_gizmo.hovered(),
+                active && marker_visible,
+                active && self.focus_gizmo.target_hovered(),
+                active.then(|| self.focus_gizmo.target_pointer()).flatten(),
+                points_per_pixel,
+                view_index,
+            ));
+            view_index = view_index.saturating_add(1);
+        }
+        // Dimension runs, arrowheads and ticks and the pitch run, in the active view's camera.
+        let camera = self.scene.camera;
+        let rect = regions
+            .iter()
+            .find(|(leaf, _)| *leaf == self.layout.active())
+            .map(|(_, rect)| *rect)
+            .or(self.scene_rect)
+            .unwrap_or_else(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)));
+        let base_helper = ui::theme::helper(ui);
+        let dim_width = GAP_LINE_WIDTH * points_per_pixel;
+        let tick_width = GAP_LINE_WIDTH * 0.6 * points_per_pixel;
+        let arrow_width = GAP_LINE_WIDTH * 0.8 * points_per_pixel;
+        for dimension in &self.dimensions {
+            let run = if dimension.lit { base_helper } else { base_helper.gamma_multiply(GAP_DIM) };
+            let ink = gamma_ink(run);
+            markers.push(render::Marker::segment(dimension.world_from, dimension.world_to, ink, dim_width));
+            let run_screen = dimension.to - dimension.from;
+            let length = run_screen.length();
+            if length > GAP_ARROW_LENGTH * 2.0 {
+                let along = run_screen / length;
+                let across = egui::vec2(-along.y, along.x) * GAP_ARROW_HALF_WIDTH;
+                let base = dimension.to - along * GAP_ARROW_LENGTH;
+                let tip = dimension.to;
+                let left = base + across;
+                let right = base - across;
+                for (a, b) in [(tip, left), (left, right), (right, tip)] {
+                    if let (Some(from), Some(to)) = (
+                        gizmo_math::plane_point(a, rect, camera, dimension.world_to, camera.forward()),
+                        gizmo_math::plane_point(b, rect, camera, dimension.world_to, camera.forward()),
+                    ) {
+                        markers.push(render::Marker::segment(from, to, ink, arrow_width));
+                    }
+                }
+            }
+            let tick = egui::vec2(-run_screen.y, run_screen.x).normalized() * GAP_TICK_HALF;
+            if run_screen.length_sq() > f32::EPSILON {
+                let start = dimension.from - tick;
+                let end = dimension.from + tick;
+                if let (Some(from), Some(to)) = (
+                    gizmo_math::plane_point(start, rect, camera, dimension.world_from, camera.forward()),
+                    gizmo_math::plane_point(end, rect, camera, dimension.world_from, camera.forward()),
+                ) {
+                    markers.push(render::Marker::segment(from, to, ink, tick_width));
+                }
+            }
+        }
+        let pitch_width = PITCH_LINE_WIDTH * points_per_pixel;
+        if let Some((from, to, _)) = &self.pitch_dimension
+            && let Some((world_from, world_to)) = self.pitch_points
+        {
+            let quiet = gamma_ink(theme::text_dim(ui));
+            markers.push(render::Marker::segment(world_from, world_to, quiet, pitch_width));
+            for (end, anchor) in [(from, world_from), (to, world_to)] {
+                let across = (*to - *from).normalized();
+                let across = egui::vec2(-across.y, across.x) * GAP_TICK_HALF * 0.7;
+                if let (Some(a), Some(b)) = (
+                    gizmo_math::plane_point(*end - across, rect, camera, anchor, camera.forward()),
+                    gizmo_math::plane_point(*end + across, rect, camera, anchor, camera.forward()),
+                ) {
+                    markers.push(render::Marker::segment(a, b, quiet, pitch_width * 0.7));
+                }
+            }
+        }
+        markers
+    }
+
+    /// The depth-tested source fills of the selected mesh faces (sub-object selection).
+    fn mesh_selection_drawables(&self) -> Vec<scene::Drawable> {
+        let Some(edit) = self.editor.mesh_edit() else {
+            return Vec::new();
+        };
+        let Some((placement, mesh)) = mesh_pick::vertex_frame(self.session.project(), edit.object()) else {
+            return Vec::new();
+        };
+        let preview = self.vertex_gizmo.preview();
+        let color = gamma_ink(MESH_FACE_FILL);
+        let mut drawables = Vec::new();
+        let Some(synthetic) = model::Id::new(u64::MAX) else { return Vec::new() };
+        for face in edit.faces() {
+            let Ok(index) = usize::try_from(*face) else { continue };
+            let Some(polygon) = mesh.faces().get(index) else { continue };
+            let mut points = Vec::with_capacity(polygon.len());
+            for vertex in polygon {
+                let Ok(vertex_index) = usize::try_from(*vertex) else { continue };
+                let Some(local) = mesh.positions().get(vertex_index) else { continue };
+                let local = preview.as_ref().and_then(|preview| preview.moved(*vertex, *local)).unwrap_or(*local);
+                points.push(mesh_pick::to_world(placement, local));
+            }
+            if points.len() < 3 {
+                continue;
+            }
+            let mut positions = Vec::new();
+            let mut normals = Vec::new();
+            let mut indices = Vec::new();
+            for i in 1..points.len() - 1 {
+                let a = points[0];
+                let b = points[i];
+                let c = points[i + 1];
+                let normal = (b - a).cross(c - a).try_normalize().unwrap_or(DVec3::Z);
+                let base = positions.len() as u32;
+                for point in [a, b, c] {
+                    positions.push([point.x as f32, point.y as f32, point.z as f32]);
+                    normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+                }
+                indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 1]);
+            }
+            if positions.is_empty() {
+                continue;
+            }
+            let mesh_data = Arc::new(MeshData { positions, normals, indices });
+            drawables.push(scene::Drawable::new(synthetic, mesh_data, DMat4::IDENTITY, color).as_source());
+        }
+        drawables
     }
 
     /// Creates the product frame the card describes and opens it.
@@ -10786,37 +10925,6 @@ fn captured_walls(measure: &MoveDistances, capture: Option<model::Capture>) -> (
     }
 }
 
-/// Draws the surface a snap landed the piece on, across the face that met it.
-///
-/// A coordinate plane has no neighbour to look at, so a drag that jumped to it would otherwise show
-/// only a number that moved on its own. The line lies in the captured surface and runs across the
-/// moved box, in the helper ink the other guide geometry uses (ADR 0146).
-fn paint_capture(
-    painter: &egui::Painter,
-    camera: Camera,
-    viewport: egui::Rect,
-    measure: &MoveDistances,
-    centre: geom::DVec3,
-    axis: gizmo_math::Axis,
-    ink: egui::Color32,
-) {
-    // The line lies across the moved body in the frame the drag runs in, so a turned piece's
-    // captured surface is drawn along its own face and not along a world axis (U152).
-    let (first, second) = measure.frame.beside(axis);
-    let half = measure.size * 0.5;
-    let stroke = egui::Stroke::new(1.0, ink);
-    for (unit, reach) in [(first, half.dot(first)), (second, half.dot(second))] {
-        let end = unit * (reach + CAPTURE_OVERHANG_MM);
-        let (Some(from), Some(to)) = (
-            gizmo_math::screen_point(camera, viewport, centre - end),
-            gizmo_math::screen_point(camera, viewport, centre + end),
-        ) else {
-            continue;
-        };
-        painter.line_segment([from, to], stroke);
-    }
-}
-
 /// One measured gap this frame: where its run starts and ends on screen, and whether the hand is on
 /// it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10825,34 +10933,12 @@ struct Dimension {
     from: egui::Pos2,
     /// The point on the mass that stops it, in screen points.
     to: egui::Pos2,
+    /// The world point on the part's own plane, for the depth-tested run marker.
+    world_from: DVec3,
+    /// The world point on the mass that stops it, for the depth-tested run marker.
+    world_to: DVec3,
     /// Whether the pointer is near enough for the run to be drawn lit (N26).
     lit: bool,
-}
-
-/// Draws one measured gap as a dimension: a wide run from the part's own plane to the mass that
-/// stops it, one solid head there and a tick across the tail.
-///
-/// The grammar is the drafting skill's, with one decision the owner took on 2026-11-24: the run
-/// starts on the face it measures *from* and points at the face it measures *to*, so a maker reads
-/// the direction of the number without a second head saying the same thing twice. The gap's field
-/// sits in the middle of the run; the ink is the guide amber the program draws its help in, dimmed
-/// by the caller while the hand is elsewhere, and a run too short to hold a head draws the line
-/// alone rather than a triangle through its own tail (N26, U128).
-fn paint_dimension(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, ink: egui::Color32) {
-    painter.line_segment([from, to], egui::Stroke::new(GAP_LINE_WIDTH, ink));
-    let run = to - from;
-    let length = run.length();
-    if length <= GAP_ARROW_LENGTH * 2.0 || length <= f32::EPSILON {
-        return;
-    }
-    let along = run / length;
-    let across = egui::vec2(-along.y, along.x) * GAP_ARROW_HALF_WIDTH;
-    let base = to - along * GAP_ARROW_LENGTH;
-    painter.add(egui::Shape::convex_polygon(vec![to, base + across, base - across], ink, egui::Stroke::NONE));
-    // The tick says where the measurement begins: the part's own face, which has no witness line of
-    // its own to hang on to.
-    let tick = egui::vec2(-along.y, along.x) * GAP_TICK_HALF;
-    painter.line_segment([from - tick, from + tick], egui::Stroke::new(GAP_LINE_WIDTH * 0.6, ink));
 }
 
 /// How far `point` lies from the segment `from..to`, in points.
@@ -10976,55 +11062,37 @@ fn is_under_any(project: &Project, mut node: Id, ancestors: &[Id]) -> bool {
     }
 }
 
-/// Projects the selected line chains into viewport-space polylines.
-///
-/// A chain is cut where a point falls behind the camera, so the overlay never draws a segment
-/// through the viewer; a chain with fewer than two projected points contributes nothing. The
-/// function reads only the stored points and world transforms, so a test can call it without a GPU.
-fn selection_outline(camera: Camera, viewport: egui::Rect, chains: &[Polyline]) -> Vec<Vec<egui::Pos2>> {
-    chains.iter().flat_map(|chain| project_polyline(camera, viewport, &chain.points, chain.world_transform)).collect()
+/// Converts an egui colour to straight gamma RGBA, the ink a marker or source drawable takes.
+fn gamma_ink(color: egui::Color32) -> [f32; 4] {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0]
 }
 
-/// Projects one world-space polyline into viewport-space runs, cut where a point falls behind the
-/// camera, so an overlay never draws a segment through the viewer.
-fn project_polyline(
-    camera: Camera,
-    viewport: egui::Rect,
+/// Pushes a world-space chain as an underlay and a bright marker stroke per segment.
+fn push_chain_markers(
+    markers: &mut Vec<render::Marker>,
     points: &[DVec3],
-    world_transform: DMat4,
-) -> Vec<Vec<egui::Pos2>> {
-    let mut outlines = Vec::new();
-    let mut current = Vec::with_capacity(points.len());
-    for point in points {
-        let world = world_transform.transform_point3(*point);
-        match gizmo_math::screen_point(camera, viewport, world) {
-            Some(position) => current.push(position),
-            None => {
-                if current.len() >= 2 {
-                    outlines.push(std::mem::take(&mut current));
-                } else {
-                    current.clear();
-                }
-            }
+    transform: DMat4,
+    ink: [f32; 4],
+    underlay: [f32; 4],
+    width: f32,
+    underlay_width: f32,
+) {
+    for pair in points.windows(2) {
+        let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
+        let from = transform.transform_point3(*a);
+        let to = transform.transform_point3(*b);
+        if !from.is_finite() || !to.is_finite() {
+            continue;
         }
+        markers.push(render::Marker::segment(from, to, underlay, underlay_width));
+        markers.push(render::Marker::segment(from, to, ink, width));
     }
-    if current.len() >= 2 {
-        outlines.push(current);
-    }
-    outlines
 }
 
-/// Projects the picked drawables' silhouettes into viewport-space segments, two points per
-/// edge.
-///
-/// A fold is part of the silhouette when its two faces lie on opposite sides of the view: the
-/// viewer vector is taken from the edge to the eye in a perspective view and along the view axis in
-/// an orthographic one, so a box shows its outer contour and never its twelve form edges (X168).
-/// A boundary edge belongs to the contour. An edge with an endpoint behind the camera is dropped,
-/// the way [`selection_outline`] cuts a chain; a non-finite transform or point contributes nothing.
-/// The function reads only the stored topology and transform, so a test can call it without a GPU
-/// and a drag preview and its outline agree.
-fn selection_edges_outline(camera: Camera, viewport: egui::Rect, selected: &[SelectedEdges]) -> Vec<Vec<egui::Pos2>> {
+/// World-space silhouette edges of picked drawables for one view, with edges behind the camera
+/// dropped exactly as the old screen projection dropped them.
+fn selection_edges_world(camera: Camera, viewport: egui::Rect, selected: &[SelectedEdges]) -> Vec<(DVec3, DVec3)> {
     let orthographic = matches!(camera.projection(), Projection::Orthographic { .. });
     let mut outlines = Vec::new();
     for picked in selected {
@@ -11053,15 +11121,71 @@ fn selection_edges_outline(camera: Camera, viewport: egui::Rect, selected: &[Sel
             }
             let start = picked.world_transform.transform_point3(edge.a);
             let end = picked.world_transform.transform_point3(edge.b);
-            let (Some(start), Some(end)) =
-                (gizmo_math::screen_point(camera, viewport, start), gizmo_math::screen_point(camera, viewport, end))
-            else {
+            if gizmo_math::screen_point(camera, viewport, start).is_none()
+                || gizmo_math::screen_point(camera, viewport, end).is_none()
+            {
                 continue;
-            };
-            outlines.push(vec![start, end]);
+            }
+            outlines.push((start, end));
         }
     }
     outlines
+}
+
+/// Projects the selected line chains into viewport-space polylines.
+#[cfg(test)]
+///
+/// A chain is cut where a point falls behind the camera, so the overlay never draws a segment
+/// through the viewer; a chain with fewer than two projected points contributes nothing. The
+/// function reads only the stored points and world transforms, so a test can call it without a GPU.
+fn selection_outline(camera: Camera, viewport: egui::Rect, chains: &[Polyline]) -> Vec<Vec<egui::Pos2>> {
+    chains.iter().flat_map(|chain| project_polyline(camera, viewport, &chain.points, chain.world_transform)).collect()
+}
+
+/// Projects one world-space polyline into viewport-space runs, cut where a point falls behind the
+/// camera, so an overlay never draws a segment through the viewer.
+#[cfg(test)]
+fn project_polyline(
+    camera: Camera,
+    viewport: egui::Rect,
+    points: &[DVec3],
+    world_transform: DMat4,
+) -> Vec<Vec<egui::Pos2>> {
+    let mut outlines = Vec::new();
+    let mut current = Vec::with_capacity(points.len());
+    for point in points {
+        let world = world_transform.transform_point3(*point);
+        match gizmo_math::screen_point(camera, viewport, world) {
+            Some(position) => current.push(position),
+            None => {
+                if current.len() >= 2 {
+                    outlines.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+            }
+        }
+    }
+    if current.len() >= 2 {
+        outlines.push(current);
+    }
+    outlines
+}
+
+/// Projects the picked drawables' silhouettes into viewport-space segments, two points per edge.
+///
+/// Headless tests read the same world silhouette the renderer marker pass draws.
+#[cfg(test)]
+fn selection_edges_outline(camera: Camera, viewport: egui::Rect, selected: &[SelectedEdges]) -> Vec<Vec<egui::Pos2>> {
+    selection_edges_world(camera, viewport, selected)
+        .into_iter()
+        .filter_map(|(from, to)| {
+            Some(vec![
+                gizmo_math::screen_point(camera, viewport, from)?,
+                gizmo_math::screen_point(camera, viewport, to)?,
+            ])
+        })
+        .collect()
 }
 
 /// A copy of the frame with one object's dragged vertices at their previewed positions.

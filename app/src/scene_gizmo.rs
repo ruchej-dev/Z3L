@@ -1,27 +1,23 @@
-//! Screen-space icons for authored lights.
+//! Picking and the render frame for authored scene objects.
 //!
-//! A light has no shaded mesh, so the viewport cannot pick it through a ray against a drawable.
-//! Instead it projects the node's world frame and paints a glyph that shows its kind and its
-//! direction: a star for a light and a dashed arrow for a sun. A click on the glyph returns the
-//! node id ([ADR 0036]). Picking stays in screen space and never touches the document.
+//! A light's glyph is depth-tested scene line geometry in the frame (`scene_build::light_wire`), so
+//! geometry in front hides it. Its screen projection is still computed here for the projected
+//! glyph hit-test: a click on the glyph returns the node id ([ADR 0036]), and the projection follows
+//! a previewed placement during a drag. Picking stays in screen space and never touches the document.
 //!
-//! An authored camera is a solid scene object now — a pyramid with a rectangular base and a shaded
-//! triangle on top showing its direction — so the viewport draws it depth-tested like any other
-//! body and the mesh ray picks it; it has no screen-space glyph.
+//! An authored camera is a solid scene object — a pyramid with a rectangular base and a flat up
+//! triangle — drawn depth-tested like any other body; the mesh ray picks it and it has no
+//! screen-space glyph.
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 
 use eframe::egui;
-use egui::{Color32, Pos2, Stroke, Ui, Vec2};
-use geom::DVec3;
-use model::{CameraSize, Id, LightKind, NodeQuery, Placement, Project, StructuralKind};
+use egui::{Pos2, Stroke, Ui};
+use model::{CameraSize, Id, NodeQuery, Placement, Project, StructuralKind};
 use scene::Camera;
 use ui::{ViewFlags, theme};
 
 use crate::gizmo_math::{distance_to_segment, screen_point};
-
-/// Length of a light glyph from its centre to its ray tips, in screen points.
-const ICON_SIZE_POINTS: f64 = 30.0;
 
 /// Radius around an icon centre that counts as a click, in points.
 const ICON_PICK_RADIUS: f32 = 10.0;
@@ -31,24 +27,6 @@ const EDGE_PICK_RADIUS: f32 = 4.0;
 
 /// Radius of a light circle, in points.
 const LIGHT_RADIUS: f32 = 5.0;
-
-/// Inner radius of a light ray, in points.
-const RAY_INNER: f32 = 8.0;
-
-/// Outer radius of a light ray, in points.
-const RAY_OUTER: f32 = 12.0;
-
-/// Length of a sun direction arrow, in points.
-const SUN_ARROW_LENGTH: f32 = 30.0;
-
-/// The fill colour of a light icon.
-const LIGHT_COLOR: Color32 = Color32::from_rgb(255, 198, 92);
-
-/// The outline of an unselected icon.
-const OUTLINE_COLOR: Color32 = Color32::from_gray(42);
-
-/// The outline and lines of a selected icon.
-const SELECTED_COLOR: Color32 = Color32::WHITE;
 
 /// One authored light projected into the viewport.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +83,7 @@ fn previewed_world(project: &Project, id: Id, previewed: &[(Id, Placement)]) -> 
         .or_else(|| project.world_placement(id))
 }
 
-/// Builds a light star and, for a sun, a dashed arrow along its travel direction.
+/// Projects a light's depth-tested world glyph into the screen space its pick test reads.
 fn light_icon(
     camera: Camera,
     viewport: egui::Rect,
@@ -115,54 +93,24 @@ fn light_icon(
     position: Pos2,
 ) -> Option<SceneIcon> {
     let light = project.light(id)?;
-    let mut segments = Vec::new();
-    for step in 0..8 {
-        let angle = std::f32::consts::TAU * step as f32 / 8.0;
-        let direction = Vec2::new(angle.cos(), angle.sin());
-        segments.push((position + direction * RAY_INNER, position + direction * RAY_OUTER));
-    }
-
-    let tip = match light.kind() {
-        // A sun and a window both emit along the node's local `-Z`, so both wear the same dashed
-        // arrow: a rectangle that turns under the hand has to say which way it faces, or its rotation
-        // is invisible (U162). A point light radiates everywhere and has no direction to show.
-        LightKind::Sun | LightKind::Area | LightKind::Spot => {
-            let travel = world.rotation() * -DVec3::Z;
-            let size = icon_world_size(camera, viewport, world.translation(), ICON_SIZE_POINTS);
-            screen_point(camera, viewport, world.translation() + travel * size).and_then(|end| {
-                let delta = end - position;
-                let length = delta.length();
-                if !length.is_finite() || length <= f32::EPSILON {
-                    return None;
-                }
-                let direction = delta / length;
-                let start = position + direction * (RAY_OUTER + 3.0);
-                let arrow_tip = position + direction * SUN_ARROW_LENGTH;
-                segments.extend(dashed(start, arrow_tip));
-                let perpendicular = Vec2::new(-direction.y, direction.x);
-                let base = arrow_tip - direction * 6.0;
-                segments.push((arrow_tip, base + perpendicular * 3.0));
-                segments.push((arrow_tip, base - perpendicular * 3.0));
-                Some(arrow_tip)
-            })
+    let transform = geom::DMat4::from_rotation_translation(world.rotation(), world.translation());
+    let (chains, tip_local) = crate::scene_build::light_wire(light.kind());
+    let mut segments = Vec::with_capacity(chains.len());
+    for chain in &chains {
+        let mut previous = None;
+        for point in chain {
+            let world = transform.transform_point3(*point);
+            let screen = screen_point(camera, viewport, world);
+            if let (Some(start), Some(end)) = (previous, screen) {
+                segments.push((start, end));
+            }
+            previous = screen;
         }
-        // A point light's glyph is its star alone: it radiates from a place and has no direction.
-        LightKind::Point => None,
-    };
-
+    }
+    let tip = tip_local
+        .map(|local| transform.transform_point3(local))
+        .and_then(|world| screen_point(camera, viewport, world));
     Some(SceneIcon { id, position, tip, circle: Some(LIGHT_RADIUS), segments })
-}
-
-/// A world size that projects to roughly `points` screen points at the node's depth.
-fn icon_world_size(camera: Camera, viewport: egui::Rect, origin: DVec3, points: f64) -> f64 {
-    let height = viewport.height().max(1.0) as f64;
-    match camera.projection() {
-        scene::Projection::Perspective { fov_y } => {
-            let distance = (origin - camera.eye()).length().max(1.0);
-            2.0 * distance * (fov_y * 0.5).tan() / height * points
-        }
-        scene::Projection::Orthographic { height: visible } => visible / height * points,
-    }
 }
 
 /// Splits a screen-space line into dashes.
@@ -269,25 +217,17 @@ fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) 
 pub(crate) struct GizmoView {
     /// The viewport rectangle, in viewport points.
     pub(crate) viewport: egui::Rect,
-    /// The camera the view draws with.
-    pub(crate) camera: Camera,
     /// The authored camera this view looks through, if any.
     pub(crate) look_through: Option<Id>,
 }
 
-/// Paints every light icon over the viewport image.
+/// Paints the view's 2D chrome over the viewport image.
 ///
-/// When the view looks through an authored camera, it also draws that camera's render field as a
-/// dashed frame (passepartout) marking the exact region the camera renders for its resolution,
-/// aspect and projection; the frame follows the camera live.
-pub(crate) fn paint(
-    ui: &Ui,
-    project: &Project,
-    selection: &[Id],
-    previewed: &[(Id, Placement)],
-    flags: &ViewFlags,
-    view: GizmoView,
-) {
+/// The light glyphs are depth-tested scene geometry now and paint nothing here. When the view looks
+/// through an authored camera, this paints that camera's render field as a dashed frame
+/// (passepartout) marking the exact region the camera renders for its resolution, aspect and
+/// projection; the frame follows the camera live.
+pub(crate) fn paint(ui: &Ui, project: &Project, view: GizmoView) {
     let painter = ui.painter().with_clip_rect(view.viewport);
     // The passepartout: the camera's own film frame, dashed, centred in the view. A view that is
     // not looking through an authored camera draws none.
@@ -296,20 +236,6 @@ pub(crate) fn paint(
         && let Some(frame) = camera_render_frame(view.viewport, camera_node.size())
     {
         paint_dashed_rect(&painter, frame, Stroke::new(1.0, theme::line(ui)));
-    }
-    for icon in icons(view.camera, view.viewport, project, previewed, flags) {
-        let selected = selection.contains(&icon.id);
-        let color = LIGHT_COLOR;
-        let outline = if selected { SELECTED_COLOR } else { OUTLINE_COLOR };
-        let width = if selected { 2.0 } else { 1.0 };
-        if let Some(radius) = icon.circle {
-            painter.circle_filled(icon.position, radius, color);
-            painter.circle_stroke(icon.position, radius, Stroke::new(width, outline));
-        }
-        for (start, end) in &icon.segments {
-            let line = if selected { SELECTED_COLOR } else { color };
-            painter.line_segment([*start, *end], Stroke::new(width, line));
-        }
     }
 }
 

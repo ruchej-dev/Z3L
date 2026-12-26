@@ -511,6 +511,26 @@ fn fs_line(fragment: LineIn) -> @location(0) vec4<f32> {
     return fragment.color;
 }
 
+// Depth-tested scene markers are projected and widened on the CPU, so the vertex carries a clip
+// position directly and the pipeline only tests it against the depth the opaque pass wrote.
+struct MarkerIn {
+    @location(0) clip_position: vec4<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs_marker(vertex: MarkerIn) -> LineOut {
+    var out: LineOut;
+    out.clip_position = vertex.clip_position;
+    out.color = vertex.color;
+    return out;
+}
+
+@fragment
+fn fs_marker(fragment: LineIn) -> @location(0) vec4<f32> {
+    return fragment.color;
+}
+
 // The ground shadow has three parts: the scene projected along the key light into a coverage mask,
 // one separable blur, and the floor plate that reads the result. None of them lights anything, so
 // none of them reads the point lights, and the strength and the colour arrive in one uniform.
