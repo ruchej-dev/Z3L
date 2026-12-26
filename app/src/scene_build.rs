@@ -905,6 +905,7 @@ fn authored_lighting_and_slots(
                 let color = light.color();
                 lighting.key_direction = direction;
                 lighting.key_color = [color[0] * intensity, color[1] * intensity, color[2] * intensity];
+                lighting.key_angle = light.angle().millidegrees() as f64 * std::f64::consts::PI / 180_000.0;
                 lighting.key_is_default = false;
                 slots.key = Some(id);
                 key_set = true;
@@ -3747,13 +3748,16 @@ mod tests {
 
         let spin = DQuat::from_rotation_y(FRAC_PI_2);
         let placement = Placement::new(DVec3::new(10.0, 20.0, 30.0), spin).expect("placement");
-        project.add_light(root, "Sun", placement, LightSpec::sun([1.0, 0.5, 0.25], 2.0)).expect("sun");
+        let mut sun = LightSpec::sun([1.0, 0.5, 0.25], 2.0);
+        sun.angle = units::Degrees::from_millidegrees(526);
+        project.add_light(root, "Sun", placement, sun).expect("sun");
         let lighting = authored_lighting(&project).expect("the sun lights the frame");
         assert!(
             lighting.key_direction.dot(DVec3::X) > 1.0 - 1.0e-9,
             "a sun emits along local -Z, so the direction towards it is +Z turned into +X: {lighting:?}"
         );
         assert_eq!(lighting.key_color, [2.0, 1.0, 0.5]);
+        assert!((lighting.key_angle.to_degrees() - 0.526).abs() < 1.0e-6, "the sun angle travels in radians");
         assert!(!lighting.key_is_default, "an authored sun is not the built-in global light");
         assert_eq!(lighting.ambient, Lighting::default().ambient);
 

@@ -31,7 +31,9 @@ use crate::gpu::layout::{self, GpuPixel};
 use crate::gpu::{aov_pixel, denoise_frame, split_frame};
 use crate::image::Image;
 use crate::job::{Backend, LightIds, Revisions, Settings};
-use crate::light::{AliasTable, balance, power_three};
+use crate::light::{
+    AliasTable, balance, cone_radiance_scale, cone_solid_angle, power_three, sample_cone, sample_sphere,
+};
 use crate::ray::{Ray, Triangle};
 use crate::sampler;
 use crate::soup::{self, Face};
@@ -138,12 +140,14 @@ fn transform_face(face: &Face, transform: geom::DMat4) -> Face {
 struct KeyLight {
     colour: DVec3,
     direction: DVec3,
+    angle: f64,
 }
 
 struct PointLight<'a> {
     position: DVec3,
     colour: DVec3,
     power: f64,
+    radius: f64,
     ies: Option<(&'a scene::IesProfile, f64)>,
     frame: [f32; 4],
     spot: Option<scene::SpotCone>,
@@ -205,10 +209,14 @@ impl<'a> CpuScene<'a> {
         if lighting.key_color.iter().any(|c| !c.is_finite()) {
             return Err(refuse("the key light's colour is not finite"));
         }
+        if !lighting.key_angle.is_finite() || lighting.key_angle < 0.0 || lighting.key_angle > std::f64::consts::PI {
+            return Err(refuse("the key light's angle is not a finite angle"));
+        }
         let key_lit = lighting.key_color.iter().any(|c| *c > 0.0);
         let key = key_lit.then(|| KeyLight {
             colour: DVec3::from_array(lighting.key_color.map(f64::from)),
             direction: lighting.key_direction.try_normalize().unwrap_or(DVec3::Z),
+            angle: lighting.key_angle,
         });
         let mut points = Vec::new();
         let mut point_weights = Vec::new();
@@ -246,6 +254,7 @@ impl<'a> CpuScene<'a> {
                 position: light.position,
                 colour: DVec3::from_array(light.color.map(f64::from)),
                 power: f64::from(light.power),
+                radius: light.radius,
                 ies,
                 frame,
                 spot: light.spot,
@@ -1793,6 +1802,40 @@ fn trace_path(
             if mix_count > 0 {
                 mix[0] += term;
             }
+            // A finite sun is a cone of directions a BSDF sample can land in, so its share of the
+            // direct light is its radiance times the MIS weight against the light sample (Y98).
+            // A zero-angle sun stays the exact delta path and never reaches here.
+            if let Some(key) = &scene.key
+                && key.angle > 0.0
+            {
+                let half = key.angle * 0.5;
+                let direction = ray.direction();
+                if direction.dot(key.direction) >= half.cos() {
+                    let radiance = spectral_colour(key.colour * cone_radiance_scale(half), spectral, wavelength);
+                    let weight = if bounce == 0 {
+                        1.0
+                    } else {
+                        let probability = light_source_probability(scene, SOURCE_KEY, 0, last_position, last_normal);
+                        let omega = cone_solid_angle(half);
+                        let light_pdf = if omega > 0.0 { probability / omega } else { 0.0 };
+                        if light_pdf > 0.0 { balance(previous_pdf, light_pdf) } else { 0.0 }
+                    };
+                    if weight > 0.0 {
+                        let sun_term = throughput * radiance * weight;
+                        if indirect_path {
+                            indirect_sum += sun_term;
+                        } else {
+                            direct_sum += sun_term;
+                        }
+                        if mix_count > 0 {
+                            let channel = mix_layout.key as usize;
+                            if channel < MIX_CHANNELS {
+                                mix[channel] += sun_term;
+                            }
+                        }
+                    }
+                }
+            }
             break;
         };
         if bounce == 0 {
@@ -1846,6 +1889,8 @@ fn trace_path(
         let pick = f64::from(sampler::sample_1d(2, sample, bounce_seed));
         let area_uv = sampler::sample_2d(bounce_pair + 3, sample, bounce_seed);
         let source_u = f64::from(sampler::sample_1d(4, sample, bounce_seed));
+        let size_seed = sampler::hash(bounce_seed ^ 0x9b1d_c3a7);
+        let size_uv = sampler::sample_2d(2, sample, size_seed);
         let emitter_seed = sampler::hash(bounce_seed ^ 0x9e37_79b9);
         let emitter_pick = sampler::sample_2d(bounce_pair, sample, emitter_seed);
         let emitter_corners = sampler::sample_2d(bounce_pair + 1, sample, emitter_seed);
@@ -1870,6 +1915,7 @@ fn trace_path(
             wo,
             position,
             source_u,
+            size_uv,
             mix_layout,
             area_uv,
             portal_pick,
@@ -2244,6 +2290,7 @@ fn direct_light(
     wo: DVec3,
     position: DVec3,
     source_u: f64,
+    size_uv: [f32; 2],
     mix_layout: &layout::MixLayout,
     area_uv: [f32; 2],
     portal_pick: f64,
@@ -2267,25 +2314,71 @@ fn direct_light(
     match choice.kind {
         SOURCE_KEY => {
             let Some(key) = &scene.key else { return DirectLight::zero() };
-            let local = frame.to_local(key.direction);
-            if local.z <= 0.0 {
-                return DirectLight::zero();
-            }
-            let value = bsdf::eval(*material, wo, local, inside);
-            let origin = position + surface_offset(geometric, hit_distance);
-            let through =
-                visibility_note(scene, origin, key.direction, FAR_AWAY, inside, absorption, spectral, wavelength, note);
-            let term =
-                value * through * local.z * spectral_colour(key.colour, spectral, wavelength) / choice.probability;
-            DirectLight {
-                key: term,
-                channel: (mix_layout.key as usize).min(MIX_CHANNELS.saturating_sub(1)),
-                ..DirectLight::zero()
+            if key.angle > 0.0 {
+                let half = key.angle * 0.5;
+                let sample = [f64::from(size_uv[0]), f64::from(size_uv[1])];
+                let direction = sample_cone(key.direction, half, sample);
+                let local = frame.to_local(direction);
+                if local.z <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let omega = cone_solid_angle(half);
+                if !omega.is_finite() || omega <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let light_pdf = choice.probability / omega;
+                if !light_pdf.is_finite() || light_pdf <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let value = bsdf::eval(*material, wo, local, inside);
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through =
+                    visibility_note(scene, origin, direction, FAR_AWAY, inside, absorption, spectral, wavelength, note);
+                let mis = balance(light_pdf, bsdf::pdf(*material, wo, local, inside));
+                let radiance = key.colour * cone_radiance_scale(half);
+                let term =
+                    value * through * local.z * spectral_colour(radiance, spectral, wavelength) * mis / light_pdf;
+                DirectLight {
+                    key: term,
+                    channel: (mix_layout.key as usize).min(MIX_CHANNELS.saturating_sub(1)),
+                    ..DirectLight::zero()
+                }
+            } else {
+                let local = frame.to_local(key.direction);
+                if local.z <= 0.0 {
+                    return DirectLight::zero();
+                }
+                let value = bsdf::eval(*material, wo, local, inside);
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = visibility_note(
+                    scene,
+                    origin,
+                    key.direction,
+                    FAR_AWAY,
+                    inside,
+                    absorption,
+                    spectral,
+                    wavelength,
+                    note,
+                );
+                let term =
+                    value * through * local.z * spectral_colour(key.colour, spectral, wavelength) / choice.probability;
+                DirectLight {
+                    key: term,
+                    channel: (mix_layout.key as usize).min(MIX_CHANNELS.saturating_sub(1)),
+                    ..DirectLight::zero()
+                }
             }
         }
         SOURCE_POINT => {
             let Some(light) = scene.points.get(choice.index) else { return DirectLight::zero() };
-            let to_light = light.position - position;
+            let light_position = if light.radius > 0.0 {
+                let sample = [f64::from(size_uv[0]), f64::from(size_uv[1])];
+                light.position + sample_sphere(sample) * light.radius
+            } else {
+                light.position
+            };
+            let to_light = light_position - position;
             let distance_squared = to_light.dot(to_light);
             if not_gt(distance_squared, 0.0) {
                 return DirectLight::zero();
@@ -3134,5 +3227,227 @@ mod tests {
         let snapshots = Snapshots::new();
         let error = render(&frame, camera, &photon, &progress, &snapshots).expect_err("the photon map is refused");
         assert!(matches!(error, FinalError::CpuUnsupported { feature: "the photon map" }), "{error}");
+    }
+
+    fn render_linear_sized(frame: &SceneFrame, camera: Camera, width: u32, height: u32, samples: u32) -> Vec<[f32; 3]> {
+        let request = Request::new(width, height, samples).expect("a small request");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let pictures = render(frame, camera, &settings, &progress, &snapshots).expect("the CPU frame renders");
+        pictures.raw().linear().to_vec()
+    }
+
+    /// A vertical rectangle in the YZ plane at `x`, ordered so its normal faces +X.
+    fn plane_yz(x: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> Arc<MeshData> {
+        Arc::new(MeshData {
+            positions: vec![[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+        })
+    }
+
+    /// A receiver at x=0 and a camera on the lit side at +X; a blocker at `blocker_x` covers y<0.
+    fn soft_shadow_camera() -> Camera {
+        Camera::default()
+            .looked_from(
+                DVec3::new(3000.0, 0.0, 0.0),
+                DVec3::new(0.0, 1.0, 0.0),
+                DVec3::new(0.0, 0.0, 1.0),
+                DVec3::new(-1.0, 0.0, 0.0),
+            )
+            .with_projection(scene::Projection::Orthographic { height: 100.0 })
+    }
+
+    fn sun_soft_frame(angle: f64, blocker: bool) -> (SceneFrame, Camera) {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(
+            id(2),
+            plane_yz(0.0, -2000.0, 2000.0, -2000.0, 2000.0),
+            DMat4::IDENTITY,
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        if blocker {
+            frame.push(Drawable::new(
+                id(3),
+                plane_yz(1000.0, -3000.0, 0.0, -3000.0, 3000.0),
+                DMat4::IDENTITY,
+                [0.0, 0.0, 0.0, 1.0],
+            ));
+        }
+        frame.lighting.key_direction = DVec3::X;
+        frame.lighting.key_color = [1.0; 3];
+        frame.lighting.key_angle = angle;
+        (frame, soft_shadow_camera())
+    }
+
+    fn point_soft_frame(radius: f64, blocker_x: Option<f64>, spot: bool) -> (SceneFrame, Camera) {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(
+            id(2),
+            plane_yz(0.0, -2000.0, 2000.0, -2000.0, 2000.0),
+            DMat4::IDENTITY,
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        if let Some(x) = blocker_x {
+            frame.push(Drawable::new(
+                id(3),
+                plane_yz(x as f32, -3000.0, 0.0, -3000.0, 3000.0),
+                DMat4::IDENTITY,
+                [0.0, 0.0, 0.0, 1.0],
+            ));
+        }
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        frame.lighting.points.push(scene::PointLight {
+            position: DVec3::new(2000.0, 0.0, 0.0),
+            color: [1.0; 3],
+            power: 1000.0,
+            proxy: false,
+            radius,
+            spot: spot.then(|| scene::SpotCone { direction: -DVec3::X, half_angle: 60.0f64.to_radians(), blend: 0.0 }),
+        });
+        (frame, soft_shadow_camera())
+    }
+
+    fn column_means(pixels: &[[f32; 3]], width: usize, height: usize) -> Vec<f32> {
+        (0..width)
+            .map(|column| {
+                let sum: f32 = (0..height).map(|row| pixels[row * width + column][0]).sum();
+                sum / height as f32
+            })
+            .collect()
+    }
+
+    fn image_mean(pixels: &[[f32; 3]]) -> f32 {
+        pixels.iter().map(|pixel| pixel[0]).sum::<f32>() / pixels.len() as f32
+    }
+
+    #[test]
+    fn a_finite_sun_preserves_its_irradiance_and_softens_a_shadow_edge() {
+        let (width, height, samples) = (64, 16, 16);
+        let (delta_frame, camera) = sun_soft_frame(0.0, false);
+        let delta = render_linear_sized(&delta_frame, camera, width, height, samples);
+        let delta_mean = image_mean(&delta);
+        assert!(delta_mean > 1.0e-3, "the delta sun lights the receiver: {delta_mean}");
+        for degrees in [5.0f64, 10.0, 20.0] {
+            let (finite_frame, camera) = sun_soft_frame(degrees.to_radians(), false);
+            let finite = render_linear_sized(&finite_frame, camera, width, height, samples);
+            let ratio = image_mean(&finite) / delta_mean;
+            assert!((ratio - 1.0).abs() < 0.03, "{degrees} deg sun energy ratio {ratio}");
+        }
+
+        let (delta_blocked, camera) = sun_soft_frame(0.0, true);
+        let delta = render_linear_sized(&delta_blocked, camera, width, height, samples);
+        let delta_columns = column_means(&delta, width as usize, height as usize);
+        let delta_lit = delta_columns[60];
+        let delta_mid =
+            delta_columns.iter().filter(|value| **value > 0.15 * delta_lit && **value < 0.85 * delta_lit).count();
+        assert_eq!(delta_mid, 0, "a delta sun has a hard shadow edge: {delta_columns:?}");
+
+        let (finite_blocked, camera) = sun_soft_frame(10.0f64.to_radians(), true);
+        let finite = render_linear_sized(&finite_blocked, camera, width, height, samples);
+        let finite_columns = column_means(&finite, width as usize, height as usize);
+        let finite_lit = finite_columns[60];
+        let finite_mid =
+            finite_columns.iter().filter(|value| **value > 0.15 * finite_lit && **value < 0.85 * finite_lit).count();
+        assert!(finite_mid >= 3, "a 10 degree sun spreads a penumbra over several columns: {finite_columns:?}");
+        let (wider_blocked, camera) = sun_soft_frame(20.0f64.to_radians(), true);
+        let wider = render_linear_sized(&wider_blocked, camera, width, height, samples);
+        let wider_columns = column_means(&wider, width as usize, height as usize);
+        let wider_lit = wider_columns[62];
+        let wider_mid =
+            wider_columns.iter().filter(|value| **value > 0.15 * wider_lit && **value < 0.85 * wider_lit).count();
+        assert!(wider_mid > finite_mid, "a wider sun spreads a wider penumbra: {wider_columns:?}");
+    }
+
+    #[test]
+    fn a_finite_point_radius_preserves_power_and_widens_the_penumbra() {
+        let (width, height, samples) = (64, 16, 16);
+        let (delta_frame, camera) = point_soft_frame(0.0, None, false);
+        let delta = render_linear_sized(&delta_frame, camera, width, height, samples);
+        let delta_mean = image_mean(&delta);
+        assert!(delta_mean > 1.0e-3, "the receiver is lit: {delta_mean}");
+        for radius in [80.0, 160.0] {
+            let (frame, camera) = point_soft_frame(radius, None, false);
+            let finite = render_linear_sized(&frame, camera, width, height, samples);
+            let ratio = image_mean(&finite) / delta_mean;
+            assert!((ratio - 1.0).abs() < 0.025, "radius {radius} energy ratio {ratio}");
+        }
+        let (reference_frame, camera) = point_soft_frame(0.0, None, false);
+        let reference = render_linear_sized(&reference_frame, camera, width, height, samples);
+        let reference_columns = column_means(&reference, width as usize, height as usize);
+
+        let penumbra_columns = |radius: f64, blocker_x: f64| -> usize {
+            let (frame, camera) = point_soft_frame(radius, Some(blocker_x), false);
+            let picture = render_linear_sized(&frame, camera, width, height, samples);
+            let columns = column_means(&picture, width as usize, height as usize);
+            columns
+                .iter()
+                .zip(&reference_columns)
+                .enumerate()
+                .filter(|(column, (value, reference))| {
+                    *column >= 32 && **reference > 0.0 && **value / **reference > 0.1 && **value / **reference < 0.9
+                })
+                .count()
+        };
+        let delta_penumbra = penumbra_columns(0.0, 1000.0);
+        assert_eq!(delta_penumbra, 0, "a zero-radius lamp casts a hard edge");
+        let radius80 = penumbra_columns(80.0, 1000.0);
+        let radius160 = penumbra_columns(160.0, 1000.0);
+        let nearer_blocker = penumbra_columns(80.0, 500.0);
+        assert!(radius80 >= 3, "a 80 mm radius spreads the edge: {radius80} columns");
+        assert!(radius160 > radius80, "a larger radius widens the penumbra: {radius160} against {radius80}");
+        assert!(
+            radius80 > nearer_blocker,
+            "a farther receiver widens the penumbra: {radius80} against {nearer_blocker}"
+        );
+
+        // A spot with the same radius keeps its cone's power while softening the same edge.
+        let (spot0_frame, camera) = point_soft_frame(0.0, None, true);
+        let spot0 = render_linear_sized(&spot0_frame, camera, width, height, samples);
+        let (spot_frame, camera) = point_soft_frame(80.0, None, true);
+        let spot = render_linear_sized(&spot_frame, camera, width, height, samples);
+        let spot_ratio = image_mean(&spot) / image_mean(&spot0);
+        assert!((spot_ratio - 1.0).abs() < 0.025, "the spot radius preserves power: {spot_ratio}");
+    }
+
+    #[test]
+    fn a_zero_angle_or_radius_frame_keeps_the_legacy_delta_path() {
+        let (frame, camera) = fixture();
+        let request = Request::new(16, 16, 4).expect("a small request");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let render_once = || {
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let pictures = render(&frame, camera, &settings, &progress, &snapshots).expect("the legacy frame");
+            pictures.raw().linear().to_vec()
+        };
+        let legacy = render_once();
+        // Frame's key is a built-in delta sun; setting its explicit zero angle and a zero point radius
+        // keeps every channel bit for bit the same picture.
+        let mut explicit = frame.clone();
+        explicit.lighting.key_angle = 0.0;
+        explicit.lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 0.0, 1200.0),
+            color: [1.0; 3],
+            power: 0.0,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let explicit_picture =
+            render(&explicit, camera, &settings, &progress, &snapshots).expect("the explicit zero-size frame");
+        assert_eq!(legacy, explicit_picture.raw().linear(), "zero angle and radius keep the exact legacy picture");
     }
 }

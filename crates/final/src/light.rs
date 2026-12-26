@@ -193,6 +193,69 @@ pub fn select_importance(weights: &[f32], u: f32) -> Option<(usize, f64)> {
     last
 }
 
+/// The solid angle of a cone with half-angle `half_angle`, in steradians (Y98).
+///
+/// Computed from `sin²(half/2)` so a tiny sun angle keeps its precision instead of subtracting two
+/// nearly equal cosines. A degenerate or hostile angle answers zero rather than a NaN.
+pub fn cone_solid_angle(half_angle: f64) -> f64 {
+    if !half_angle.is_finite() || half_angle <= 0.0 || half_angle > std::f64::consts::PI {
+        return 0.0;
+    }
+    let sine = (half_angle * 0.5).sin();
+    4.0 * std::f64::consts::PI * sine * sine
+}
+
+/// The radiance scaling of a finite sun whose irradiance on a plane facing its axis is one (Y98).
+///
+/// A uniform cone of half-angle `half_angle` carries irradiance `L · π sin²(half_angle)` along its
+/// axis, so a light that reports irradiance `E` radiates `E / (π sin²(half_angle))`.
+pub fn cone_radiance_scale(half_angle: f64) -> f64 {
+    if !half_angle.is_finite() || half_angle <= 0.0 || half_angle > std::f64::consts::PI {
+        return 0.0;
+    }
+    let sine = half_angle.sin();
+    let squared = sine * sine;
+    if squared <= 0.0 { 0.0 } else { 1.0 / (std::f64::consts::PI * squared) }
+}
+
+/// One uniform direction inside a cone around `axis` with the given half-angle (Y98).
+///
+/// The sample is uniform in solid angle, so its density is `1 / cone_solid_angle(half_angle)`. A
+/// hostile axis or angle falls back to the normalized axis (or `+Z`) rather than producing NaN.
+pub fn sample_cone(axis: geom::DVec3, half_angle: f64, u: [f64; 2]) -> geom::DVec3 {
+    let axis = axis.try_normalize().unwrap_or(geom::DVec3::Z);
+    if !half_angle.is_finite() || half_angle <= 0.0 {
+        return axis;
+    }
+    let half_angle = half_angle.min(std::f64::consts::PI);
+    let helper = if axis.z.abs() < 0.9 { geom::DVec3::Z } else { geom::DVec3::X };
+    let tangent = axis.cross(helper).try_normalize().unwrap_or(geom::DVec3::X);
+    let bitangent = axis.cross(tangent).try_normalize().unwrap_or(geom::DVec3::Y);
+    let u0 = if u[0].is_finite() { u[0].clamp(0.0, 1.0) } else { 0.0 };
+    let u1 = if u[1].is_finite() { u[1].clamp(0.0, 1.0) } else { 0.0 };
+    let one_minus_cos = 2.0 * (half_angle * 0.5).sin().powi(2);
+    let t = u0 * one_minus_cos;
+    let cos_theta = 1.0 - t;
+    let sin_theta = (t * (2.0 - t)).max(0.0).sqrt();
+    let phi = std::f64::consts::TAU * u1;
+    (axis * cos_theta + tangent * (sin_theta * phi.cos()) + bitangent * (sin_theta * phi.sin()))
+        .try_normalize()
+        .unwrap_or(axis)
+}
+
+/// One uniform point on the unit sphere, drawn from two numbers in the unit square (Y98).
+///
+/// The same mapping the shader mirrors: `z` uniform on `[-1, 1]` and the azimuth uniform on the
+/// circle give a constant area density on the sphere.
+pub fn sample_sphere(u: [f64; 2]) -> geom::DVec3 {
+    let u0 = if u[0].is_finite() { u[0].clamp(0.0, 1.0) } else { 0.0 };
+    let u1 = if u[1].is_finite() { u[1].clamp(0.0, 1.0) } else { 0.0 };
+    let z = 1.0 - 2.0 * u0;
+    let radius = (1.0 - z * z).max(0.0).sqrt();
+    let phi = std::f64::consts::TAU * u1;
+    geom::DVec3::new(radius * phi.cos(), radius * phi.sin(), z)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -325,5 +388,54 @@ mod tests {
         }
         let mean = sum / f64::from(draws);
         assert!((mean - exact).abs() / exact < 0.01, "importance estimator mean {mean}, exact sum {exact}");
+    }
+
+    #[test]
+    fn a_cone_sample_is_uniform_inside_its_boundary_and_normalizes_irradiance() {
+        let axis = geom::DVec3::Y;
+        let half = 0.35;
+        let omega = cone_solid_angle(half);
+        assert!((omega - 2.0 * std::f64::consts::PI * (1.0 - half.cos())).abs() < 1.0e-12);
+        let scale = cone_radiance_scale(half);
+        // The analytic irradiance of a uniform cone on a plane facing the axis is L * pi * sin^2.
+        let projected = std::f64::consts::PI * half.sin().powi(2);
+        assert!((scale * projected - 1.0).abs() < 1.0e-12);
+        let mut sum = geom::DVec3::ZERO;
+        let draws = 1u32 << 14;
+        for index in 0..draws {
+            let pair = crate::sampler::sample_2d(0, index, 0x51a3_9c7d);
+            let direction = sample_cone(axis, half, [f64::from(pair[0]), f64::from(pair[1])]);
+            assert!((direction.length() - 1.0).abs() < 1.0e-12);
+            assert!(direction.dot(axis) >= half.cos() - 1.0e-12, "outside the cone: {direction:?}");
+            sum += direction;
+        }
+        let mean = sum / f64::from(draws);
+        assert!((mean - axis * (1.0 + half.cos()) * 0.5).length() < 0.01, "mean direction {mean:?}");
+        // A zero or hostile angle is the exact axis, never a NaN.
+        assert_eq!(sample_cone(axis, 0.0, [0.3, 0.7]), axis);
+        assert_eq!(cone_solid_angle(f64::NAN), 0.0);
+        assert_eq!(cone_radiance_scale(-1.0), 0.0);
+    }
+
+    #[test]
+    fn a_sphere_sample_covers_the_surface_uniformly_and_keeps_unit_length() {
+        let mut sum = geom::DVec3::ZERO;
+        let mut bins = [0u32; 4];
+        let draws = 1u32 << 15;
+        for index in 0..draws {
+            let pair = crate::sampler::sample_2d(0, index, 0x9c31_5e27);
+            let point = sample_sphere([f64::from(pair[0]), f64::from(pair[1])]);
+            assert!((point.length() - 1.0).abs() < 1.0e-12);
+            sum += point;
+            // Equal-area bands by z must take equal counts.
+            let band = ((point.z + 1.0) * 0.5 * 4.0).floor().clamp(0.0, 3.0) as usize;
+            bins[band] += 1;
+        }
+        let mean = sum / f64::from(draws);
+        assert!(mean.length() < 0.02, "the sphere sample is centred: {mean:?}");
+        for (band, count) in bins.iter().enumerate() {
+            let share = f64::from(*count) / f64::from(draws);
+            assert!((share - 0.25).abs() < 0.02, "band {band} share {share}");
+        }
     }
 }

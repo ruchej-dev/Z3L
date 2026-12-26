@@ -1244,6 +1244,11 @@ fn plate(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> Arc<MeshData> {
     mesh(vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], vec![0, 1, 2, 0, 2, 3])
 }
 
+/// One vertical quad in the YZ plane at `x`, ordered so its normal faces +X.
+fn vertical_rect(x: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> Arc<MeshData> {
+    mesh(vec![[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]], vec![0, 1, 2, 0, 2, 3])
+}
+
 /// The frame of one final render of `frame` at `camera`, as an accumulation a test can measure.
 fn trace_linear(
     device: &wgpu::Device,
@@ -9316,4 +9321,121 @@ fn a_spot_cone_matches_a_point_inside_and_is_dark_outside_on_the_device() {
     let point_pixel = linear_of(&trace_linear(&device, &queue, &point_frame, point_camera, request))[8 * 16 + 8];
     assert!(point_pixel[0] > 1.0e-3, "the point reference is lit: {point_pixel:?}");
     assert!(spot_pixel[0] < 1.0e-7, "outside the cone the spot is dark: {spot_pixel:?}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn finite_sun_and_point_radius_match_the_cpu_backend_and_keep_energy_on_the_device() {
+    // Y98: the shader's cone and sphere sampling, its MIS with BSDF sampling and its soft shadow
+    // rays match the CPU tracer and preserve the whole emitter's energy.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare finite-size lights on");
+        return;
+    };
+    let camera = Camera::default()
+        .looked_from(
+            DVec3::new(3000.0, 0.0, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.0, 0.0, 1.0),
+            DVec3::new(-1.0, 0.0, 0.0),
+        )
+        .with_projection(scene::Projection::Orthographic { height: 100.0 });
+    let request = Request::new(32, 16, 16).expect("a small soft-shadow frame");
+    let settings = Settings::default_for(request).expect("settings").without_denoise().with_retire(false);
+    let light_ids = crate::LightIds::default();
+    let mean = |pixels: &[[f32; 3]]| pixels.iter().map(|pixel| pixel[0]).sum::<f32>() / pixels.len() as f32;
+    let cpu_mean = |frame: &SceneFrame| {
+        let settings = settings.clone().with_backend(crate::Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        crate::run_cpu(
+            Input { frame, camera, revisions: crate::Revisions::at(98), light_ids: &light_ids },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the CPU finite-size frame renders")
+        .raw()
+        .linear()
+        .to_vec()
+    };
+    let compare = |frame: &SceneFrame| {
+        let gpu = linear_of(&trace_linear(&device, &queue, frame, camera, request));
+        let cpu = cpu_mean(frame);
+        let mut squared = 0.0f64;
+        let mut reference_squared = 0.0f64;
+        for (a, b) in cpu.iter().zip(&gpu) {
+            for channel in 0..3 {
+                let difference = f64::from(a[channel]) - f64::from(b[channel]);
+                squared += difference * difference;
+                reference_squared += f64::from(b[channel]) * f64::from(b[channel]);
+            }
+        }
+        let values = (cpu.len() * 3) as f64;
+        let rmse = (squared / values).sqrt();
+        let reference = (reference_squared / values).sqrt();
+        let tolerance = 0.06 * reference.max(0.02) + 0.002;
+        assert!(rmse <= tolerance, "GPU finite-size frame differs from CPU: RMSE {rmse:.5} > {tolerance:.5}");
+        gpu
+    };
+    let soft_frame = |kind: u8, size: f64, blocker: bool| {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(
+            id(2),
+            vertical_rect(0.0, -2000.0, 2000.0, -2000.0, 2000.0),
+            DMat4::IDENTITY,
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        if blocker {
+            frame.push(Drawable::new(
+                id(3),
+                vertical_rect(1000.0, -3000.0, 0.0, -3000.0, 3000.0),
+                DMat4::IDENTITY,
+                [0.0; 4],
+            ));
+        }
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        match kind {
+            0 => {
+                frame.lighting.key_color = [1.0; 3];
+                frame.lighting.key_direction = DVec3::X;
+                frame.lighting.key_angle = size;
+            }
+            _ => {
+                frame.lighting.points.push(scene::PointLight {
+                    position: DVec3::new(2000.0, 0.0, 0.0),
+                    color: [1.0; 3],
+                    power: 1000.0,
+                    proxy: false,
+                    radius: size,
+                    spot: None,
+                });
+            }
+        }
+        frame
+    };
+
+    // Sun: delta and finite energy agree, and the finite shadow carries an intermediate penumbra.
+    let delta_sun = compare(&soft_frame(0, 0.0, false));
+    let finite_sun = compare(&soft_frame(0, 10.0f64.to_radians(), false));
+    let sun_ratio = mean(&finite_sun) / mean(&delta_sun);
+    assert!((sun_ratio - 1.0).abs() < 0.03, "GPU finite sun energy ratio {sun_ratio}");
+    let finite_shadow = compare(&soft_frame(0, 10.0f64.to_radians(), true));
+    let lit = mean(&finite_shadow[..]);
+    let dark = mean(&finite_shadow[..finite_shadow.len() / 2]);
+    assert!(lit > dark * 1.2, "the finite sun shadow softens the dark half: lit {lit}, dark {dark}");
+
+    // Point radius: delta and finite energy agree; a finite radius softens the shadow edge.
+    let delta_point = compare(&soft_frame(1, 0.0, false));
+    let finite_point = compare(&soft_frame(1, 80.0, false));
+    let point_ratio = mean(&finite_point) / mean(&delta_point);
+    assert!((point_ratio - 1.0).abs() < 0.03, "GPU finite point radius energy ratio {point_ratio}");
+    let point_shadow = compare(&soft_frame(1, 80.0, true));
+    let point_lit = mean(&point_shadow[..]);
+    let point_dark = mean(&point_shadow[..point_shadow.len() / 2]);
+    assert!(
+        point_lit > point_dark * 1.2,
+        "the finite point radius softens the dark half: lit {point_lit}, dark {point_dark}"
+    );
 }
