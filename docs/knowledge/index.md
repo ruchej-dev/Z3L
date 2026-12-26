@@ -286,6 +286,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:decor-mapping-of-a-node` | map | Decor mapping of a node | `plan/map.md` |
 | `map:decor-tiling-grid-a-view-mode` | map | Decor tiling grid (a view mode) | `plan/map.md` |
 | `map:denoise-split-filter-and-guide` | map | Denoise split filter and guide | `plan/map.md` |
+| `map:depth-tested-scene-markers` | map | Depth-tested scene markers | `plan/map.md` |
 | `map:derived-holes` | map | Derived holes | `plan/map.md` |
 | `map:diagnostic-aovs-and-filter-depth` | map | Diagnostic AOVs and filter depth | `plan/map.md` |
 | `map:diagnostic-picture-selection` | map | Diagnostic picture selection | `plan/map.md` |
