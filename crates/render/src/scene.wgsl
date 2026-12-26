@@ -42,8 +42,8 @@ struct Camera {
     // x = 0 for the Narkowicz ACES fit (`final::look::Curve::Filmic`), 1 for the AgX-like curve
     // (`Curve::Agx`); the rest is unused (Y80)
     tone: vec4<f32>,
-    // x = 1 for the simple flat view (no lighting, shadow map, ground shadow, AO or tone curve),
-    // 0 for the lit view; the rest is unused (Y93)
+    // x = 1 for the simple flat view (ShadingStyle::Simple: no lighting, shadow map, ground
+    // shadow, AO or tone curve), 0 for the lit view; the rest is unused (Y93, X189)
     flat: vec4<f32>,
 };
 
@@ -370,7 +370,8 @@ fn shade_surface(
     let diffuse = max(dot(normal, light_direction), 0.0);
     let specular = pow(max(dot(normal, half_vector), 0.0), 32.0) * 0.12;
     // One strength for both masks: the floor's silhouette and a face's occlusion are the same
-    // light, so turning the shadow off leaves the model as flat as the ground (U107).
+    // light. When the view's Shadows switch is off the strength is zero, so occlusion stays one
+    // and no cast shadow is sampled while the full lit shading below stays in force (U107, X189).
     var occlusion = 1.0;
     if (camera.shadow.a > 0.0) {
         occlusion = 1.0 - camera.shadow.a * (1.0 - shadow_factor(normal, world_position));

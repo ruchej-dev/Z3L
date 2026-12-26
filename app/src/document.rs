@@ -10547,13 +10547,14 @@ impl Document {
         open_product_card
     }
 
-    /// Turns the ground shadow and flat view of the active view on or off (U107, Y93).
+    /// Turns the cast ground shadow and ambient occlusion of the active view on or off (U107, X189).
     ///
     /// The switch is the view's, so the neighbour keeps drawing what it drew; the frame's fallback
     /// follows the active leaf and the per-view specs are built from each leaf at draw time, so the
-    /// change costs no upload. With the switch off the view draws flat base colours (no lighting,
-    /// shadow, ambient occlusion or tone curve), as [`render::ViewSpec::flat`] derives; the leaf
-    /// keeps its chosen display style for when the switch returns on.
+    /// change costs no upload. With the switch off a shaded view keeps its lighting, specular,
+    /// point/area lights, ambient and tone curve and only loses the shadow map, ground shadow and
+    /// AO, so form and volume stay readable; the flat view is the Simple style alone
+    /// ([`render::ViewSpec::flat`]), and the leaf keeps its chosen display style either way.
     pub(crate) fn toggle_shadows(&mut self) {
         self.layout.toggle_active_shadows();
         self.layout.apply_frame_display(&mut self.scene);
@@ -10603,8 +10604,8 @@ impl Document {
                     region: view_region(area, *view_rect, points_per_pixel),
                     shading: leaf.style(),
                     shadows: ui::display::contact_shadows(shadow_strength, leaf.shadows()),
-                    // The style and the shadow switch travel whole; the renderer derives the flat
-                    // view from `Simple` or an off shadow switch (Y93).
+                    // The style and the shadow switch travel whole; only the Simple style is flat,
+                    // while Shadows off gates cast shadows and AO on a lit style (Y93, X189).
                     decor_grid: leaf.decor_grid().then(|| {
                         render::DecorGrid::new(
                             ui::theme::DECOR_GRID_STROKE * points_per_pixel,
@@ -12079,8 +12080,10 @@ mod tests {
         assert!(document.frame().contact_shadows.strength > 0.0, "the switch never rewrites the intensity");
         let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
         assert_eq!(specs.len(), 2);
-        assert!(specs[0].flat(), "Shadows off makes the active view flat (Y93)");
-        assert!(!specs[1].flat(), "the neighbour with its shadow switch on stays lit");
+        assert!(!specs[0].flat(), "Shadows off never makes a shaded view flat (X189)");
+        assert!(!specs[0].shadows_enabled(), "but disables its cast shadows and AO");
+        assert!(!specs[1].flat(), "the neighbour stays lit");
+        assert!(specs[1].shadows_enabled(), "and keeps its own shadow and AO switch");
 
         document.layout.set_active(second);
         document.toggle_shadows();
@@ -12090,13 +12093,16 @@ mod tests {
         // The Simple view mode is its own per-view style and makes the view flat with the shadow
         // switch still on, while another leaf keeps the lit style.
         let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
-        assert!(specs.iter().all(|spec| spec.flat()), "both leaves lost their shadows");
+        assert!(specs.iter().all(|spec| !spec.flat()), "Shadows off on both leaves still keeps them lit");
+        assert!(specs.iter().all(|spec| !spec.shadows_enabled()), "while both have their shadows gated off");
         document.toggle_shadows();
         document.layout.set_active(first);
         document.layout.set_active_style(ui::display::ShadingStyle::Simple);
         let specs = document.view_specs(area, &regions, 1.0, settings.viewport.shadow_strength, &[]);
         assert!(specs[0].flat(), "the Simple style is flat with its shadow switch on");
+        assert!(!specs[0].shadows_enabled(), "and draws no cast shadows or AO");
         assert!(!specs[1].flat(), "the neighbour keeps its lit view");
+        assert!(specs[1].shadows_enabled(), "and its Shadows switch is back on");
         assert_eq!(document.session.project().revision(), revision, "a style change is never an edit");
     }
 
@@ -12301,10 +12307,11 @@ mod tests {
 
     #[test]
     fn shadows_off_and_the_simple_style_change_only_the_viewport_not_the_final_render() {
-        // Y93 constraint: the flat view is viewport view state only. Turning Shadows off, choosing
-        // the Simple style, and rebuilding the final frame under those view fields leaves the CPU
-        // final render picture, its metadata PNG and its render metadata byte-for-byte unchanged,
-        // while the viewport specs do become flat and the document revision and undo stay put.
+        // Y93/X189 constraint: the flat view and the Shadows switch are viewport view state only.
+        // Turning Shadows off, choosing the Simple style, and rebuilding the final frame under those
+        // view fields leaves the CPU final render picture, its metadata PNG and its render metadata
+        // byte-for-byte unchanged, while the viewport specs carry the flat flag or shadow gate and
+        // the document revision and undo stay put.
         let settings = Settings::default();
         let shell = Shell::default();
         let session = crate::scene_build::demo_session().expect("the sample scene");
@@ -12357,10 +12364,12 @@ mod tests {
 
         let before = final_render(&mut document);
 
-        // Shadows off: the viewport spec and fallback frame become flat, nothing else does.
+        // Shadows off: the viewport spec gates shadows and AO while keeping the lit style, and the
+        // fallback frame carries the switch; nothing else moves (X189).
         document.toggle_shadows();
         let off = document.view_specs(area, &regions, 1.0, strength, &[]);
-        assert!(off[0].flat(), "Shadows off selects the flat viewport view");
+        assert!(!off[0].flat(), "Shadows off keeps the lit shaded view (X189)");
+        assert!(!off[0].shadows_enabled(), "while gating cast shadows and AO off");
         assert!(!document.drawn_frame().contact_shadows.visible, "the viewport frame carries the switch");
         assert_eq!(
             document.layout.active_style(),
