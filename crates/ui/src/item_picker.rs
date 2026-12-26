@@ -231,7 +231,7 @@ pub(crate) fn family_kind(key: FamilyKey) -> Option<KindCode> {
 /// The shared picker's view state: whether it is up, the current record, the filter, the row in
 /// the preview and the window size the person left it at. It lives in the card that opened it and
 /// never in the session or the document.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ItemPicker {
     open: bool,
     current: Option<ItemId>,

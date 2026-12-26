@@ -6099,6 +6099,7 @@ impl App {
             }
         }
         if self.prototype_window.is_open()
+            && !self.prototype_window.picker_is_open()
             && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.prototype_window.close();

@@ -19,6 +19,8 @@ use model::{
 use text::{Lang, Message};
 use units::Length;
 
+use crate::item_picker::ItemPicker;
+use crate::material_picker::BoardSource;
 use crate::targets::{self, Target, TargetKind};
 
 /// The window's first size in points.
@@ -196,7 +198,9 @@ pub struct PrototypeWindow {
     draft: Draft,
     inst_values: BTreeMap<String, String>,
     inst_mechanism: String,
-    board_search: String,
+    board_picker: ItemPicker,
+    board_source: BoardSource,
+    board_target: Option<(String, String)>,
     mechanism_search: String,
     derived_folds: BTreeSet<usize>,
     steps_folds: BTreeSet<usize>,
@@ -219,7 +223,9 @@ impl PrototypeWindow {
             draft: Draft::template(),
             inst_values: BTreeMap::new(),
             inst_mechanism: String::new(),
-            board_search: String::new(),
+            board_picker: ItemPicker::default(),
+            board_source: BoardSource::default(),
+            board_target: None,
             mechanism_search: String::new(),
             derived_folds: BTreeSet::new(),
             steps_folds: BTreeSet::new(),
@@ -231,6 +237,18 @@ impl PrototypeWindow {
     /// Whether the window is open.
     pub const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Whether the catalogue board picker the card opened is up, so Escape can close it first.
+    pub const fn picker_is_open(&self) -> bool {
+        self.board_picker.is_open()
+    }
+
+    /// Closes the catalogue board picker without a choice.
+    fn close_board_picker(&mut self) {
+        self.board_picker.close();
+        self.board_source = BoardSource::default();
+        self.board_target = None;
     }
 
     /// Opens the window on the library's first prototype when none is selected.
@@ -256,7 +274,7 @@ impl PrototypeWindow {
         self.selected = None;
         self.status = None;
         self.inst_values.clear();
-        self.board_search.clear();
+        self.close_board_picker();
         self.mechanism_search.clear();
         self.derived_folds.clear();
         self.steps_folds.clear();
@@ -381,6 +399,7 @@ impl PrototypeWindow {
     /// Closes the window.
     pub fn close(&mut self) {
         self.open = false;
+        self.close_board_picker();
     }
     /// The current status or refusal sentence, when one is shown.
     pub fn status(&self) -> Option<&str> {
@@ -407,7 +426,7 @@ impl PrototypeWindow {
         self.selected = Some(prototype.id.clone());
         self.draft = Draft::from_prototype(prototype);
         self.inst_mechanism.clear();
-        self.board_search.clear();
+        self.close_board_picker();
         self.mechanism_search.clear();
         self.derived_folds.clear();
         self.steps_folds.clear();
@@ -433,6 +452,7 @@ impl PrototypeWindow {
         self.draft.id = id;
         self.draft.name = format!("{} (copy)", self.draft.name);
         self.selected = None;
+        self.close_board_picker();
         self.status = Some(Message::PrototypesDuplicateHint.text(lang).to_owned());
         self.status_is_error = false;
     }
@@ -722,6 +742,33 @@ impl PrototypeWindow {
         }
         if !open {
             self.open = false;
+            self.close_board_picker();
+        }
+        if self.board_picker.is_open() {
+            let scene = ctx.content_rect();
+            let chosen = self.board_picker.show(ctx, catalogue, scene, &mut self.board_source);
+            if let Some(rect) = self.board_picker.rect() {
+                targets::register(
+                    ctx,
+                    Target::new(
+                        targets::ids::MATERIAL_PICKER,
+                        Message::MaterialPickerTitle.text(lang),
+                        TargetKind::Surface,
+                    )
+                    .rect(rect.is_positive().then_some(rect)),
+                );
+            }
+            if let Some(id) = chosen {
+                let target = self.board_target.take();
+                if let Some((prototype_id, key)) = target
+                    && self.selected.as_deref() == Some(prototype_id.as_str())
+                    && let Some(prototype) = library.get(&prototype_id)
+                    && let Some(board) = catalogue.boards().find(|board| board.id == id)
+                {
+                    self.set_board(&board, prototype);
+                    self.inst_values.insert(key, id.to_string());
+                }
+            }
         }
         act
     }
@@ -830,57 +877,20 @@ impl PrototypeWindow {
             .as_ref()
             .map(|board| format!("{} ({}, {})", board.name, board.id, board.thickness.millimetres_text()))
             .unwrap_or_else(|| current.clone());
-        let mut chosen = None;
+        let mut open_picker = false;
         ui.horizontal(|ui| {
             ui.add_sized([LABEL_WIDTH, 22.0], egui::Label::new(&parameter.name).truncate());
             let width = (ui.available_width() - 8.0).max(160.0);
-            let combo = egui::ComboBox::from_id_salt("prototype_board_picker")
-                .width(width)
-                .selected_text(&selected_label)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.board_search)
-                            .hint_text(Message::PrototypesSearch.text(lang))
-                            .desired_width(260.0),
-                    );
-                    if boards.is_empty() {
-                        ui.label(Message::PrototypesNoBoards.text(lang));
-                        return;
-                    }
-                    let needle = self.board_search.trim().to_lowercase();
-                    let matched: Vec<&BoardView> = boards
-                        .iter()
-                        .filter(|board| {
-                            needle.is_empty()
-                                || board.name.to_lowercase().contains(&needle)
-                                || board.id.to_string().contains(&needle)
-                        })
-                        .collect();
-                    let total = matched.len();
-                    let mut shown = 0usize;
-                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for board in matched {
-                            if shown >= 80 {
-                                break;
-                            }
-                            shown += 1;
-                            let label =
-                                format!("{} ({}, {})", board.name, board.id, board.thickness.millimetres_text());
-                            if ui
-                                .selectable_label(selected.as_ref().is_some_and(|pick| pick.id == board.id), label)
-                                .clicked()
-                            {
-                                chosen = Some(board.clone());
-                            }
-                        }
-                    });
-                    if total > shown {
-                        ui.label(
-                            Message::PrototypesShowingFirst
-                                .with(lang, [shown.to_string().as_str(), total.to_string().as_str()]),
-                        );
-                    }
-                });
+            let response = ui
+                .add(
+                    egui::Button::new(&selected_label)
+                        .truncate()
+                        .min_size(egui::vec2(width, crate::scrub::FIELD_HEIGHT)),
+                )
+                .on_hover_text(Message::MaterialPickerTitle.text(lang));
+            if response.clicked() {
+                open_picker = true;
+            }
             targets::register(
                 ui.ctx(),
                 Target::new(
@@ -893,11 +903,14 @@ impl PrototypeWindow {
                     TargetKind::Field,
                 )
                 .value(selected_label)
-                .rect(combo.response.rect.is_positive().then_some(combo.response.rect)),
+                .rect(response.rect.is_positive().then_some(response.rect)),
             );
         });
-        if let Some(board) = chosen {
-            self.set_board(&board, prototype);
+        if open_picker {
+            self.board_picker.open(selected.as_ref().map(|board| board.id));
+            self.board_picker.set_target(Some(parameter.name.clone()));
+            self.board_source = BoardSource::default();
+            self.board_target = Some((prototype.id.clone(), parameter.key.clone()));
         }
     }
 
@@ -1633,6 +1646,147 @@ mod tests {
         assert_eq!(window.inst_values.get("board").map(String::as_str), Some("1-7897"));
         assert_eq!(window.inst_mechanism, "1-487", "the hinge record is picked from the active catalogue");
         assert_eq!(window.inst_values.get("hinge").map(String::as_str), Some("1-487"));
+    }
+
+    #[test]
+    fn the_board_field_opens_the_catalogue_material_picker_and_takes_its_choice() {
+        let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+        let catalogue = Starter::new()
+            .board("chipboard", 7897, "ЛДСП Дуб", "chipboard", mm(18))
+            .board("chipboard", 7898, "ЛДСП Берёза", "chipboard", mm(16))
+            .catalogue()
+            .expect("the two-board catalogue builds");
+        let library = PrototypeLibrary::built_in();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is a registered target");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-7897"),
+            "the card starts on the real catalogue board: {:?}",
+            field.value
+        );
+        let at = field.rect.expect("the board field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open(), "clicking the board field opens the catalogue material picker");
+        let snapshot = targets::snapshot(&ctx);
+        let picker = snapshot
+            .iter()
+            .find(|target| target.id == targets::ids::MATERIAL_PICKER)
+            .expect("the picker is the same catalogue surface the panel material row opens");
+        let picker_rect = picker.rect.expect("the picker carries its rectangle");
+        assert_eq!(
+            ctx.layer_id_at(picker_rect.center()).map(|layer| layer.id),
+            Some(egui::Id::unique("material_picker")),
+            "the picker sits above the prototype window and takes the pointer"
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Text("Берёза".to_owned())],
+        );
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(!window.picker_is_open(), "choosing a board closes the picker");
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is still registered");
+        assert!(
+            field.value.as_deref().unwrap_or_default().contains("1-7898")
+                && field.value.as_deref().unwrap_or_default().contains("Берёза"),
+            "the chosen board becomes the card's board: {:?}",
+            field.value
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_board_picker_before_the_prototype_window() {
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let field = targets::snapshot(&ctx)
+            .into_iter()
+            .find(|target| target.id == "ui.prototypes.field.board")
+            .expect("the board field is a registered target");
+        let at = field.rect.expect("the board field carries its rectangle").center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(false)]);
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        assert!(window.picker_is_open());
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!window.picker_is_open(), "Escape closes the picker");
+        assert!(window.is_open(), "the prototype window stays open for the next Escape");
     }
 
     #[test]
