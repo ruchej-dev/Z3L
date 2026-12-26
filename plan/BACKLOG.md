@@ -170,33 +170,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
-- `[ ]` **Y96** T1 light model, commands, card and MCP: Spot plus Blender-like settings (schema bump, settings only)
-  Why: Owner directive 2026-12-25: bring Z3L lights to Blender's settings in the final render.
-   T1 adds the settings-only model, commands, card, MCP schema and schema bump; final render
-   still ignores the new fields so the T0 baseline stays frozen. Decisions taken for the open
-   questions: (a) sun strength moves to W/m2 with equivalent fixture values; (b) per-lobe
-   ray-visibility flags are deferred as debt, factors + cast_shadow now; (c) light linking is
-   out of scope and recorded as debt.
-  Shape: T1 light model/commands/UI/MCP (settings only): add LightKind::Spot; per-kind fields
-   in model units (angles units::Degrees, lengths units::Length, temperature K +
-   use_temperature, exposure stops, color linear RGB): common colour,
-   temperature/use_temperature, exposure, cast_shadow, diffuse_factor, specular_factor,
-   volume_factor; sun angle (model default 0 = today's delta, creation default 0.526 deg) and
-   strength (W/m2 decision a with fixtures re-saved at equivalent values); point/spot radius
-   (model default 0, creation default 0.25 m); spot spot_size (default 45 deg) and spot_blend
-   (0..1, default 0.15); area shape enum Square/Rectangle/Disk/Ellipse (default keeps current
-   Rectangle/current size pair), size fields, spread (default 180 deg), normalize flag and
-   optional manual portal flag beside Y24 auto-portal. Neutral model defaults reproduce today's
-   look so re-saved fixtures render identically. Extend light.create / light.params.set /
-   LightSpec/Project validation, light_card sections per kind, text messages EN/RU, MCP schema;
-   pre-1.0 schema bump per ADR 0096 (old files stop opening; regenerate fixture scenes at new
-   schema preserving look), ADR for units/physical semantics, CHANGELOG line. One undo per
-   edit, round-trip and range validation tests.
-  Done: Schema/model/commands/card/MCP round-trip all new light settings; spot can be created
-   and edited; ranges validated by name; neutral defaults render legacy fixtures identically;
-   schema bump + fixture/golden regeneration and ADR/CHANGELOG documented; UI audit/tests pass;
-   baseline gate unaffected (render ignores new settings in this task).
-  `files: crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,crates/ui/src/light_card.rs,crates/text/src/messages.rs,app/src/scene_build.rs,crates/project/src,docs/decisions`
 - `[ ]` **Y97** T2 Spot lighting in the final render (CPU and GPU) with cone, blend, radius and IES
   Why: Owner directive 2026-12-25: Spot is required for kitchen/built-in downlights in the
    final render; T2 implements spot lighting in the final tracer after the model exists in T1.
@@ -286,6 +259,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **Y96** T1 light model, commands, card and MCP: Spot plus Blender-like settings (schema bump, settings only)
+  Why: Owner directive 2026-12-25: bring Z3L lights to Blender's settings in the final render.
+   T1 adds the settings-only model, commands, card, MCP schema and schema bump; final render
+   still ignores the new fields so the T0 baseline stays frozen. Decisions taken for the open
+   questions: (a) sun strength moves to W/m2 with equivalent fixture values; (b) per-lobe
+   ray-visibility flags are deferred as debt, factors + cast_shadow now; (c) light linking is
+   out of scope and recorded as debt.
+  Shape: T1 light model/commands/UI/MCP (settings only): add LightKind::Spot; per-kind fields
+   in model units (angles units::Degrees, lengths units::Length, temperature K +
+   use_temperature, exposure stops, color linear RGB): common colour,
+   temperature/use_temperature, exposure, cast_shadow, diffuse_factor, specular_factor,
+   volume_factor; sun angle (model default 0 = today's delta, creation default 0.526 deg) and
+   strength (W/m2 decision a with fixtures re-saved at equivalent values); point/spot radius
+   (model default 0, creation default 0.25 m); spot spot_size (default 45 deg) and spot_blend
+   (0..1, default 0.15); area shape enum Square/Rectangle/Disk/Ellipse (default keeps current
+   Rectangle/current size pair), size fields, spread (default 180 deg), normalize flag and
+   optional manual portal flag beside Y24 auto-portal. Neutral model defaults reproduce today's
+   look so re-saved fixtures render identically. Extend light.create / light.params.set /
+   LightSpec/Project validation, light_card sections per kind, text messages EN/RU, MCP schema;
+   pre-1.0 schema bump per ADR 0096 (old files stop opening; regenerate fixture scenes at new
+   schema preserving look), ADR for units/physical semantics, CHANGELOG line. One undo per
+   edit, round-trip and range validation tests.
+  Done: Schema/model/commands/card/MCP round-trip all new light settings; spot can be created
+   and edited; ranges validated by name; neutral defaults render legacy fixtures identically;
+   schema bump + fixture/golden regeneration and ADR/CHANGELOG documented; UI audit/tests pass;
+   baseline gate unaffected (render ignores new settings in this task).
+  `files: crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,crates/ui/src/light_card.rs,crates/text/src/messages.rs,app/src/scene_build.rs,crates/project/src,docs/decisions` — `f111035`
 
 - `[x]` **F8** Kernel solids from sections and operations must merge coplanar triangles into single planar faces (rectangle-to-hexagon loft, sweeps, fillets/roundings, booleans)
   Why: Owner report 2026-12-25: bodies built through sections (for example a rectangular bottom

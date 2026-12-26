@@ -347,6 +347,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:learned-denoiser` | map | Learned denoiser | `plan/map.md` |
 | `map:light-mix-per-light-channels-and-recomposition` | map | Light mix (per-light channels and recomposition) | `plan/map.md` |
 | `map:light-parity-baseline-and-gate` | map | Light-parity baseline and gate | `plan/map.md` |
+| `map:light-settings-model-and-card` | map | Light settings model and card | `plan/map.md` |
 | `map:live-camera-view-and-render-frame` | map | Live camera view and render frame | `plan/map.md` |
 | `map:live-render-pane-a-viewport-leaf-content-mode` | map | Live render pane (a viewport leaf content mode) | `plan/map.md` |
 | `map:lobe-bounce-budgets-and-indirect-clamp` | map | Lobe bounce budgets and indirect clamp | `plan/map.md` |
