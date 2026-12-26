@@ -4775,12 +4775,16 @@ mod tests {
             color: first_colour,
             power: 800.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         frame.lighting.points.push(scene::PointLight {
             position: geom::DVec3::new(500.0, 1100.0, 800.0),
             color: second_colour,
             power: 600.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         let ids = r#final::LightIds { key: Some(101), points: vec![Some(102), Some(103)], areas: Vec::new() };
         let bases = vec![(101, [1.0, 1.0, 1.0]), (102, first_colour), (103, second_colour)];

@@ -146,6 +146,7 @@ struct PointLight<'a> {
     power: f64,
     ies: Option<(&'a scene::IesProfile, f64)>,
     frame: [f32; 4],
+    spot: Option<scene::SpotCone>,
 }
 
 struct AreaLight<'a> {
@@ -215,6 +216,20 @@ impl<'a> CpuScene<'a> {
             if !light.position.is_finite() || !light.power.is_finite() || light.color.iter().any(|c| !c.is_finite()) {
                 return Err(refuse("a point light's numbers are not finite"));
             }
+            if !light.radius.is_finite() || light.radius < 0.0 {
+                return Err(refuse("a point light's radius is not a non-negative finite length"));
+            }
+            if let Some(spot) = &light.spot
+                && (!spot.direction.is_finite()
+                    || spot.direction.length() <= 0.0
+                    || !spot.half_angle.is_finite()
+                    || spot.half_angle <= 0.0
+                    || spot.half_angle > std::f64::consts::FRAC_PI_2
+                    || !spot.blend.is_finite()
+                    || !(0.0..=1.0).contains(&spot.blend))
+            {
+                return Err(refuse("a spot light's cone is not a finite direction and cone angle"));
+            }
             if light.proxy || light.power <= 0.0 {
                 continue;
             }
@@ -233,6 +248,7 @@ impl<'a> CpuScene<'a> {
                 power: f64::from(light.power),
                 ies,
                 frame,
+                spot: light.spot,
             });
             point_weights.push(light.power);
         }
@@ -838,6 +854,14 @@ impl<'a> CpuScene<'a> {
         }
         let local = rotate_inverse(*frame, light_to_surface);
         f64::from(profile.candela_toward(local)) / *mean
+    }
+
+    /// How much of a point or spot light passes its cone toward `light_to_surface`.
+    fn point_spot_weight(&self, index: usize, light_to_surface: DVec3) -> f64 {
+        match self.points.get(index).and_then(|light| light.spot.as_ref()) {
+            Some(spot) => spot.attenuation(light_to_surface),
+            None => 1.0,
+        }
     }
 
     fn area_ies_weight(&self, index: usize, light_to_surface: DVec3) -> f64 {
@@ -1978,7 +2002,8 @@ fn trace_path(
                             let irradiance =
                                 LIGHT_EXPOSURE * light.power * 1.0e6 / (4.0 * std::f64::consts::PI * distance_squared);
                             let ies = scene.point_ies_weight(picked, -direction);
-                            let light_value = light.colour * irradiance * ies * through / share;
+                            let spot = scene.point_spot_weight(picked, -direction);
+                            let light_value = light.colour * irradiance * ies * spot * through / share;
                             let scaled = spectral_colour(light_value, false, wavelength);
                             scattered +=
                                 volume_inscatter(distance, local_extinction, colour, brightness, phase, scaled);
@@ -2061,7 +2086,11 @@ fn point_source_weight(scene: &CpuScene<'_>, index: usize, position: DVec3, norm
     if not_gt(cosine, 0.0) {
         return 0.0;
     }
-    luminance_f64(light.colour).max(0.0) * light.power * LIGHT_EXPOSURE * 1.0e6 * cosine
+    let spot = scene.point_spot_weight(index, -direction);
+    if not_gt(spot, 0.0) {
+        return 0.0;
+    }
+    luminance_f64(light.colour).max(0.0) * light.power * LIGHT_EXPOSURE * 1.0e6 * cosine * spot
         / (4.0 * std::f64::consts::PI * distance_squared)
 }
 
@@ -2275,9 +2304,15 @@ fn direct_light(
             let value = bsdf::eval(*material, wo, local, inside);
             let irradiance = LIGHT_EXPOSURE * light.power * 1.0e6 / (4.0 * std::f64::consts::PI * distance_squared);
             let ies = scene.point_ies_weight(choice.index, -direction);
-            let term =
-                value * through * local.z * spectral_colour(light.colour, spectral, wavelength) * irradiance * ies
-                    / choice.probability;
+            let spot = scene.point_spot_weight(choice.index, -direction);
+            let term = value
+                * through
+                * local.z
+                * spectral_colour(light.colour, spectral, wavelength)
+                * irradiance
+                * ies
+                * spot
+                / choice.probability;
             DirectLight { point: term, channel: point_mix_channel(mix_layout, choice.index), ..DirectLight::zero() }
         }
         SOURCE_AREA => {
@@ -2974,6 +3009,109 @@ mod tests {
             render(&frame, camera, &settings, &progress, &snapshots).expect_err("a cancelled run writes no picture");
         assert!(error.is_cancelled(), "{error}");
         assert!(snapshots.take().is_none(), "a cancelled run published no image");
+    }
+
+    fn spot_floor_frame(spot: Option<scene::SpotCone>, target: DVec3) -> (SceneFrame, Camera) {
+        let mut frame = SceneFrame::default();
+        let floor = DMat4::from_translation(DVec3::new(-3000.0, -3000.0, 0.0));
+        frame.push(Drawable::new(id(2), quad(6000.0), floor, [0.8, 0.8, 0.8, 1.0]));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        frame.lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 0.0, 1000.0),
+            color: [1.0; 3],
+            power: 1000.0,
+            proxy: false,
+            radius: 0.0,
+            spot,
+        });
+        let eye = target + DVec3::new(0.0, 0.0, 1000.0);
+        let camera = Camera::default()
+            .looked_from(eye, DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_projection(scene::Projection::Orthographic { height: 10.0 });
+        (frame, camera)
+    }
+
+    fn render_linear(frame: &SceneFrame, camera: Camera) -> Vec<[f32; 3]> {
+        let request = Request::new(16, 16, 1).expect("a tiny request");
+        let settings = Settings::new(request, 1.0)
+            .expect("settings")
+            .without_denoise()
+            .with_retire(false)
+            .with_backend(Backend::Cpu);
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let pictures = render(frame, camera, &settings, &progress, &snapshots).expect("the CPU spot frame renders");
+        pictures.raw().linear().to_vec()
+    }
+
+    #[test]
+    fn a_spot_matches_a_point_inside_its_cone_and_is_dark_outside_it() {
+        let cone = scene::SpotCone { direction: -DVec3::Z, half_angle: 10.0f64.to_radians(), blend: 0.5 };
+        let centre = DVec3::ZERO;
+        let (spot_frame, spot_camera) = spot_floor_frame(Some(cone), centre);
+        let (point_frame, point_camera) = spot_floor_frame(None, centre);
+        let spot_centre = render_linear(&spot_frame, spot_camera)[8 * 16 + 8];
+        let point_centre = render_linear(&point_frame, point_camera)[8 * 16 + 8];
+        assert!(point_centre[0] > 1.0e-3, "the point light lights the floor: {point_centre:?}");
+        for channel in 0..3 {
+            let relative = (spot_centre[channel] - point_centre[channel]).abs() / point_centre[channel];
+            assert!(
+                relative < 1.0e-6,
+                "inside the inner cone the spot carries the point's full power: {spot_centre:?} vs {point_centre:?}"
+            );
+        }
+
+        let outside = DVec3::new(1000.0, 0.0, 0.0);
+        let (spot_frame, spot_camera) = spot_floor_frame(Some(cone), outside);
+        let (point_frame, point_camera) = spot_floor_frame(None, outside);
+        let spot_pixel = render_linear(&spot_frame, spot_camera)[8 * 16 + 8];
+        let point_pixel = render_linear(&point_frame, point_camera)[8 * 16 + 8];
+        assert!(point_pixel[0] > 1.0e-3, "the point light still lights that floor point: {point_pixel:?}");
+        assert!(spot_pixel[0] < 1.0e-7, "outside the cone the spot leaves only black: {spot_pixel:?}");
+    }
+
+    #[test]
+    fn a_spot_blend_is_half_power_at_the_middle_of_its_soft_edge() {
+        let cone = scene::SpotCone { direction: -DVec3::Z, half_angle: 10.0f64.to_radians(), blend: 0.5 };
+        // At 7.5 degrees the sample sits halfway between the 5 degree inner edge and the 10 degree
+        // outer edge, where the cubic smoothstep is exactly one half.
+        let target = DVec3::new(1000.0 * 7.5f64.to_radians().tan(), 0.0, 0.0);
+        let (spot_frame, spot_camera) = spot_floor_frame(Some(cone), target);
+        let (point_frame, point_camera) = spot_floor_frame(None, target);
+        let spot_pixel = render_linear(&spot_frame, spot_camera)[8 * 16 + 8];
+        let point_pixel = render_linear(&point_frame, point_camera)[8 * 16 + 8];
+        assert!(point_pixel[0] > 1.0e-3, "the point reference is lit: {point_pixel:?}");
+        let ratio = spot_pixel[0] / point_pixel[0];
+        assert!((ratio - 0.5).abs() < 0.02, "the blend midpoint is half power, got {ratio}");
+    }
+
+    #[test]
+    fn a_spot_multiplies_its_cone_by_its_ies_profile() {
+        let cone = scene::SpotCone { direction: -DVec3::Z, half_angle: 20.0f64.to_radians(), blend: 0.0 };
+        let mut bare = spot_floor_frame(Some(cone), DVec3::ZERO).0;
+        let mut shaped = bare.clone();
+        let profile = scene::IesProfile {
+            vertical_angles: vec![0.0, 90.0, 180.0],
+            horizontal_angles: vec![0.0],
+            candela: vec![240.0, 0.0, 0.0],
+        };
+        let expected = profile.candela_toward(DVec3::NEG_Z) / profile.mean_candela_sphere();
+        shaped.lighting.point_ies.push(Some(profile));
+        shaped.lighting.point_ies_frames.push(Some(geom::DQuat::IDENTITY));
+        bare.lighting.point_ies.push(None);
+        bare.lighting.point_ies_frames.push(None);
+        let camera = Camera::default()
+            .looked_from(DVec3::new(0.0, 0.0, 1000.0), DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_projection(scene::Projection::Orthographic { height: 10.0 });
+        let bare_pixel = render_linear(&bare, camera)[8 * 16 + 8][0];
+        let shaped_pixel = render_linear(&shaped, camera)[8 * 16 + 8][0];
+        assert!(bare_pixel > 1.0e-3, "the bare spot is lit: {bare_pixel}");
+        let ratio = shaped_pixel / bare_pixel;
+        assert!(
+            (ratio - expected).abs() / expected < 0.05,
+            "the spot multiplies its cone by the IES profile: {ratio} against {expected}"
+        );
     }
 
     #[test]

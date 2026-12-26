@@ -1799,6 +1799,8 @@ fn a_two_hundred_sample_image_agrees_with_a_converged_reference() {
         color: [1.0, 0.9, 0.8],
         power: 4.0e6,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     let size = Request::new(48, 36, 1).expect("a small image");
     let request = |samples: u32| Request::new(size.width(), size.height(), samples).expect("a sample count");
@@ -2211,6 +2213,8 @@ fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
             color: [1.0, 1.0, 1.0],
             power,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         frame
     };
@@ -2373,7 +2377,14 @@ fn two_boards() -> (SceneFrame, Camera) {
         (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.2e6),
         (DVec3::new(0.0, 400.0, 1200.0), [1.0, 1.0, 1.0], 3.0e6),
     ] {
-        frame.lighting.points.push(scene::PointLight { position, color: colour, power, proxy: false });
+        frame.lighting.points.push(scene::PointLight {
+            position,
+            color: colour,
+            power,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
     }
     // Straight down, twenty-five millimetres to a pixel: the join of the boards is the image's centre.
     let camera = Camera::default()
@@ -3988,7 +3999,14 @@ fn four_stripes() -> (SceneFrame, Camera) {
         (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.2e6),
         (DVec3::new(0.0, 400.0, 1200.0), [1.0, 1.0, 1.0], 3.0e6),
     ] {
-        frame.lighting.points.push(scene::PointLight { position, color: colour, power, proxy: false });
+        frame.lighting.points.push(scene::PointLight {
+            position,
+            color: colour,
+            power,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
     }
     let camera = Camera::default()
         .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
@@ -5374,6 +5392,8 @@ fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_
         color: [1.0, 1.0, 1.0],
         power: 1_000.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     frame.lighting.point_ies.push(None);
     frame.lighting.point_ies_frames.push(None);
@@ -5479,6 +5499,8 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         color: [1.0, 1.0, 1.0],
         power: 1_000.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     broken.lighting.point_ies = vec![Some(scene::IesProfile {
         vertical_angles: vec![0.0, 90.0],
@@ -5525,12 +5547,16 @@ fn mixed_kitchen() -> (SceneFrame, Camera, crate::LightIds) {
         color: [1.0, 0.9, 0.8],
         power: 1800.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     frame.lighting.points.push(scene::PointLight {
         position: DVec3::new(550.0, -100.0, 1200.0),
         color: [0.8, 0.9, 1.0],
         power: 1200.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     frame.lighting.areas.push(scene::AreaLight {
         origin: DVec3::new(0.0, 600.0, 1500.0),
@@ -5546,6 +5572,8 @@ fn mixed_kitchen() -> (SceneFrame, Camera, crate::LightIds) {
         color: [1.0, 0.97, 0.92],
         power: 900.0,
         proxy: true,
+        radius: 0.0,
+        spot: None,
     });
     frame.lighting.point_ies = vec![None, None, None];
     frame.lighting.point_ies_frames = vec![None, None, None];
@@ -5683,6 +5711,8 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
             color: [1.0, 1.0, 1.0],
             power: 1000.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
     }
     let lighting = &crowded;
@@ -5819,6 +5849,8 @@ fn reservoir_fixture() -> (SceneFrame, Camera) {
             color: [1.0, 1.0, 1.0],
             power: 800.0 + 50.0 * index as f32,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
     }
     for index in 0..4 {
@@ -5981,7 +6013,14 @@ fn light_selector_fixture() -> (SceneFrame, Camera) {
         (DVec3::new(150.0, 900.0, 1750.0), 520.0),
         (DVec3::new(1250.0, -150.0, 1350.0), 180.0),
     ] {
-        frame.lighting.points.push(scene::PointLight { position, color: [1.0, 0.96, 0.9], power, proxy: false });
+        frame.lighting.points.push(scene::PointLight {
+            position,
+            color: [1.0, 0.96, 0.9],
+            power,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
     }
     frame.lighting.areas.push(scene::AreaLight {
         origin: DVec3::new(-200.0, 150.0, 2200.0),
@@ -6121,6 +6160,8 @@ fn highlight_frame(anisotropy: f32, direction: Option<scene::DecorDirection>) ->
         color: [1.0, 1.0, 1.0],
         power: 2.0e4,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     frame
 }
@@ -7389,6 +7430,8 @@ fn volume_density_falls_with_distance_from_the_camera() {
         color: [1.0, 1.0, 1.0],
         power: 4000.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     let camera_at = |eye_y: f64| {
         Camera::default()
@@ -7473,6 +7516,8 @@ fn volume_cost_probe_reports_overhead_against_volume_off() {
         color: [1.0, 1.0, 1.0],
         power: 1800.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     let mut tracer = Tracer::new(&device).expect("the integrator compiles");
     tracer.prepare(&device, &frame, 91).expect("the frame uploads");
@@ -7660,6 +7705,8 @@ fn a_point_lamp_lights_a_localized_glow_in_the_volume() {
         color: [1.0, 1.0, 1.0],
         power: 4000.0,
         proxy: false,
+        radius: 0.0,
+        spot: None,
     });
     let camera = volume_camera();
     let request = Request::new(24, 24, 8).expect("a small render");
@@ -9221,4 +9268,52 @@ fn the_cpu_backend_matches_the_gpu_software_backend_within_tolerance_and_is_meas
         "the CPU backend differs from the GPU physical picture: RMSE {rmse:.5} > {tolerance:.5}"
     );
     assert!(elapsed.as_secs_f64() < 30.0, "the small CPU fixture took {:.3} s", elapsed.as_secs_f64());
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_spot_cone_matches_a_point_inside_and_is_dark_outside_on_the_device() {
+    // Y97: the shader's cone weight is one inside the inner cone and zero outside it, and the
+    // interior matches the same point light's power sample for sample.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to test a spot cone on");
+        return;
+    };
+    let build = |spot: Option<scene::SpotCone>, target: DVec3| {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id(2), plate(-3000.0, -3000.0, 3000.0, 3000.0, 0.0), DMat4::IDENTITY, [0.8; 4]));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.key_is_default = false;
+        frame.lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 0.0, 1000.0),
+            color: [1.0; 3],
+            power: 1000.0,
+            proxy: false,
+            radius: 0.0,
+            spot,
+        });
+        let eye = target + DVec3::new(0.0, 0.0, 1000.0);
+        let camera = Camera::default()
+            .looked_from(eye, DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_projection(scene::Projection::Orthographic { height: 10.0 });
+        (frame, camera)
+    };
+    let cone = scene::SpotCone { direction: -DVec3::Z, half_angle: 10.0f64.to_radians(), blend: 0.5 };
+    let request = Request::new(16, 16, 4).expect("a small render");
+    let (spot_frame, spot_camera) = build(Some(cone), DVec3::ZERO);
+    let (point_frame, point_camera) = build(None, DVec3::ZERO);
+    let spot_centre = linear_of(&trace_linear(&device, &queue, &spot_frame, spot_camera, request))[8 * 16 + 8];
+    let point_centre = linear_of(&trace_linear(&device, &queue, &point_frame, point_camera, request))[8 * 16 + 8];
+    assert!(point_centre[0] > 1.0e-3, "the point light lights the floor: {point_centre:?}");
+    for channel in 0..3 {
+        let relative = (spot_centre[channel] - point_centre[channel]).abs() / point_centre[channel];
+        assert!(relative < 1.0e-4, "inside the cone the spot matches the point: {spot_centre:?} vs {point_centre:?}");
+    }
+    let outside = DVec3::new(1000.0, 0.0, 0.0);
+    let (spot_frame, spot_camera) = build(Some(cone), outside);
+    let (point_frame, point_camera) = build(None, outside);
+    let spot_pixel = linear_of(&trace_linear(&device, &queue, &spot_frame, spot_camera, request))[8 * 16 + 8];
+    let point_pixel = linear_of(&trace_linear(&device, &queue, &point_frame, point_camera, request))[8 * 16 + 8];
+    assert!(point_pixel[0] > 1.0e-3, "the point reference is lit: {point_pixel:?}");
+    assert!(spot_pixel[0] < 1.0e-7, "outside the cone the spot is dark: {spot_pixel:?}");
 }

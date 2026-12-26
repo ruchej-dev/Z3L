@@ -379,6 +379,11 @@ pub(crate) struct Uniform {
     pub(crate) point_position: [[f32; 4]; MAX_POINT_LIGHTS],
     /// The point lights' linear colour, `w` their radiant power in watts.
     pub(crate) point_colour: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// `xyz` the unit emission direction of a spot light, `w` one when it is a spot (Y97).
+    pub(crate) point_direction: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// `x` half the full spot cone angle in radians, `y` blend `0..=1`, `z` radius in millimetres,
+    /// `w` unused (Y97, Y98).
+    pub(crate) point_spot: [[f32; 4]; MAX_POINT_LIGHTS],
     /// `xyz` the uniform environment's radiance, `w` unused.
     pub(crate) environment: [f32; 4],
     /// The alias table's own probabilities, one column per point light, four to a vector.
@@ -1701,11 +1706,34 @@ pub(crate) fn uniform_quality(
     };
     let mut point_position = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_colour = [[0.0f32; 4]; MAX_POINT_LIGHTS];
+    let mut point_direction = [[0.0f32; 4]; MAX_POINT_LIGHTS];
+    let mut point_spot = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_count = 0usize;
     for light in &lighting.points {
         if !light.position.is_finite() || !light.power.is_finite() || !light.color.iter().all(|c| c.is_finite()) {
             return Err(refuse("a point light's numbers are not finite"));
         }
+        if !light.radius.is_finite() || light.radius < 0.0 {
+            return Err(refuse("a point light's radius is not a non-negative finite length"));
+        }
+        let spot_direction = match &light.spot {
+            Some(spot) => {
+                let direction = spot
+                    .direction
+                    .try_normalize()
+                    .ok_or_else(|| refuse("a spot light's direction is not a finite unit vector"))?;
+                if !spot.half_angle.is_finite()
+                    || spot.half_angle <= 0.0
+                    || spot.half_angle > std::f64::consts::FRAC_PI_2
+                    || !spot.blend.is_finite()
+                    || !(0.0..=1.0).contains(&spot.blend)
+                {
+                    return Err(refuse("a spot light's cone angle or blend is out of range"));
+                }
+                Some((direction, *spot))
+            }
+            None => None,
+        };
         // An area light's centre is the viewport's proxy, never a final light; a dead lamp is no
         // light at all. Both are skipped before packing, so the alias table reads a compact list
         // of lit point lights and a proxy can neither double-count a window nor cast a hard shadow.
@@ -1714,8 +1742,17 @@ pub(crate) fn uniform_quality(
         }
         let Some(position) = point_position.get_mut(point_count) else { break };
         let Some(colour) = point_colour.get_mut(point_count) else { break };
+        let Some(direction_slot) = point_direction.get_mut(point_count) else { break };
+        let Some(spot_slot) = point_spot.get_mut(point_count) else { break };
         *position = [light.position.x as f32, light.position.y as f32, light.position.z as f32, 0.0];
         *colour = [light.color[0], light.color[1], light.color[2], light.power];
+        if let Some((direction, spot)) = spot_direction {
+            *direction_slot = [direction.x as f32, direction.y as f32, direction.z as f32, 1.0];
+            *spot_slot = [spot.half_angle as f32, spot.blend as f32, light.radius as f32, 0.0];
+        } else {
+            *direction_slot = [0.0, 0.0, -1.0, 0.0];
+            *spot_slot = [0.0, 0.0, 0.0, 0.0];
+        }
         point_count = point_count.saturating_add(1);
     }
     // The key light is the viewport's sun: its colour is the irradiance a surface facing it receives.
@@ -1799,6 +1836,8 @@ pub(crate) fn uniform_quality(
         key_direction: [direction.x as f32, direction.y as f32, direction.z as f32, 0.0],
         point_position,
         point_colour,
+        point_direction,
+        point_spot,
         environment: [environment[0], environment[1], environment[2], 0.0],
         point_probability,
         point_alias,
@@ -2255,24 +2294,32 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             power: 1000.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         frame.lighting.points.push(PointLight {
             position: DVec3::new(0.0, 0.0, 0.0),
             color: [1.0; 3],
             power: 0.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         frame.lighting.points.push(PointLight {
             position: DVec3::new(900.0, 0.0, 0.0),
             color: [1.0; 3],
             power: 5000.0,
             proxy: true,
+            radius: 0.0,
+            spot: None,
         });
         frame.lighting.points.push(PointLight {
             position: DVec3::new(750.0, 25.0, 300.0),
             color: [0.5, 0.6, 0.7],
             power: 250.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2000.0).expect("a camera");
         let uniform = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 7).expect("a uniform");
@@ -2289,6 +2336,33 @@ mod tests {
             "a lit point after a dead light and a proxy is packed into slot one, with no gap"
         );
         assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
+        assert_eq!(uniform.point_direction[0][3], 0.0, "a point light carries no cone");
+        assert_eq!(uniform.point_spot[0], [0.0; 4], "and no cone parameters");
+    }
+
+    #[test]
+    fn the_uniform_packs_a_spot_lights_cone_and_refuses_a_hostile_cone() {
+        let mut frame = SceneFrame::default();
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(100.0, 200.0, 300.0),
+            color: [1.0, 0.9, 0.8],
+            power: 250.0,
+            proxy: false,
+            radius: 250.0,
+            spot: Some(scene::SpotCone { direction: DVec3::new(0.0, 0.0, -2.0), half_angle: 0.5, blend: 0.25 }),
+        });
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect("a uniform");
+        assert_eq!(packed.point_direction[0], [0.0, 0.0, -1.0, 1.0], "the direction is normalized and flagged");
+        assert_eq!(packed.point_spot[0], [0.5, 0.25, 250.0, 0.0], "half angle, blend and radius travel together");
+
+        frame.lighting.points[0].radius = -1.0;
+        let error = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect_err("a negative radius");
+        assert!(matches!(error, FinalError::Device { .. }), "the refusal names the radius: {error}");
+        frame.lighting.points[0].radius = 0.0;
+        frame.lighting.points[0].spot = Some(scene::SpotCone { direction: DVec3::ZERO, half_angle: 0.5, blend: 0.0 });
+        let error = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect_err("a zero direction");
+        assert!(matches!(error, FinalError::Device { .. }), "the refusal names the cone: {error}");
     }
 
     #[test]
@@ -2553,7 +2627,14 @@ mod tests {
         let mut camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let mut frame = SceneFrame::default();
         let request = request();
-        frame.lighting.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::NAN,
+            color: [1.0; 3],
+            power: 10.0,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
         assert!(uniform(camera, &frame.lighting, request, (0, 0), (0, 100), 0).is_err(), "a NaN light is refused");
         frame.lighting.points.clear();
         frame.lighting.key_color = [f32::NAN, 1.0, 1.0];
@@ -2632,6 +2713,8 @@ mod tests {
             color: [1.0, 0.5, 0.25],
             power: 120.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         lighting.areas.push(scene::AreaLight {
             origin: DVec3::new(0.0, 0.0, 300.0),
@@ -2702,7 +2785,14 @@ mod tests {
         );
         let hostile = Some((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(1.0, 1.0, 1.0)));
         assert!(photon_setup(hostile, &scene::Lighting::default(), None, [0.0; 3], 1024, 16).is_err());
-        dark.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
+        dark.points.push(PointLight {
+            position: DVec3::NAN,
+            color: [1.0; 3],
+            power: 10.0,
+            proxy: false,
+            radius: 0.0,
+            spot: None,
+        });
         assert!(photon_setup(bounds, &dark, None, [0.0; 3], 1024, 16).is_err(), "a NaN light is refused");
     }
 
@@ -2764,6 +2854,8 @@ mod tests {
             color: [1.0; 3],
             power: 500.0,
             proxy: false,
+            radius: 0.0,
+            spot: None,
         });
         lighting.areas.push(scene::AreaLight {
             origin: DVec3::new(0.0, 0.0, 1500.0),

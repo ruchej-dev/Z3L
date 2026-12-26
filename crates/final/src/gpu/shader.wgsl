@@ -209,6 +209,10 @@ struct Uniform {
     point_position: array<vec4<f32>, 8>,
     // rgb: linear colour; a: radiant power in watts.
     point_colour: array<vec4<f32>, 8>,
+    // xyz: the unit emission direction of a spot; w: one when this light is a spot (Y97).
+    point_direction: array<vec4<f32>, 8>,
+    // x: half the full cone angle in radians; y: blend 0..=1; z: radius in mm; w: unused.
+    point_spot: array<vec4<f32>, 8>,
     // xyz: the uniform environment's radiance.
     environment: vec4<f32>,
     // The alias table's own threshold per column, four columns to a vector.
@@ -3479,6 +3483,47 @@ fn point_ies_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
     return ies_weight(slot, rotate_inverse(frame, light_to_surface), false);
 }
 
+// How much of a point or spot light passes its cone toward a surface (Y97). A point light is
+// everywhere; a spot has a full inner cone, a smoothstep blend band and nothing beyond the outer
+// cone, the same formula as `scene::SpotCone::attenuation`.
+fn point_spot_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
+    if (index >= MAX_POINT_LIGHTS || camera.point_direction[index].w < 0.5) {
+        return 1.0;
+    }
+    let to_surface = safe_normalize(light_to_surface);
+    let direction = safe_normalize(camera.point_direction[index].xyz);
+    let half_angle = camera.point_spot[index].x;
+    if (!(half_angle > 0.0) || !(half_angle <= 1.5707964)) {
+        return 0.0;
+    }
+    let blend = clamp(camera.point_spot[index].y, 0.0, 1.0);
+    let inner = half_angle * (1.0 - blend);
+    let angle = acos(clamp(dot(direction, to_surface), -1.0, 1.0));
+    if (angle <= inner) {
+        return 1.0;
+    }
+    if (angle >= half_angle) {
+        return 0.0;
+    }
+    let span = half_angle - inner;
+    if (!(span > 0.0)) {
+        return 0.0;
+    }
+    let t = clamp((angle - inner) / span, 0.0, 1.0);
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+
+// A uniform direction inside the spot's outer cone, used by the photon pass so a spot emits its
+// photons where it points.
+fn sample_spot_direction(direction: vec3<f32>, half_angle: f32, u: vec2<f32>) -> vec3<f32> {
+    let cos_half = cos(clamp(half_angle, 0.0001, 1.5707963));
+    let cos_theta = mix(cos_half, 1.0, clamp(u.x, 0.0, 1.0));
+    let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+    let phi = 2.0 * PI * u.y;
+    let frame = frame_of(direction);
+    return to_world(frame, vec3<f32>(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta));
+}
+
 fn area_ies_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
     if (index >= 4u) {
         return 1.0;
@@ -4242,8 +4287,9 @@ fn point_light_term(
     let value = bsdf_eval(material, wo, local, inside);
     let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6 / (4.0 * PI * distance_squared);
     let ies = point_ies_weight(picked, -direction);
+    let spot = point_spot_weight(picked, -direction);
     // A point light is a delta source: its BSDF density is zero, so its MIS weight is one.
-    return value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies / probability;
+    return value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * spot / probability;
 }
 
 // The unified per-vertex source selection (Y90): every active source leaf carries its local
@@ -4286,8 +4332,12 @@ fn point_source_weight(index: u32, position: vec3<f32>, normal: vec3<f32>) -> f3
     if (!(cosine > 0.0)) {
         return 0.0;
     }
+    let spot = point_spot_weight(index, -direction);
+    if (!(spot > 0.0)) {
+        return 0.0;
+    }
     return max(luminance_of(colour.rgb), 0.0) * colour.a * LIGHT_EXPOSURE * 1.0e6
-        * cosine / (4.0 * PI * distance_squared);
+        * cosine * spot / (4.0 * PI * distance_squared);
 }
 
 fn area_source_weight(index: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -5306,7 +5356,8 @@ fn reservoir_target(
         let value = bsdf_eval(material, wo, local, inside);
         let irradiance = LIGHT_EXPOSURE * camera.point_colour[index].a * 1.0e6 / (4.0 * PI * distance_squared);
         let ies = point_ies_weight(index, -direction);
-        let colour = value * local.z * spectral_colour(camera.point_colour[index].rgb) * irradiance * ies;
+        let spot = point_spot_weight(index, -direction);
+        let colour = value * local.z * spectral_colour(camera.point_colour[index].rgb) * irradiance * ies * spot;
         return ReservoirTarget(colour, luminance_of(colour), source, direction, distance);
     }
     let index = word & 2147483647u;
@@ -5626,13 +5677,21 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
             if (share > 0.0) {
                 origin = camera.point_position[picked].xyz;
                 let u = sample_pair(1u, index, seed);
-                let z = 1.0 - 2.0 * u.x;
-                let r = sqrt(max(0.0, 1.0 - z * z));
-                let phi = 2.0 * PI * u.y;
-                direction = vec3<f32>(r * cos(phi), r * sin(phi), z);
+                var spot_spread = 1.0;
+                if (camera.point_direction[picked].w > 0.5) {
+                    let half_angle = camera.point_spot[picked].x;
+                    direction = sample_spot_direction(camera.point_direction[picked].xyz, half_angle, u);
+                    spot_spread = 2.0 * PI * (1.0 - cos(clamp(half_angle, 0.0001, 1.5707963)))
+                        * point_spot_weight(picked, direction);
+                } else {
+                    let z = 1.0 - 2.0 * u.x;
+                    let r = sqrt(max(0.0, 1.0 - z * z));
+                    let phi = 2.0 * PI * u.y;
+                    direction = vec3<f32>(r * cos(phi), r * sin(phi), z);
+                }
                 let power =
                     camera.point_colour[picked].rgb * camera.point_colour[picked].a * LIGHT_EXPOSURE * 1.0e6;
-                flux = power * point_ies_weight(picked, direction) / (total * p_point * share);
+                flux = power * point_ies_weight(picked, direction) * spot_spread / (total * p_point * share);
                 valid = true;
             }
         }
@@ -6225,7 +6284,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                                 LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
                                 / (4.0 * PI * distance_squared);
                             let ies = point_ies_weight(picked, -direction);
-                            let light = camera.point_colour[picked].rgb * irradiance * ies * through_light / share;
+                            let spot = point_spot_weight(picked, -direction);
+                            let light = camera.point_colour[picked].rgb * irradiance * ies * spot * through_light / share;
                             scattered = scattered
                                 + volume_inscatter(distance, local_extinction, color, brightness, phase_value, light);
                         }
