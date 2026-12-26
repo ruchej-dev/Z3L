@@ -167,21 +167,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
-- `[ ]` **Y98** T3 Finite-size sun angle and point/spot radius in the final render (soft shadows, delta preserved at zero)
-  Why: Owner directive 2026-12-25: finite-size emitters in the final render: Blender-like soft
-   sun shadows (Angle) and soft point/spot shadows (Radius). Today sun/point/spot delta paths
-   are hard; T3 adds physically sampled finite emitters while keeping zero-size delta paths.
-  Shape: T3 finite-size emitters in final CPU+GPU: when sun angle > 0 sample the sun direction
-   as a disc/cone of half-angle angle/2 with directional MIS against BSDF instead of a delta;
-   angle 0 keeps today's exact delta path. When point/spot radius > 0 sample a sphere/cone
-   toward the receiver so penumbra widens with distance; radius 0 keeps the exact delta path.
-   Integrate with light tree/alias weights, MIS and shadow visibility; unbiased tests against
-   converged references (area/energy/penumbra width scaling), CPU parity; legacy fixtures with
-   zero angle/radius stay byte-identical and pass T0 baseline gate.
-  Done: Sun angle and point/spot radius produce correctly normalized soft shadows in GPU and
-   CPU, converge to reference, zero values are byte-identical; baseline quality/throughput gate
-   holds; render tests and cargo xtask ci --changed green.
-  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs`
 - `[ ]` **Y99** T4 Remaining Blender light settings and remove final light caps/truncation (shapes, spread, temperature, exposure, cast_shadow, factors, multiple suns, dynamic tables, light mix)
   Why: Owner directive 2026-12-25: add every Blender light setting that fits our functionality
    (explicitly Cast Shadow, plus factors, temperature, exposure, area shapes/spread/normalize)
@@ -241,6 +226,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y98** T3 Finite-size sun angle and point/spot radius in the final render (soft shadows, delta preserved at zero)
+  Why: Owner directive 2026-12-25: finite-size emitters in the final render: Blender-like soft
+   sun shadows (Angle) and soft point/spot shadows (Radius). Today sun/point/spot delta paths
+   are hard; T3 adds physically sampled finite emitters while keeping zero-size delta paths.
+  Shape: T3 finite-size emitters in final CPU+GPU: when sun angle > 0 sample the sun direction
+   as a disc/cone of half-angle angle/2 with directional MIS against BSDF instead of a delta;
+   angle 0 keeps today's exact delta path. When point/spot radius > 0 sample a sphere/cone
+   toward the receiver so penumbra widens with distance; radius 0 keeps the exact delta path.
+   Integrate with light tree/alias weights, MIS and shadow visibility; unbiased tests against
+   converged references (area/energy/penumbra width scaling), CPU parity; legacy fixtures with
+   zero angle/radius stay byte-identical and pass T0 baseline gate.
+  Done: Sun angle and point/spot radius produce correctly normalized soft shadows in GPU and
+   CPU, converge to reference, zero values are byte-identical; baseline quality/throughput gate
+   holds; render tests and cargo xtask ci --changed green.
+  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs` — `f366cfa`
 
 - `[x]` **Y97** T2 Spot lighting in the final render (CPU and GPU) with cone, blend, radius and IES
   Why: Owner directive 2026-12-25: Spot is required for kitchen/built-in downlights in the
