@@ -71,32 +71,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    --changed is green.
   `files: app/src/scene_gizmo.rs,app/src/scene_build.rs,app/src/document.rs,crates/render/src/lib.rs,crates/scene/src/lib.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs`
 
-- `[ ]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
-  Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
-   group/container and its parameters live in the tool, not on an array object. It must create
-   an array object that carries editable parameters, and it must have a Convert to objects
-   parameter/action so the array becomes just the ordinary created objects.
-  Shape: Replace the plain-container controller (a generic group carrying the ArrayRecord
-   system property, edited only through the armed Array tool, ADR 0381/U222) with a first-class
-   array object: it appears as its own node kind/entity in the tree and inspector (not as a
-   generic group), with its own card and icon, and its parameters (source, counts X/Y/Z,
-   spacing X/Y/Z, copies/linked mode) are visible and editable any time the array object is
-   selected, each edit updating members in one undo entry. Members are derived/owned by the
-   array object rather than shown as ordinary group children. Add a Convert to objects
-   control/parameter on the array object (replacing/renaming the old Bake action) that
-   dissolves the array object and leaves the already created member objects as ordinary nodes
-   at identical world placements, with no parametric record left; one undo restores the array.
-   Update commands, model, schema/ADR (supersede ADR 0381's container decision and U222's
-   tool-only editing), inventory rows, messages EN/RU and the ui-design audit; if the
-   serialized layout changes follow ADR 0096 (schema bump, no old loader, golden, changelog
-   line).
-  Done: Headless/UI tests prove the array tool creates a dedicated array object (not a plain
-   group), its card shows and edits counts/spacing/mode with one undo per edit, members update
-   and linked/copies semantics still hold, Convert to objects turns it into ordinary member
-   objects at unchanged world placements and removes the array object, undo restores it;
-   tree/card labels and inventory are complete, both themes/languages fit; cargo xtask ci
-   --changed is green.
-  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,crates/ui/src/editor/array.rs,crates/ui/src/tool_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/container_card.rs,crates/ui/src/inventory.rs,crates/model/src/node.rs`
 - `[ ]` **Z1** Drafting foundation: dimension and text/annotation document entities, anchors, persistence and commands
   Why: Owner request 2026-12-25: create a new task section for drawing dimension tools and
    annotation objects. Dimensions and text/notes must be modelled document data before tools
@@ -282,6 +256,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
+  Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
+   group/container and its parameters live in the tool, not on an array object. It must create
+   an array object that carries editable parameters, and it must have a Convert to objects
+   parameter/action so the array becomes just the ordinary created objects.
+  Shape: Replace the plain-container controller (a generic group carrying the ArrayRecord
+   system property, edited only through the armed Array tool, ADR 0381/U222) with a first-class
+   array object: it appears as its own node kind/entity in the tree and inspector (not as a
+   generic group), with its own card and icon, and its parameters (source, counts X/Y/Z,
+   spacing X/Y/Z, copies/linked mode) are visible and editable any time the array object is
+   selected, each edit updating members in one undo entry. Members are derived/owned by the
+   array object rather than shown as ordinary group children. Add a Convert to objects
+   control/parameter on the array object (replacing/renaming the old Bake action) that
+   dissolves the array object and leaves the already created member objects as ordinary nodes
+   at identical world placements, with no parametric record left; one undo restores the array.
+   Update commands, model, schema/ADR (supersede ADR 0381's container decision and U222's
+   tool-only editing), inventory rows, messages EN/RU and the ui-design audit; if the
+   serialized layout changes follow ADR 0096 (schema bump, no old loader, golden, changelog
+   line).
+  Done: Headless/UI tests prove the array tool creates a dedicated array object (not a plain
+   group), its card shows and edits counts/spacing/mode with one undo per edit, members update
+   and linked/copies semantics still hold, Convert to objects turns it into ordinary member
+   objects at unchanged world placements and removes the array object, undo restores it;
+   tree/card labels and inventory are complete, both themes/languages fit; cargo xtask ci
+   --changed is green.
+  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,crates/ui/src/editor/array.rs,crates/ui/src/tool_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/container_card.rs,crates/ui/src/inventory.rs,crates/model/src/node.rs` — `eed8134`
 
 - `[x]` **Y96** T1 light model, commands, card and MCP: Spot plus Blender-like settings (schema bump, settings only)
   Why: Owner directive 2026-12-25: bring Z3L lights to Blender's settings in the final render.
