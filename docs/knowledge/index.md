@@ -305,6 +305,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:drawing-draft` | map | Drawing draft | `plan/map.md` |
 | `map:drawing-tool-preview` | map | Drawing tool preview | `plan/map.md` |
 | `map:drilling-a-hole-by-hand` | map | Drilling a hole by hand | `plan/map.md` |
+| `map:dynamic-final-light-tables-and-light-settings` | map | Dynamic final light tables and light settings | `plan/map.md` |
 | `map:editor-view-state` | map | Editor view state | `plan/map.md` |
 | `map:empty-space-tool` | map | Empty-space tool | `plan/map.md` |
 | `map:evaluation-cache` | map | Evaluation cache | `plan/map.md` |
