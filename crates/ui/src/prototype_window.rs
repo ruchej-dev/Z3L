@@ -25,8 +25,18 @@ use crate::targets::{self, Target, TargetKind};
 const WIDTH: f32 = 1020.0;
 /// The window's first height in points.
 const HEIGHT: f32 = 720.0;
+/// The narrowest the window may be dragged, in points.
+const MIN_WIDTH: f32 = 720.0;
+/// The shortest the window may be dragged, in points.
+const MIN_HEIGHT: f32 = 420.0;
 /// The width of the library column on the left, in points.
 const LIBRARY_WIDTH: f32 = 224.0;
+/// The gap between the two columns, in points.
+const GAP: f32 = 8.0;
+/// The narrowest the card column shrinks to while the library keeps its column, in points.
+const RIGHT_MIN: f32 = 360.0;
+/// The shortest body height kept before the window itself asks for more room, in points.
+const MIN_BODY: f32 = 200.0;
 /// The label column width of a card or record row, in points.
 const LABEL_WIDTH: f32 = 148.0;
 /// The width of a parameter row's numeric field.
@@ -493,44 +503,95 @@ impl PrototypeWindow {
         let mut open = self.open;
         let title = Message::PrototypesTitle.text(lang);
         let shown = Window::new(title)
+            .id(egui::Id::unique("prototype_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_size([WIDTH, HEIGHT])
+            .min_width(MIN_WIDTH)
+            .min_height(MIN_HEIGHT)
             .show(ctx, |ui| {
-                let body_height = (HEIGHT - 150.0).max(260.0);
+                // The card's status line sits above the scroll areas and is always present, so an
+                // instantiate/save refusal stays visible however the card is scrolled, and its
+                // wrapped height is already paid before the body measures what is left (X164).
+                let status_text = match &self.status {
+                    Some(status) if self.status_is_error => Message::PrototypesRefused.with(lang, [status.as_str()]),
+                    Some(status) => status.clone(),
+                    None => Message::PrototypesStatusIdle.text(lang).to_owned(),
+                };
+                let status_is_error = self.status_is_error && self.status.is_some();
+                let status_row = ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(Message::PrototypesStatusLabel.text(lang))
+                            .small()
+                            .color(crate::theme::text_dim(ui)),
+                    );
+                    if status_is_error {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&status_text).color(crate::theme::danger(ui)).strong(),
+                            )
+                            .wrap(),
+                        )
+                    } else {
+                        ui.add(egui::Label::new(&status_text).wrap())
+                    }
+                });
+                targets::register_field(
+                    ui.ctx(),
+                    "ui.prototypes.status",
+                    Message::PrototypesStatusLabel.text(lang),
+                    status_text,
+                    true,
+                    None,
+                    &status_row.inner,
+                );
+                ui.separator();
+                // A resizable egui window follows its content (`desired_size.max(last_content_size)`),
+                // so the body is measured from the room left after the status row, with a slack for
+                // the scroll gutter and a fixed gap between the columns; nothing asks for the
+                // window's available size as a minimum (X164). The bounded ScrollAreas below fill
+                // their own columns.
+                let slack = ui.spacing().scroll.bar_width;
+                let right_width = (ui.available_width() - LIBRARY_WIDTH - GAP - slack).max(RIGHT_MIN);
+                let body_height = (ui.available_height() - 2.0).max(MIN_BODY);
                 let mut selected_now = None;
                 let mut new_clicked = false;
                 let mut duplicate_clicked = false;
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     ui.allocate_ui_with_layout(
                         egui::vec2(LIBRARY_WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(LIBRARY_WIDTH);
                             ui.label(Message::PrototypesLibrary.text(lang));
-                            ScrollArea::vertical().id_salt("prototypes_library").max_height(230.0).show(ui, |ui| {
-                                for prototype in library.all() {
-                                    let suffix = if library.is_built_in(&prototype.id) {
-                                        format!(" — {}", Message::PrototypesBuiltIn.text(lang))
-                                    } else {
-                                        String::new()
-                                    };
-                                    let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
-                                    let selected = self.selected.as_deref() == Some(prototype.id.as_str());
-                                    let row = ui.selectable_label(selected, &label);
-                                    let id = format!("ui.prototypes.row.{}", prototype.id);
-                                    targets::register(
-                                        ui.ctx(),
-                                        Target::new(id, label.clone(), TargetKind::Row)
-                                            .value(if selected { "selected" } else { "idle" })
-                                            .rect(row.rect.is_positive().then_some(row.rect)),
-                                    );
-                                    if row.clicked() {
-                                        selected_now = Some(prototype.id.clone());
+                            ScrollArea::vertical()
+                                .id_salt("prototypes_library")
+                                .max_height(230.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for prototype in library.all() {
+                                        let suffix = if library.is_built_in(&prototype.id) {
+                                            format!(" — {}", Message::PrototypesBuiltIn.text(lang))
+                                        } else {
+                                            String::new()
+                                        };
+                                        let label = format!("{} ({}){suffix}", prototype.name, prototype.version);
+                                        let selected = self.selected.as_deref() == Some(prototype.id.as_str());
+                                        let row = ui.selectable_label(selected, &label);
+                                        let id = format!("ui.prototypes.row.{}", prototype.id);
+                                        targets::register(
+                                            ui.ctx(),
+                                            Target::new(id, label.clone(), TargetKind::Row)
+                                                .value(if selected { "selected" } else { "idle" })
+                                                .rect(row.rect.is_positive().then_some(row.rect)),
+                                        );
+                                        if row.clicked() {
+                                            selected_now = Some(prototype.id.clone());
+                                        }
                                     }
-                                }
-                            });
+                                });
                             ui.horizontal_wrapped(|ui| {
                                 let new = ui.button(Message::PrototypesNew.text(lang));
                                 targets::register_control(
@@ -559,7 +620,7 @@ impl PrototypeWindow {
                             });
                             ui.separator();
                             ui.label(Message::SkillCardsTitle.text(lang));
-                            ScrollArea::vertical().id_salt("prototypes_cards").max_height(body_height - 330.0).show(
+                            ScrollArea::vertical().id_salt("prototypes_cards").auto_shrink([false, false]).show(
                                 ui,
                                 |ui| {
                                     if cards.is_empty() {
@@ -604,84 +665,51 @@ impl PrototypeWindow {
                             );
                         },
                     );
-                    ui.separator();
+                    ui.add_space(GAP);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width().max(260.0), body_height),
+                        egui::vec2(right_width, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ScrollArea::vertical().id_salt("prototypes_body").max_height(body_height).show(ui, |ui| {
-                                if let Some(id) = selected_now {
-                                    self.select(&id, library, catalogue);
-                                }
-                                if new_clicked {
-                                    self.new_draft();
-                                }
-                                if duplicate_clicked {
-                                    self.duplicate(library, lang);
-                                }
-                                if let Some(selected) = self.selected.clone().and_then(|id| library.get(&id).cloned()) {
-                                    self.ensure_card_defaults(&selected, catalogue);
+                            ui.set_width(right_width);
+                            ScrollArea::vertical().id_salt("prototypes_body").auto_shrink([false, false]).show(
+                                ui,
+                                |ui| {
+                                    if let Some(id) = selected_now {
+                                        self.select(&id, library, catalogue);
+                                    }
+                                    if new_clicked {
+                                        self.new_draft();
+                                    }
+                                    if duplicate_clicked {
+                                        self.duplicate(library, lang);
+                                    }
+                                    if let Some(selected) =
+                                        self.selected.clone().and_then(|id| library.get(&id).cloned())
+                                    {
+                                        self.ensure_card_defaults(&selected, catalogue);
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} — {}",
+                                                    Message::PrototypesCard.text(lang),
+                                                    selected.name
+                                                ))
+                                                .strong(),
+                                            );
+                                            self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                                        });
+                                        ui.add_space(8.0);
+                                    }
                                     egui::Frame::group(ui.style()).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} — {}",
-                                                Message::PrototypesCard.text(lang),
-                                                selected.name
-                                            ))
-                                            .strong(),
-                                        );
-                                        self.card_ui(ui, &selected, lang, &mut act, library, catalogue);
+                                        self.record_ui(ui, lang, &mut act, library);
                                     });
-                                    ui.add_space(8.0);
-                                }
-                                egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    self.record_ui(ui, lang, &mut act, library);
-                                });
-                            });
+                                },
+                            );
                         },
                     );
                 });
-                // The card's status line is pinned below the scroll areas and is always present,
-                // so an instantiate/save refusal stays visible however the card is scrolled.
-                ui.separator();
-                let status_text = match &self.status {
-                    Some(status) if self.status_is_error => Message::PrototypesRefused.with(lang, [status.as_str()]),
-                    Some(status) => status.clone(),
-                    None => Message::PrototypesStatusIdle.text(lang).to_owned(),
-                };
-                let status_is_error = self.status_is_error && self.status.is_some();
-                let status_row = ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 22.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(Message::PrototypesStatusLabel.text(lang))
-                                .small()
-                                .color(crate::theme::text_dim(ui)),
-                        );
-                        if status_is_error {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&status_text).color(crate::theme::danger(ui)).strong(),
-                                )
-                                .wrap(),
-                            )
-                        } else {
-                            ui.add(egui::Label::new(&status_text).wrap())
-                        }
-                    },
-                );
-                targets::register_field(
-                    ui.ctx(),
-                    "ui.prototypes.status",
-                    Message::PrototypesStatusLabel.text(lang),
-                    status_text,
-                    true,
-                    None,
-                    &status_row.inner,
-                );
             });
         if let Some(inner) = shown {
             let rect = inner.response.rect;
@@ -1617,6 +1645,131 @@ mod tests {
         assert_eq!(ends.get(&0), Some(&7), "the outer object folds over the whole record");
         assert_eq!(ends.get(&1), Some(&3), "the nested object folds at its brace");
         assert_eq!(ends.get(&4), Some(&6), "the array folds at its bracket");
+    }
+
+    fn show_prototype_frame(
+        ctx: &Context,
+        window: &mut PrototypeWindow,
+        library: &PrototypeLibrary,
+        catalogue: &Catalogue,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+    ) {
+        targets::begin_frame(ctx);
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = window.show(ui.ctx(), library, &SkillCardLibrary::empty(), catalogue, Lang::En);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_window_keeps_its_size_and_sheds_height_when_the_corner_is_dragged_in() {
+        // The prototype window used to measure its body from the default HEIGHT constant and put a
+        // vertical separator in the two-column row; the separator asked for the window's whole
+        // remaining height, so the content minimum stayed above the screen and the window could not
+        // shrink, growing upward against the top edge on every repaint. A resizable egui window
+        // follows `desired_size.max(last_content_size)`, so with the body measured from the room
+        // left after the status row the rect must stay put and a corner drag must shrink it.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let id = egui::Id::unique("prototype_window");
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let opened = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            opened.width() < screen.width() - 100.0 && opened.height() < screen.height() - 100.0,
+            "the window has room to grow around it: {opened:?}"
+        );
+        for frame in 0..100 {
+            let phase = frame as f32 * 0.13;
+            let at = opened.min
+                + egui::vec2(
+                    opened.width() * (0.5 + 0.42 * phase.sin()),
+                    opened.height() * (0.5 + 0.42 * (phase * 1.7).cos()),
+                );
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+            let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+            assert_eq!(rect, opened, "frame {frame}: the window keeps the rect it opened at");
+        }
+        window.refused("the mechanism record carries no number and the card states no extension".to_owned());
+        for frame in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+            let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+            assert_eq!(rect, opened, "frame {frame}: the refusal row does not stretch the window");
+        }
+        let press = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let grab = opened.right_bottom() - egui::vec2(4.0, 4.0);
+        let delta = egui::vec2(-90.0, -70.0);
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(grab), press(grab, true)],
+        );
+        for step in 1..=5 {
+            let at = grab + delta * (step as f32 / 5.0);
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+        }
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(grab + delta, false)]);
+        let smaller = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            smaller.width() < opened.width() - 40.0 && smaller.height() < opened.height() - 30.0,
+            "the corner drag shrinks the window both ways: opened {opened:?}, smaller {smaller:?}"
+        );
+        let grab = smaller.right_bottom() - egui::vec2(4.0, 4.0);
+        let delta = egui::vec2(90.0, 70.0);
+        show_prototype_frame(
+            &ctx,
+            &mut window,
+            &library,
+            &catalogue,
+            screen,
+            vec![egui::Event::PointerMoved(grab), press(grab, true)],
+        );
+        for step in 1..=5 {
+            let at = grab + delta * (step as f32 / 5.0);
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![egui::Event::PointerMoved(at)]);
+        }
+        show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, vec![press(grab + delta, false)]);
+        let grown = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(
+            grown.width() > smaller.width() + 40.0 && grown.height() > smaller.height() + 30.0,
+            "the corner drag grows it back: smaller {smaller:?}, grown {grown:?}"
+        );
+    }
+
+    #[test]
+    fn the_window_fits_a_small_screen_with_its_title_bar_reachable() {
+        // On the owner's laptop the default 720 pt window was taller than the work area, so egui
+        // clamped its top under the chrome and the title bar could not be grabbed; measured from the
+        // room left in the window, a 900 x 700 screen holds the whole window and keeps the title.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let id = egui::Id::unique("prototype_window");
+        let library = PrototypeLibrary::built_in();
+        let catalogue = catalog::default_catalogue().expect("starter catalogue");
+        let ctx = Context::default();
+        let mut window = PrototypeWindow::new();
+        window.open(&library, &catalogue);
+        for _ in 0..3 {
+            show_prototype_frame(&ctx, &mut window, &library, &catalogue, screen, Vec::new());
+        }
+        let rect = ctx.memory(|memory| memory.area_rect(id)).expect("the window drew");
+        assert!(rect.top() >= screen.top() - 0.5, "the title bar stays on the screen: {rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5, "the window fits the work area: {rect:?}");
+        assert!(rect.height() >= MIN_HEIGHT - 0.5, "the window still holds its minimum: {rect:?}");
     }
 
     #[test]
