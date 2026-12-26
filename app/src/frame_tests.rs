@@ -22368,3 +22368,361 @@ fn no_drawn_gizmo_handle_starts_the_rubber_band() {
         assert!(harness.app.tabs.active().rubber_band().is_none(), "{name}: pressing its ring starts no rubber band");
     }
 }
+
+/// A scene with the sample board and one circular sketch above it for the dimension tools.
+fn dimension_harness(name: &str) -> Harness {
+    use model::{Path, Placement};
+    let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let root = session.project().root().id();
+    let circle = Path::circle([testkit::millimetres(300), testkit::millimetres(200)], testkit::millimetres(50))
+        .expect("a circular path");
+    let placement = Placement::new(geom::DVec3::new(0.0, 0.0, 40.0), geom::DQuat::IDENTITY).expect("above the board");
+    session
+        .dispatch(
+            "object.path.create",
+            &serde_json::json!({
+                "parent": root,
+                "name": "Round",
+                "placement": placement,
+                "path": circle,
+            }),
+        )
+        .expect("the circular sketch is added");
+    let mut harness = Harness::with_session(name, session);
+    if let Some(tab) = ui::toolbars::spec::tab("scene") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness
+}
+
+fn dimension_screen(harness: &Harness, x: f64, y: f64, z: f64) -> egui::Pos2 {
+    gizmo_math::screen_point(harness.camera(), harness.scene(), geom::DVec3::new(x, y, z))
+        .expect("the point is on screen")
+}
+
+fn arm_dimension_cell(harness: &mut Harness, label: &str) {
+    let cell = harness.face(label).unwrap_or_else(|| panic!("the Scene ribbon draws `{label}`: {:?}", harness.faces));
+    harness.click(cell, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().editor.dimension_armed(), "`{label}` arms a dimension tool");
+}
+
+fn click_dimension_point(harness: &mut Harness, x: f64, y: f64, z: f64) {
+    let at = dimension_screen(harness, x, y, z);
+    harness.click(at, egui::PointerButton::Primary);
+}
+
+#[test]
+fn a_dimension_linear_tool_previews_commits_cancels_and_undoes_from_pointer_clicks() {
+    let mut harness = dimension_harness("dimension-linear-pointer");
+    let before = harness.revision();
+
+    arm_dimension_cell(&mut harness, Message::DimensionSmart.text(Lang::En));
+    click_dimension_point(&mut harness, 50.0, 50.0, 18.0);
+    assert_eq!(harness.app.tabs.active().editor.dimension().map(|d| d.points().len()), Some(1));
+    let second = dimension_screen(&harness, 250.0, 50.0, 18.0);
+    harness.run(vec![egui::Event::PointerMoved(second)]);
+    harness.settle();
+    assert!(harness.drew("200"), "the live preview shows the measured value before the click: {:?}", harness.drawn);
+    harness.click(second, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().editor.dimension().is_some_and(|d| d.is_placing()));
+    click_dimension_point(&mut harness, 150.0, 120.0, 18.0);
+
+    let document = harness.app.tabs.active();
+    assert_eq!(document.session.project().dimensions().len(), 1, "the click wrote one dimension");
+    let dimension = document.session.project().dimensions().first().expect("the dimension").clone();
+    assert!(document.editor.selected_dimension() == Some(dimension.id()), "the new dimension is selected");
+    assert_eq!(
+        dimension.kind(),
+        model::DimensionKind::Linear {
+            orientation: model::LinearOrientation::Horizontal,
+            arrangement: model::LinearArrangement::Single,
+        },
+        "the smart linear tool follows the dominant span"
+    );
+    assert_eq!(
+        document.session.project().measure_dimension(&dimension).expect("matches").lengths(),
+        Some(&[testkit::millimetres(200)][..])
+    );
+    assert_eq!(dimension.placement().offset, testkit::millimetres(70), "the placement click set the offset");
+    assert!(harness.revision() != before, "one command moved the revision");
+    assert!(harness.drew("200"), "the committed label draws in the viewport: {:?}", harness.drawn);
+    assert!(
+        harness.drew(Message::DimensionCard.text(Lang::En)),
+        "the inspector opens the dimension card: {:?}",
+        harness.drawn
+    );
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo entry");
+    assert!(harness.app.tabs.active().session.project().dimensions().is_empty(), "undo removes the dimension");
+    harness.app.tabs.active_mut().session.redo().expect("one redo entry");
+    assert_eq!(harness.app.tabs.active().session.project().dimensions().len(), 1, "redo restores it");
+
+    // Escape drops a live draft and the tool without writing a second dimension.
+    harness.run(vec![egui::Event::PointerMoved(second)]);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().editor.dimension_armed(), "Escape leaves the dimension tool");
+    let revision = harness.revision();
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .editor
+        .start_dimension_tool(ui::DimensionTool::Linear(ui::DimensionOrientation::Smart));
+    click_dimension_point(&mut harness, 50.0, 50.0, 18.0);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.revision(), revision, "a cancelled draft writes nothing");
+    assert_eq!(harness.app.tabs.active().session.project().dimensions().len(), 1, "and adds no dimension");
+}
+
+#[test]
+fn every_point_dimension_tool_builds_its_kind_and_value() {
+    type PointCase = (ui::DimensionTool, Vec<(f64, f64)>, model::DimensionKind, Vec<i64>);
+    let cases: Vec<PointCase> = vec![
+        (
+            ui::DimensionTool::Linear(ui::DimensionOrientation::Horizontal),
+            vec![(50.0, 50.0), (250.0, 50.0)],
+            model::DimensionKind::Linear {
+                orientation: model::LinearOrientation::Horizontal,
+                arrangement: model::LinearArrangement::Single,
+            },
+            vec![200],
+        ),
+        (
+            ui::DimensionTool::Linear(ui::DimensionOrientation::Vertical),
+            vec![(50.0, 50.0), (50.0, 150.0)],
+            model::DimensionKind::Linear {
+                orientation: model::LinearOrientation::Vertical,
+                arrangement: model::LinearArrangement::Single,
+            },
+            vec![100],
+        ),
+        (
+            ui::DimensionTool::Linear(ui::DimensionOrientation::Aligned),
+            vec![(50.0, 50.0), (170.0, 210.0)],
+            model::DimensionKind::Linear {
+                orientation: model::LinearOrientation::Aligned,
+                arrangement: model::LinearArrangement::Single,
+            },
+            vec![200],
+        ),
+        (
+            ui::DimensionTool::Ordinate(ui::DimensionOrientation::Smart),
+            vec![(50.0, 50.0), (50.0, 150.0)],
+            model::DimensionKind::Ordinate { orientation: model::LinearOrientation::Vertical },
+            vec![100],
+        ),
+    ];
+    let mut harness = dimension_harness("dimension-point-tools");
+    for (index, (tool, points, expected_kind, values)) in cases.into_iter().enumerate() {
+        harness.app.tabs.active_mut().editor.start_dimension_tool(tool);
+        let before = harness.app.tabs.active().session.project().dimensions().len();
+        for (x, y) in points {
+            click_dimension_point(&mut harness, x, y, 18.0);
+        }
+        click_dimension_point(&mut harness, 180.0, 160.0, 18.0);
+        let document = harness.app.tabs.active();
+        let dimensions = document.session.project().dimensions();
+        assert_eq!(dimensions.len(), before + 1, "case {index} committed one dimension");
+        let dimension = dimensions.last().expect("the new dimension");
+        assert_eq!(dimension.kind(), expected_kind, "case {index} kind");
+        let measured = document.session.project().measure_dimension(dimension).expect("measured");
+        let expected: Vec<units::Length> = values.iter().map(|value| testkit::millimetres(*value)).collect();
+        assert_eq!(measured.lengths(), Some(expected.as_slice()), "case {index} value");
+    }
+
+    // Multi-point tools finish on Enter.
+    for (tool, arrangement) in [
+        (ui::DimensionTool::Baseline(ui::DimensionOrientation::Smart), model::LinearArrangement::Baseline),
+        (ui::DimensionTool::Chain(ui::DimensionOrientation::Smart), model::LinearArrangement::Chain),
+    ] {
+        harness.app.tabs.active_mut().editor.start_dimension_tool(tool);
+        let before = harness.app.tabs.active().session.project().dimensions().len();
+        for x in [50.0, 150.0, 250.0] {
+            click_dimension_point(&mut harness, x, 50.0, 18.0);
+        }
+        harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+        let document = harness.app.tabs.active();
+        let dimensions = document.session.project().dimensions();
+        assert_eq!(dimensions.len(), before + 1, "Enter committed the arranged dimension");
+        let dimension = dimensions.last().expect("the arranged dimension");
+        assert_eq!(
+            dimension.kind(),
+            model::DimensionKind::Linear { orientation: model::LinearOrientation::Horizontal, arrangement }
+        );
+        let measured = document.session.project().measure_dimension(dimension).expect("measured");
+        let expected = match arrangement {
+            model::LinearArrangement::Baseline => vec![testkit::millimetres(100), testkit::millimetres(200)],
+            model::LinearArrangement::Chain => vec![testkit::millimetres(100), testkit::millimetres(100)],
+            model::LinearArrangement::Single => Vec::new(),
+        };
+        assert_eq!(measured.lengths(), Some(expected.as_slice()), "{arrangement:?} values");
+    }
+
+    // Angular: vertex, first ray, second ray and a placement click.
+    harness.app.tabs.active_mut().editor.start_dimension_tool(ui::DimensionTool::Angular);
+    let before = harness.app.tabs.active().session.project().dimensions().len();
+    click_dimension_point(&mut harness, 100.0, 100.0, 18.0);
+    click_dimension_point(&mut harness, 200.0, 100.0, 18.0);
+    click_dimension_point(&mut harness, 100.0, 200.0, 18.0);
+    click_dimension_point(&mut harness, 160.0, 160.0, 18.0);
+    let document = harness.app.tabs.active();
+    let dimensions = document.session.project().dimensions();
+    assert_eq!(dimensions.len(), before + 1, "the angular dimension committed");
+    let angular = dimensions.last().expect("angular dimension");
+    assert_eq!(angular.kind(), model::DimensionKind::Angular);
+    assert_eq!(
+        document.session.project().measure_dimension(angular).expect("measured").degrees(),
+        Some(units::Degrees::from_millidegrees(90_000))
+    );
+    harness.app.tabs.active_mut().editor.cancel_dimension();
+}
+
+#[test]
+fn curve_dimension_tools_measure_a_placed_circle() {
+    for (tool, expected_kind, expected_um) in [
+        (ui::DimensionTool::Radius, model::DimensionKind::Radius, 50_000_i64),
+        (ui::DimensionTool::Diameter, model::DimensionKind::Diameter, 100_000_i64),
+        (ui::DimensionTool::ArcLength, model::DimensionKind::ArcLength, 314_159_i64),
+    ] {
+        let mut harness = dimension_harness(&format!("dimension-curve-{expected_kind:?}"));
+        harness.app.tabs.active_mut().editor.start_dimension_tool(tool);
+        let before = harness.app.tabs.active().session.project().dimensions().len();
+        // Click the right-hand point of the circular sketch above the board.
+        let rim = dimension_screen(&harness, 350.0, 200.0, 40.0);
+        harness.click(rim, egui::PointerButton::Primary);
+        assert!(
+            harness.app.tabs.active().editor.dimension().is_some_and(|draft| draft.curve().is_some()),
+            "{expected_kind:?}: the click picked the circle curve"
+        );
+        click_dimension_point(&mut harness, 300.0, 300.0, 18.0);
+        let document = harness.app.tabs.active();
+        let dimensions = document.session.project().dimensions();
+        assert_eq!(dimensions.len(), before + 1, "{expected_kind:?} committed one dimension");
+        let dimension = dimensions.last().expect("curve dimension");
+        assert_eq!(dimension.kind(), expected_kind, "{expected_kind:?} kind");
+        let measured = document.session.project().measure_dimension(dimension).expect("measured");
+        let expected = units::Length::from_micrometres(expected_um);
+        assert_eq!(measured.lengths(), Some(&[expected][..]), "{expected_kind:?} value");
+        assert_eq!(
+            document.session.project().measure_dimension(dimension).expect("measured"),
+            document.session.project().dimension_value(dimension).expect("value")
+        );
+    }
+}
+
+#[test]
+fn the_dimension_card_edits_placement_value_and_style_in_one_undo_entry_each() {
+    let mut harness = dimension_harness("dimension-card-edit");
+    arm_dimension_cell(&mut harness, Message::DimensionSmart.text(Lang::En));
+    click_dimension_point(&mut harness, 50.0, 50.0, 18.0);
+    click_dimension_point(&mut harness, 250.0, 50.0, 18.0);
+    click_dimension_point(&mut harness, 150.0, 120.0, 18.0);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    let id = harness.app.tabs.active().session.project().dimensions().first().expect("dimension").id();
+    let inspector = harness.settle().panels.right.expect("inspector");
+    assert!(harness.drew(Message::DimensionCard.text(Lang::En)), "card title is drawn");
+
+    // Placement: type a new offset into the card field.
+    let offset_at = harness.field_beside(inspector, Message::DimensionLineOffset.text(Lang::En));
+    harness.click(offset_at, egui::PointerButton::Primary);
+    type_into_field(&mut harness, "120");
+    let edited = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+    assert_eq!(edited.placement().offset, testkit::millimetres(120), "typed offset lands");
+    harness.app.tabs.active_mut().session.undo().expect("offset drag is one entry");
+    assert_eq!(
+        harness.app.tabs.active().session.project().dimension(id).expect("dimension").placement().offset,
+        testkit::millimetres(70)
+    );
+    harness.app.tabs.active_mut().session.redo().expect("redo the offset");
+    harness.settle();
+
+    // Style: millimetres to centimetres is one command.
+    if let Some(unit) = harness.face(Message::DimensionUnitCentimetres.text(Lang::En)) {
+        harness.click(unit, egui::PointerButton::Primary);
+        let styled = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+        assert_eq!(styled.style().unit, model::DimensionUnit::Centimetres, "unit choice changes the style");
+        harness.app.tabs.active_mut().session.undo().expect("unit change is one entry");
+        assert_eq!(
+            harness.app.tabs.active().session.project().dimension(id).expect("dimension").style().unit,
+            model::DimensionUnit::Millimetres
+        );
+        harness.app.tabs.active_mut().session.redo().expect("redo the unit");
+        harness.settle();
+    } else {
+        panic!("the dimension card drew no Centimetres option: {:?}", harness.faces);
+    }
+
+    // Value override: enabling it seeds the derived value and typing edits the shown override.
+    let over = harness
+        .control(egui::accesskit::Role::CheckBox, Message::DimensionOverride.text(Lang::En))
+        .or_else(|| harness.face(Message::DimensionOverride.text(Lang::En)))
+        .expect("Override value control is reachable");
+    harness.click(over, egui::PointerButton::Primary);
+    let edited = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+    assert!(edited.value_override().is_some(), "override checkbox writes a typed override");
+    harness.settle();
+    let inspector = harness.settle().panels.right.expect("inspector");
+    let value_at = harness.field_beside(inspector, Message::DimensionValue.text(Lang::En));
+    harness.click(value_at, egui::PointerButton::Primary);
+    type_into_field(&mut harness, "150");
+    let edited = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+    assert_eq!(
+        edited.value_override().and_then(model::DimensionMeasurement::lengths),
+        Some(&[testkit::millimetres(150)][..]),
+        "the override follows the typed value"
+    );
+    assert_eq!(
+        harness.app.tabs.active().session.project().measure_dimension(&edited).expect("derived").lengths(),
+        Some(&[testkit::millimetres(200)][..]),
+        "the derived value stays the measured geometry"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("override value edit is one entry");
+    harness.app.tabs.active_mut().session.undo().expect("override enable is one entry");
+    assert!(harness.app.tabs.active().session.project().dimension(id).expect("dimension").value_override().is_none());
+}
+
+#[test]
+fn a_selected_dimension_offset_grip_drags_in_one_undo_entry() {
+    let mut harness = dimension_harness("dimension-grip-drag");
+    arm_dimension_cell(&mut harness, Message::DimensionSmart.text(Lang::En));
+    click_dimension_point(&mut harness, 50.0, 50.0, 18.0);
+    click_dimension_point(&mut harness, 250.0, 50.0, 18.0);
+    click_dimension_point(&mut harness, 150.0, 120.0, 18.0);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let id = document.session.project().dimensions().first().expect("dimension").id();
+    let record = document.session.project().dimension(id).expect("dimension").clone();
+    let handle = document
+        .session
+        .project()
+        .dimension_handles(&record)
+        .expect("handles")
+        .into_iter()
+        .find(|handle| handle.kind == model::DraftingHandleKind::Offset)
+        .expect("the dimension line has an offset grip");
+    let from = gizmo_math::screen_point(
+        harness.camera(),
+        harness.scene(),
+        geom::DVec3::new(handle.position[0], handle.position[1], handle.position[2]),
+    )
+    .expect("grip on screen");
+
+    let target_world = geom::DVec3::new(
+        handle.position[0] + handle.direction[0] * 25.0,
+        handle.position[1] + handle.direction[1] * 25.0,
+        handle.position[2] + handle.direction[2] * 25.0,
+    );
+    let to = gizmo_math::screen_point(harness.camera(), harness.scene(), target_world).expect("target on screen");
+    harness.drag(from, to - from, egui::PointerButton::Primary);
+    let moved = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+    let delta = moved.placement().offset.micrometres() - record.placement().offset.micrometres();
+    assert!((delta - 25_000).abs() <= 1_000, "the drag changes the offset by about 25 mm: {delta} um");
+    harness.app.tabs.active_mut().session.undo().expect("the grip drag is one entry");
+    let restored = harness.app.tabs.active().session.project().dimension(id).expect("dimension").clone();
+    assert_eq!(restored.placement().offset, record.placement().offset, "undo restores the offset");
+    harness.app.tabs.active_mut().session.undo().expect("the prior dimension creation is the next entry");
+    assert!(harness.app.tabs.active().session.project().dimensions().is_empty(), "the grip drag was one entry");
+}

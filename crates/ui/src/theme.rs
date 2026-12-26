@@ -79,6 +79,14 @@ pub const DANGER: Color32 = Color32::from_rgb(0xd9, 0x5c, 0x5c);
 /// A warning text.
 pub const WARN: Color32 = Color32::from_rgb(0xd8, 0xa4, 0x3c);
 
+/// The reference ink a drafting dimension or note draws in over the scene.
+///
+/// The dark ink is the role table's `reference` literal; the light one is the paper ink, so the
+/// annotation reads above both workspace variants without borrowing the material or selection ink.
+pub fn drafting(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(0xe8, 0xd4, 0x4d) } else { Color32::from_rgb(0x7a, 0x6a, 0x00) }
+}
+
 /// One step of the spacing scale, in points.
 pub const STEP: f32 = 4.0;
 

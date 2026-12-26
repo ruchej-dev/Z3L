@@ -19,6 +19,7 @@
 use engine::{ContourOp, PrimitiveKind};
 use text::Message;
 
+use crate::dimension::{DimensionOrientation, DimensionTool};
 use crate::draw::DrawTool;
 use crate::icons::{self, Icon};
 use crate::panel_points::PanelPoints;
@@ -156,6 +157,8 @@ pub enum ToolKind {
     ContactMate,
     /// Arms the standalone array tool on the selected source or existing array controller (U222).
     Array,
+    /// Arms one CAD dimension tool (Z2).
+    Dimension(DimensionTool),
 }
 
 /// One input method of a tool: what U67 draws as the tool's list.
@@ -482,7 +485,7 @@ pub fn tool(id: &str) -> Option<&'static ToolSpec> {
 
 // ── The map ─────────────────────────────────────────────────────────────────
 
-const SKETCH: [GroupSpec; 7] = [
+const SKETCH: [GroupSpec; 6] = [
     GroupSpec {
         id: "sketch.create",
         label: Message::GroupCreate,
@@ -686,27 +689,6 @@ const SKETCH: [GroupSpec; 7] = [
             planned("sketch.construction.vertical", Message::ToolConstructionVertical),
             planned("sketch.construction.parallel", Message::ToolConstructionParallel),
             planned("sketch.construction.angle", Message::ToolConstructionAngle),
-        ],
-    },
-    GroupSpec {
-        id: "sketch.dimensions",
-        label: Message::GroupDimensions,
-        tools: &[
-            planned("sketch.dimensions.linear", Message::ToolDimensionLinear),
-            planned("sketch.dimensions.angular", Message::ToolDimensionAngular),
-            ToolSpec {
-                id: "sketch.dimensions.radius",
-                label: Message::ToolDimensionRadius,
-                icon: None,
-                run: None,
-                method: None,
-                variants: &[VariantSpec {
-                    id: "sketch.dimensions.radius.diameter",
-                    label: Message::ToolDiameter,
-                    icon: None,
-                    run: None,
-                }],
-            },
         ],
     },
     GroupSpec {
@@ -1197,7 +1179,7 @@ const FURNITURE: [GroupSpec; 7] = [
     },
 ];
 
-const SCENE: [GroupSpec; 3] = [
+const SCENE: [GroupSpec; 4] = [
     GroupSpec {
         id: "scene.objects",
         label: Message::GroupObjects,
@@ -1243,6 +1225,92 @@ const SCENE: [GroupSpec; 3] = [
         tools: &[
             planned("scene.materials.catalogue", Message::ToolMaterialCatalogue),
             planned("scene.materials.assign", Message::ToolAssignMaterial),
+        ],
+    },
+    GroupSpec {
+        id: "scene.dimensions",
+        label: Message::GroupDimensions,
+        tools: &[
+            ToolSpec {
+                id: "scene.dimensions.linear",
+                label: Message::ToolDimensionLinear,
+                icon: Some(icons::contour::DIMENSION_LINEAR),
+                run: Some(ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Smart))),
+                method: Some(Message::DimensionSmart),
+                variants: &[
+                    VariantSpec {
+                        id: "scene.dimensions.linear.horizontal",
+                        label: Message::ToolDimensionHorizontal,
+                        icon: Some(icons::contour::DIMENSION_LINEAR),
+                        run: Some(ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Horizontal))),
+                    },
+                    VariantSpec {
+                        id: "scene.dimensions.linear.vertical",
+                        label: Message::ToolDimensionVertical,
+                        icon: Some(icons::contour::DIMENSION_LINEAR),
+                        run: Some(ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Vertical))),
+                    },
+                    VariantSpec {
+                        id: "scene.dimensions.linear.aligned",
+                        label: Message::ToolDimensionAligned,
+                        icon: Some(icons::contour::DIMENSION_LINEAR),
+                        run: Some(ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Aligned))),
+                    },
+                ],
+            },
+            ToolSpec {
+                id: "scene.dimensions.baseline",
+                label: Message::ToolDimensionBaseline,
+                icon: Some(icons::contour::DIMENSION_BASELINE),
+                run: Some(ToolKind::Dimension(DimensionTool::Baseline(DimensionOrientation::Smart))),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "scene.dimensions.chain",
+                label: Message::ToolDimensionChain,
+                icon: Some(icons::contour::DIMENSION_CHAIN),
+                run: Some(ToolKind::Dimension(DimensionTool::Chain(DimensionOrientation::Smart))),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "scene.dimensions.angular",
+                label: Message::ToolDimensionAngular,
+                icon: Some(icons::contour::DIMENSION_ANGULAR),
+                run: Some(ToolKind::Dimension(DimensionTool::Angular)),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "scene.dimensions.radius",
+                label: Message::ToolDimensionRadius,
+                icon: Some(icons::contour::DIMENSION_RADIUS),
+                run: Some(ToolKind::Dimension(DimensionTool::Radius)),
+                method: Some(Message::ToolDimensionRadius),
+                variants: &[VariantSpec {
+                    id: "scene.dimensions.radius.diameter",
+                    label: Message::ToolDiameter,
+                    icon: Some(icons::contour::DIMENSION_DIAMETER),
+                    run: Some(ToolKind::Dimension(DimensionTool::Diameter)),
+                }],
+            },
+            ToolSpec {
+                id: "scene.dimensions.arc-length",
+                label: Message::ToolDimensionArcLength,
+                icon: Some(icons::contour::DIMENSION_ANGULAR),
+                run: Some(ToolKind::Dimension(DimensionTool::ArcLength)),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "scene.dimensions.ordinate",
+                label: Message::ToolDimensionOrdinate,
+                icon: Some(icons::contour::DIMENSION_LINEAR),
+                run: Some(ToolKind::Dimension(DimensionTool::Ordinate(DimensionOrientation::Smart))),
+                method: None,
+                variants: &[],
+            },
         ],
     },
 ];
@@ -1626,7 +1694,21 @@ mod tests {
             ],
             "the post, shelf, wall and niche cells retired (U123); the drill runs from K10"
         );
-        assert_eq!(live("scene"), ["scene.objects.assembly", "scene.objects.camera", "scene.objects.light"]);
+        assert_eq!(
+            live("scene"),
+            [
+                "scene.dimensions.angular",
+                "scene.dimensions.arc-length",
+                "scene.dimensions.baseline",
+                "scene.dimensions.chain",
+                "scene.dimensions.linear",
+                "scene.dimensions.ordinate",
+                "scene.dimensions.radius",
+                "scene.objects.assembly",
+                "scene.objects.camera",
+                "scene.objects.light",
+            ]
+        );
         assert_eq!(
             live("view"),
             [
@@ -1907,6 +1989,17 @@ mod tests {
             ToolKind::BodyBoolean(engine::ContourOp::Subtract),
             ToolKind::BodyBoolean(engine::ContourOp::Intersect),
             ToolKind::Array,
+            ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Smart)),
+            ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Horizontal)),
+            ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Vertical)),
+            ToolKind::Dimension(DimensionTool::Linear(DimensionOrientation::Aligned)),
+            ToolKind::Dimension(DimensionTool::Baseline(DimensionOrientation::Smart)),
+            ToolKind::Dimension(DimensionTool::Chain(DimensionOrientation::Smart)),
+            ToolKind::Dimension(DimensionTool::Angular),
+            ToolKind::Dimension(DimensionTool::Radius),
+            ToolKind::Dimension(DimensionTool::Diameter),
+            ToolKind::Dimension(DimensionTool::ArcLength),
+            ToolKind::Dimension(DimensionTool::Ordinate(DimensionOrientation::Smart)),
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::Sphere },
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::SphereDiameter },
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::SphereThreePoints },
@@ -1969,7 +2062,7 @@ mod tests {
         // The Products group's one cell, the Panels group's five live ones (U123, U126, N43, U218),
         // the machining group's three (K10, U131) and the contact group's five (U214, U217).
         assert_eq!(tab("furniture").expect("furniture").columns(), 14);
-        assert_eq!(tab("scene").expect("scene").columns(), 3);
+        assert_eq!(tab("scene").expect("scene").columns(), 10);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.
         assert_eq!(tab("view").expect("view").columns(), 16);

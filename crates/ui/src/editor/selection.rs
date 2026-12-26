@@ -161,6 +161,7 @@ impl Editor {
     pub(crate) fn clear_selection_for_fresh_tool(&mut self) {
         self.selection.clear();
         self.array = None;
+        self.selected_dimension = None;
     }
 
     /// The primary selected node, if any.
@@ -182,6 +183,9 @@ impl Editor {
     /// the first panel afterwards.
     pub fn select_node(&mut self, node: Option<Id>) {
         self.initialized = true;
+        if node.is_some() {
+            self.selected_dimension = None;
+        }
         if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != node) {
             self.array = None;
         }
@@ -197,6 +201,9 @@ impl Editor {
     /// front — a test, and later a marquee or the assistant — sets it here.
     pub fn select_nodes(&mut self, nodes: Vec<Id>) {
         self.initialized = true;
+        if !nodes.is_empty() {
+            self.selected_dimension = None;
+        }
         let primary = nodes.last().copied();
         if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != primary) {
             self.array = None;
@@ -240,6 +247,7 @@ impl Editor {
     /// no node for the modifier to act on.
     pub fn select_viewport_hit(&mut self, project: &Project, open_product: Option<Id>, hit: Option<Id>, pick: Pick) {
         self.initialized = true;
+        self.selected_dimension = None;
         // A joint is a record and not a node: a click on the fasteners it places names the joint
         // itself, so the card edits the one a person meant instead of the board they sit in (U159).
         if let Some(joint) = hit.filter(|hit| project.connection(*hit).is_some()) {

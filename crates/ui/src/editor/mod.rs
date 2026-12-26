@@ -24,6 +24,7 @@ use crate::camera_card::{CameraCard, CameraFocusRequest, ViewCameraRequest, View
 use crate::contact_card::ContactCard;
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
+use crate::dimension::DimensionDraft;
 use crate::draw::{DrawDraft, DrawIntent};
 use crate::instance_card::InstanceCard;
 use crate::light_card::LightCard;
@@ -56,6 +57,7 @@ mod cards;
 mod contact;
 mod contour;
 mod creation;
+mod dimension;
 mod drawing;
 mod drilling;
 mod fill;
@@ -107,6 +109,10 @@ pub struct Editor {
     panel_build: PanelBuild,
     /// The ruler: the points of the live measurement while the tool is armed (ADR 0118).
     measure: Option<crate::measure::Measure>,
+    /// The live dimension draft while a dimension tool is armed (Z2).
+    dimension: Option<DimensionDraft>,
+    /// The dimension record selected for its inspector card (Z2).
+    selected_dimension: Option<Id>,
     /// The by-points tool: the clicks of the board being drawn, its method and its class (U126).
     points: Option<PointsDraft>,
     /// The drill tool: the mouth, the point on the axis and the two bores the card holds (K10).
@@ -167,6 +173,7 @@ pub struct Editor {
     /// The status-bar sentence of a live scene-tree drag target (X178), view state only.
     tree_drag_hint: Option<String>,
     name_field: NameField,
+    dimension_card: crate::dimension_card::DimensionCard,
     card: PanelCard,
     array_card: ArrayCard,
     container_card: ContainerCard,

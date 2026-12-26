@@ -39,16 +39,18 @@ use engine::{
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
-use model::{ArrayMode, ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
+use model::{
+    ArrayMode, ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, Sight, StructuralKind,
+};
 use render::{ViewSpec, ViewportRenderer};
 use scene::decor::Decors;
 use scene::{Camera, Lighting, Polyline, Projection, SceneColors, SceneFrame};
 use text::Lang;
 use ui::settings::{SelectionSettings, Settings, ViewportSettings};
 use ui::{
-    CameraFocusRequest, ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue,
-    MeshElement, Message, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode,
-    ViewCameraRequest, ViewFlags, tool_card,
+    CameraFocusRequest, ContourGrip, DimensionAction, DimensionEvent, DistanceFields, Distances, DrawDraft, Editor,
+    FieldPlacement, GripValue, MeshElement, Message, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam,
+    ToolView, TransformMode, ViewCameraRequest, ViewFlags, tool_card,
 };
 use units::Length;
 
@@ -58,6 +60,7 @@ use crate::chat::Chat;
 use crate::contact_gizmo::{ContactGizmo, ContactInks, ContactPick, plane_overlay, styled_plane_overlay};
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
+use crate::dimension_gizmo::{DimensionDragInput, DimensionGizmo, DimensionInput, DimensionModifiers};
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
 use crate::drill_copy::DrillCopy;
 use crate::drilling_gizmo::{DrillingAction, DrillingGizmo, DrillingInput};
@@ -863,6 +866,8 @@ pub(crate) struct Document {
     pub(crate) contact_gizmo: ContactGizmo,
     /// The ruler's snapped point; the measurement itself lives in the editor (ADR 0118).
     pub(crate) measure_gizmo: MeasureGizmo,
+    /// The live dimension tool pointer and preview (Z2).
+    pub(crate) dimension_gizmo: DimensionGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
     pub(crate) points_gizmo: PointsGizmo,
     /// The drill's snapped place; the mouth, the axis and the bores live in the editor (K10).
@@ -1271,6 +1276,7 @@ impl Document {
             insert_gizmo: InsertGizmo::default(),
             contact_gizmo: ContactGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
+            dimension_gizmo: DimensionGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             drilling_gizmo: DrillingGizmo::new(),
             drill_copy: DrillCopy::new(),
@@ -5560,6 +5566,74 @@ impl Document {
         }
     }
 
+    /// Leaves the dimension tool and drops its draft; nothing was written.
+    pub(crate) fn cancel_dimension(&mut self) {
+        self.editor.cancel_dimension();
+        self.dimension_gizmo.reset();
+        self.dimension_gizmo.cancel_drag();
+    }
+
+    /// Commits the live dimension draft in one `dimension.create` and selects the record.
+    fn commit_dimension(&mut self, lang: Lang) -> Result<(), String> {
+        let Some(draft) = self.editor.dimension().cloned() else {
+            return Ok(());
+        };
+        // A refused Enter keeps the draft and the tool so the maker can fix or Escape it.
+        let params = draft.draft_create(self.session.project())?;
+        let value = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+        let outcome = self.session.dispatch(engine::DIMENSION_CREATE_ID, &value).map_err(|error| error.to_string())?;
+        if let Some(id) = outcome.created_id() {
+            self.editor.select_dimension(Some(id));
+        }
+        self.editor.dimension_finished();
+        self.dimension_gizmo.reset();
+        self.last_error = None;
+        let _ = lang;
+        self.refresh()
+    }
+
+    /// The dimension record whose drawn line or label lies under `pointer`, if any.
+    fn pick_dimension(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Id> {
+        const PICK_RADIUS: f32 = 9.0;
+        let project = self.session.project();
+        let camera = self.scene.camera;
+        let mut best: Option<(f32, Id)> = None;
+        for dimension in project.dimensions() {
+            let Ok(mark) = project.dimension_presentation(dimension) else {
+                continue;
+            };
+            let mut distance = f32::INFINITY;
+            for line in &mark.lines {
+                let Some(a) = gizmo_math::screen_point(
+                    camera,
+                    rect,
+                    geom::DVec3::new(line.start[0], line.start[1], line.start[2]),
+                ) else {
+                    continue;
+                };
+                let Some(b) =
+                    gizmo_math::screen_point(camera, rect, geom::DVec3::new(line.end[0], line.end[1], line.end[2]))
+                else {
+                    continue;
+                };
+                distance = distance.min(distance_to_segment(pointer, a, b));
+            }
+            for text in &mark.texts {
+                if let Some(screen) = gizmo_math::screen_point(
+                    camera,
+                    rect,
+                    geom::DVec3::new(text.position[0], text.position[1], text.position[2]),
+                ) {
+                    distance = distance.min(screen.distance(pointer));
+                }
+            }
+            if distance <= PICK_RADIUS && best.is_none_or(|(nearest, _)| distance < nearest) {
+                best = Some((distance, dimension.id()));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     /// Arms the ruler and leaves the shell state of the tool it replaced.
     ///
     /// The measurement is view state: nothing reaches the document, the undo stack or the session
@@ -7414,6 +7488,9 @@ impl Document {
         // document is never touched (ADR 0118). It yields to no other mode, because arming it left
         // them all.
         let measuring = interactive && !pointer_on_chrome && self.editor.measure().is_some();
+        // The dimension tool owns the next clicks the same way the ruler does: the clicks name
+        // points or a curve and never select a node (Z2).
+        let dimensioning = interactive && !pointer_on_chrome && self.editor.dimension_armed();
         // The niche names the empty space under the pointer and creates nothing; it owns the press
         // the same way the ruler does, so a click never selects through it (ADR 0118).
         let voiding = interactive && !pointer_on_chrome && self.editor.void_armed();
@@ -7436,6 +7513,7 @@ impl Document {
             && !inserting
             && !contacting
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling;
         let mesh_object = if !interactive
@@ -7447,6 +7525,7 @@ impl Document {
             || filling
             || contacting
             || measuring
+            || dimensioning
             || voiding
             || area_pulling
         {
@@ -7468,6 +7547,7 @@ impl Document {
             || inserting
             || contacting
             || measuring
+            || dimensioning
             || voiding
             || area_pulling;
         let look_through_camera = self.layout.leaf(target_leaf).and_then(|leaf| leaf.camera_mode().camera());
@@ -7725,6 +7805,74 @@ impl Document {
             self.measure_gizmo.reset();
         }
 
+        if dimensioning {
+            let curve_waiting =
+                self.editor.dimension().is_some_and(|draft| draft.tool().is_curve() && !draft.is_placing());
+            let hit_node = if curve_waiting {
+                response.interact_pointer_pos().and_then(|pointer| self.pick_scene(rect, pointer))
+            } else {
+                None
+            };
+            let hidden = self.editor.flags().hidden().clone();
+            let modifiers = DimensionModifiers {
+                axis_lock: ui.input(|input| input.modifiers.shift),
+                ignore_snaps: ui.input(|input| input.modifiers.alt),
+            };
+            let input = DimensionInput {
+                camera: self.scene.camera,
+                rect,
+                kinds: self.snaps,
+                contact: Some(self.session.contact()),
+                pointer_over_widget,
+                modifiers,
+                sight: Sight::of(&hidden),
+            };
+            let action =
+                self.dimension_gizmo.update(&response, self.session.project(), &mut self.editor, input, hit_node);
+            if action == Some(DimensionAction::Commit) {
+                let lang = ui::language(ui.ctx());
+                if let Err(error) = self.commit_dimension(lang) {
+                    self.last_error = Some(error);
+                }
+            } else if response.hover_pos().is_some() {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.dimension_gizmo.reset();
+        }
+
+        // Selected-dimension placement grips: dragging the line changes its offset and dragging
+        // the value slides the text; one drag writes one undo entry.
+        let dimension_grip_active = self.editor.locked_selection(self.session.project()).is_none();
+        if interactive
+            && !tool_owns_pointer
+            && !focus_picking
+            && !material_picking
+            && mesh_object.is_none()
+            && dimension_grip_active
+        {
+            match self.dimension_gizmo.update_selected_drag(DimensionDragInput {
+                ui,
+                response: &response,
+                rect,
+                camera: self.scene.camera,
+                session: &mut self.session,
+                editor: &mut self.editor,
+                pointer_over_widget,
+            }) {
+                Ok(true) => {
+                    if let Err(error) = self.refresh() {
+                        self.last_error = Some(error);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                Ok(false) => {}
+                Err(error) => self.last_error = Some(error),
+            }
+        } else if !self.dimension_gizmo.is_dragging() {
+            // Another tool owns the pointer; no grip drag may start.
+        }
+
         if voiding {
             self.update_void(ui, &response, rect, pointer_over_widget);
         }
@@ -7777,6 +7925,7 @@ impl Document {
             && !inserting
             && !contacting
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && !focus_dragging
@@ -7844,6 +7993,7 @@ impl Document {
             && !filling
             && !contacting
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && !self.box_grips.is_dragging()
@@ -7894,7 +8044,8 @@ impl Document {
         // The hold is not a mode: a tool that takes the pointer puts the piece back, because a piece
         // in hand may not hold a click back from a running draft, a pull, a grip or the ruler (N25).
         if self.translate_gizmo.is_following()
-            && (contour_editing
+            && (self.dimension_gizmo.is_dragging()
+                || contour_editing
                 || drawing
                 || pointing
                 || drilling
@@ -7904,6 +8055,7 @@ impl Document {
                 || contacting
                 || self.editor.contact_arm().is_some()
                 || measuring
+                || dimensioning
                 || voiding
                 || area_pulling
                 || mesh_object.is_some()
@@ -7919,6 +8071,7 @@ impl Document {
         let move_was_pinned = self.move_pinned().is_some();
         let escape_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
         let update: Result<Option<PlacementCommit>, String> = if !interactive
+            || self.dimension_gizmo.is_dragging()
             || contour_editing
             || drawing
             || pointing
@@ -7928,6 +8081,7 @@ impl Document {
             || filling
             || contacting
             || measuring
+            || dimensioning
             || voiding
             || area_pulling
             || self.box_grips.is_dragging()
@@ -8031,7 +8185,8 @@ impl Document {
                 || self.translate_gizmo.is_held()
                 || self.rotate_gizmo.is_dragging()
         };
-        let consumed_click = if contour_editing
+        let consumed_click = if self.dimension_gizmo.is_dragging()
+            || contour_editing
             || drawing
             || pointing
             || drilling
@@ -8041,6 +8196,7 @@ impl Document {
             || inserting
             || contacting
             || measuring
+            || dimensioning
             || voiding
             || area_pulling
             || self.box_grips.is_dragging()
@@ -8146,6 +8302,7 @@ impl Document {
         // have claimed their presses, so a press that moved an axis or a grip never draws one.
         let band_starts = interactive
             && !pointer_on_chrome
+            && !self.dimension_gizmo.is_dragging()
             && !consumed_click
             && !pointer_over_gizmo
             && !contour_editing
@@ -8157,6 +8314,7 @@ impl Document {
             && !filling
             && !inserting
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && mesh_object.is_none()
@@ -8229,6 +8387,7 @@ impl Document {
             && !boxing
             && !pulling
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && !pointing
@@ -8260,6 +8419,7 @@ impl Document {
             && !boxing
             && !pulling
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && clicked
@@ -8272,7 +8432,14 @@ impl Document {
             // The two modifiers a click may carry: Shift adds to the selection, Ctrl removes one
             // member, and the tree row reads the same pair, so both surfaces agree (U102).
             let pick = Pick::from_modifiers(&ui.input(|input| input.modifiers));
-            if let Some(object) = mesh_object {
+            if let Some(dimension) = self.pick_dimension(rect, pointer) {
+                self.editor.select_dimension(Some(dimension));
+                if let Err(error) = self.upload_scene() {
+                    self.last_error = Some(error);
+                }
+                ui.ctx().request_repaint();
+                self.take_body(pointer);
+            } else if let Some(object) = mesh_object {
                 let element = self.editor.mesh_edit().map(|edit| edit.element()).unwrap_or_default();
                 let additive = ui.input(|input| input.modifiers.shift || input.modifiers.ctrl);
                 match element {
@@ -8343,7 +8510,15 @@ impl Document {
         // A tool that takes the pointer ends the copy: a line in hand may not hold a click back from
         // a running draft, exactly as a carried piece may not (N25).
         if self.drill_copy.is_active()
-            && (contour_editing || drawing || boxing || pulling || filling || measuring || voiding || area_pulling)
+            && (contour_editing
+                || drawing
+                || boxing
+                || pulling
+                || filling
+                || measuring
+                || dimensioning
+                || voiding
+                || area_pulling)
         {
             self.drill_copy.cancel();
         }
@@ -8386,6 +8561,7 @@ impl Document {
             && !pulling
             && !filling
             && !measuring
+            && !dimensioning
             && !voiding
             && !area_pulling
             && !pointer_over_gizmo
@@ -8548,6 +8724,16 @@ impl Document {
                 active.then(|| self.focus_gizmo.target_pointer()).flatten(),
             );
         }
+        // Drafting labels sit over the scene in world-anchored screen space; live dimension
+        // previews draw in the same grammar while a dimension tool owns the pointer.
+        crate::drafting_scene::paint_labels(ui, rect, self.scene.camera, &self.scene);
+        self.dimension_gizmo.paint_handles(
+            ui,
+            rect,
+            self.scene.camera,
+            self.session.project(),
+            self.editor.selected_dimension(),
+        );
         // The pitch reading is a label over its depth-tested run.
         self.paint_dimensions(ui, rect);
         self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
@@ -8619,6 +8805,8 @@ impl Document {
             self.fill_gizmo.paint(ui, rect, self.scene.camera);
         } else if let Some(measure) = self.editor.measure() {
             self.measure_gizmo.paint(ui, rect, self.scene.camera, measure);
+        } else if let Some(draft) = self.editor.dimension() {
+            self.dimension_gizmo.paint(ui, rect, self.scene.camera, self.session.project(), draft);
         } else if area_pulling {
             // The face under the pointer reads as the plate it is, so the click takes the area the
             // maker sees and not one a pixel beside it (G4).
@@ -10187,6 +10375,7 @@ impl Document {
         // Whether the ruler or the niche owned the pointer before this frame, so a cell that armed
         // or dropped one also resets the shell's own gizmos (ADR 0118).
         let was_measuring = self.editor.measure().is_some();
+        let was_dimension = self.editor.dimension_tool();
         let was_void = self.editor.void_armed();
         let was_boolean = self.editor.boolean_arm().is_some();
         let was_sweep = self.editor.sweep_arm().is_some();
@@ -10223,6 +10412,17 @@ impl Document {
                 self.cancel_extrude();
                 // Starting a drawing tool is a deliberate change of gesture: an armed navigation
                 // mode must not take the primary button back when the draft ends.
+                shell.cluster.navigation = None;
+            }
+            if self.editor.dimension_tool() != was_dimension {
+                // A dimension cell armed or ended its tool: leave the other pointer modes and
+                // navigation so the next click belongs to the new tool (Z2).
+                self.draw_gizmo.reset();
+                self.cancel_extrude();
+                self.reset_fill(ui.ctx());
+                self.measure_gizmo.reset();
+                self.void_gizmo.reset();
+                self.dimension_gizmo.reset();
                 shell.cluster.navigation = None;
             }
             if self.editor.measure().is_some() && !was_measuring {
@@ -10475,6 +10675,17 @@ impl Document {
                     None => {}
                 }
             }
+        } else if self.editor.dimension_armed() {
+            if escape {
+                self.cancel_dimension();
+            } else if enter && !ui.ctx().text_edit_focused() {
+                let event = self.editor.dimension_enter(self.session.project());
+                if event == Some(DimensionEvent::Commit)
+                    && let Err(error) = self.commit_dimension(ui::language(ui.ctx()))
+                {
+                    self.last_error = Some(error);
+                }
+            }
         } else if self.editor.points().is_some() {
             // Escape drops the points and the tool; Enter closes the ring the card's finish would.
             // The three-point method has already committed on its click, so Enter reaches a ring
@@ -10601,6 +10812,8 @@ impl Document {
                 self.focus_pick = None;
             } else if self.editor.mesh_edit().is_some() {
                 self.editor.end_mesh_edit();
+            } else if self.editor.dimension_armed() {
+                self.cancel_dimension();
             } else if self.editor.measure().is_some() {
                 // Escape leaves the ruler before it leaves a container level: the tool is the mode
                 // the next click uses, and the points it held are view state, so nothing is undone.
@@ -10682,6 +10895,17 @@ impl Document {
             }
         }
     }
+}
+
+/// Distance from `point` to the screen segment `a..b`.
+fn distance_to_segment(point: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let length = ab.length_sq();
+    if length <= f32::EPSILON {
+        return point.distance(a);
+    }
+    let t = ((point - a).dot(ab) / length).clamp(0.0, 1.0);
+    point.distance(a + ab * t)
 }
 
 /// Whether `ray` crosses the axis-aligned box `min..=max` (U254).

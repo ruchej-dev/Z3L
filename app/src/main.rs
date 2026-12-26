@@ -37,6 +37,7 @@ mod contact_gizmo;
 mod contact_mate;
 mod contact_shapes;
 mod contour_gizmo;
+mod dimension_gizmo;
 mod document;
 mod drafting_scene;
 mod draw_gizmo;

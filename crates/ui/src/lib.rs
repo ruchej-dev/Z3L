@@ -30,6 +30,8 @@ mod contour_grips;
 mod cutaway_row;
 mod cutter_picker;
 mod decor_mapping;
+mod dimension;
+mod dimension_card;
 pub mod display;
 mod distance;
 mod draw;
@@ -92,6 +94,10 @@ pub use camera_card::{CameraCard, CameraCardOutcome, CameraFocusRequest, ViewCam
 pub use catalogue::CatalogueEditor;
 pub use contour_edit::{ContourDraft, ContourEdit, ContourTarget};
 pub use contour_grips::{ContourGrip, GripNumber, GripValue};
+pub use dimension::{
+    DimensionAction, DimensionDraft, DimensionEvent, DimensionOrientation, DimensionTool, placement_for,
+    resolve_orientation,
+};
 pub use distance::{DistanceFields, DistanceOutcome, DistanceRefusal, Distances, FieldPlacement, Side};
 pub use draw::{DrawDraft, DrawDraftError, DrawIntent, DrawTool, DrawnNode};
 pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_row, sketch_angle};
