@@ -71,6 +71,10 @@ pub(crate) struct ProjectWire {
     connections: Vec<Connection>,
     #[serde(default)]
     environment: Environment,
+    #[serde(default)]
+    dimensions: Vec<Dimension>,
+    #[serde(default)]
+    annotations: Vec<Annotation>,
 }
 
 impl TryFrom<ProjectWire> for Project {
@@ -102,6 +106,24 @@ impl TryFrom<ProjectWire> for Project {
             max_id = max_id.max(connection.id().get());
             joints.push(connection);
         }
+        let mut dimensions = Vec::with_capacity(wire.dimensions.len());
+        for dimension in wire.dimensions {
+            if !seen.insert(dimension.id().get()) {
+                return Err(ProjectError::DuplicateId(dimension.id()));
+            }
+            dimension.validate()?;
+            max_id = max_id.max(dimension.id().get());
+            dimensions.push(dimension);
+        }
+        let mut annotations = Vec::with_capacity(wire.annotations.len());
+        for annotation in wire.annotations {
+            if !seen.insert(annotation.id().get()) {
+                return Err(ProjectError::DuplicateId(annotation.id()));
+            }
+            annotation.validate()?;
+            max_id = max_id.max(annotation.id().get());
+            annotations.push(annotation);
+        }
         let next_id = match wire.next_id {
             Some(next_id) if next_id.get() <= max_id => {
                 return Err(ProjectError::NextIdNotAfterMax { next: next_id, max: max_id });
@@ -123,6 +145,8 @@ impl TryFrom<ProjectWire> for Project {
             active_camera,
             connections: joints,
             environment: wire.environment,
+            dimensions,
+            annotations,
             parents,
         })
     }

@@ -810,6 +810,7 @@ fn evaluate_eye(
     add_light_panes(&mut frame, project, flags);
     if camera_size_mm.is_some() {
         add_light_glyphs(&mut frame, project, flags);
+        crate::drafting_scene::add_drafting_marks(&mut frame, project);
     }
     attach_portals(&mut frame);
     Ok(EvaluatedScene { frame, bounds: scene_bounds, levels, failures })

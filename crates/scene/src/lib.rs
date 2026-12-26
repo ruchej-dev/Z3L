@@ -1545,6 +1545,40 @@ impl ProductEnvelopeState {
     }
 }
 
+/// The horizontal alignment of a drafting label around its anchor point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelAlign {
+    /// The text starts at the anchor.
+    Start,
+    /// The text centres on the anchor.
+    Center,
+    /// The text ends at the anchor.
+    End,
+}
+
+/// One drafting text label in world space: the presentation groundwork for dimensions and notes.
+///
+/// The renderer does not rasterise text; the viewport paints the label in screen space over the
+/// frame, so this value is everything a surface needs to place the words: the world anchor, the
+/// text, its height and rotation and its alignment. A scene marker never changes the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftingLabel {
+    /// The document dimension or annotation this label belongs to.
+    pub id: Id,
+    /// The world anchor in millimetres.
+    pub position: DVec3,
+    /// The formatted value or note text.
+    pub text: String,
+    /// Text height in millimetres.
+    pub height_mm: f32,
+    /// Text rotation in radians about the view direction.
+    pub rotation: f32,
+    /// Horizontal alignment at the anchor.
+    pub align: LabelAlign,
+    /// Gamma-space RGB and opacity, or `None` for the frame's own line ink.
+    pub color: Option<[f32; 4]>,
+}
+
 /// One product's authored envelope in world space: the space it reserves, never a body.
 ///
 /// The document stores the footprint and the height in the product's own frame (ADR 0097, ADR 0159),
@@ -1735,6 +1769,8 @@ pub struct SceneFrame {
     pub polylines: Vec<Polyline>,
     /// The authored envelopes of the products, drawn as dashes and picked as boxes.
     pub product_envelopes: Vec<ProductEnvelope>,
+    /// Drafting dimension and annotation labels in world space.
+    pub drafting_labels: Vec<DraftingLabel>,
 }
 
 impl Default for SceneFrame {
@@ -1760,6 +1796,7 @@ impl Default for SceneFrame {
             drawables: Vec::new(),
             polylines: Vec::new(),
             product_envelopes: Vec::new(),
+            drafting_labels: Vec::new(),
         }
     }
 }

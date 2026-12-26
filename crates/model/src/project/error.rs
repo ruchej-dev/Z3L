@@ -46,6 +46,9 @@ pub enum ProjectError {
     /// A contact plane, host binding or contact placement is invalid.
     #[error("invalid contact placement: {0}")]
     Contact(#[from] crate::ContactError),
+    /// A dimension or annotation is invalid.
+    #[error("invalid drafting record: {0}")]
+    Drafting(#[from] crate::DraftingError),
     /// An array record or array operation is invalid.
     #[error("invalid array: {0}")]
     Array(#[from] crate::ArrayError),

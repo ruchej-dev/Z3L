@@ -368,12 +368,38 @@ pub enum Query {
         /// The point the void is measured at, in world millimetres.
         at: [f64; 3],
     },
+    /// Every drafting dimension with its derived and effective value, resolved anchors and any
+    /// stale-anchor diagnostics; `dimension` narrows the answer to one record.
+    Dimensions {
+        /// One dimension to report; absent reports every dimension.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dimension: Option<Id>,
+    },
+    /// Every drafting annotation with its resolved anchor (for a leader note) and any stale-anchor
+    /// diagnostics; `annotation` narrows the answer to one record.
+    Annotations {
+        /// One annotation to report; absent reports every annotation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        annotation: Option<Id>,
+    },
 }
 
 impl Query {
     /// Every question's name, in the order a refusal and a help text list them.
-    pub const NAMES: [&'static str; 10] =
-        ["tree", "nodes", "node", "box", "bounds", "parts", "diagnostics", "niche", "materials", "render_materials"];
+    pub const NAMES: [&'static str; 12] = [
+        "tree",
+        "nodes",
+        "node",
+        "box",
+        "bounds",
+        "parts",
+        "diagnostics",
+        "niche",
+        "materials",
+        "render_materials",
+        "dimensions",
+        "annotations",
+    ];
 
     /// The question's own name, as the JSON tag and the command line spell it.
     pub fn name(&self) -> &'static str {
@@ -388,6 +414,8 @@ impl Query {
             Self::Niche { .. } => "niche",
             Self::Materials { .. } => "materials",
             Self::RenderMaterials { .. } => "render_materials",
+            Self::Dimensions { .. } => "dimensions",
+            Self::Annotations { .. } => "annotations",
         }
     }
 }
@@ -435,6 +463,12 @@ pub enum QueryError {
     /// A `nodes` filter names a shape it cannot read.
     #[error("{0}")]
     Filter(String),
+    /// No dimension holds the id the question named.
+    #[error("no dimension has id {0}")]
+    NoDimension(Id),
+    /// No annotation holds the id the question named.
+    #[error("no annotation has id {0}")]
+    NoAnnotation(Id),
 }
 
 /// Answers one question, reading the session and writing nothing.
@@ -451,7 +485,124 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
         Query::Niche { at } => niche(session, at),
         Query::Materials { filter } => Ok(materials(session, &filter)),
         Query::RenderMaterials { filter } => Ok(render_materials(session, &filter)),
+        Query::Dimensions { dimension } => dimensions_report(project, dimension),
+        Query::Annotations { annotation } => annotations_report(project, annotation),
     }
+}
+
+fn measurement_json(measurement: &model::DimensionMeasurement) -> Value {
+    serde_json::to_value(measurement).unwrap_or(Value::Null)
+}
+
+fn resolved_anchor_json(resolved: model::ResolvedAnchor) -> Value {
+    match resolved {
+        model::ResolvedAnchor::Point(point) => json!({
+            "kind": "point",
+            "world_mm": point.world_mm,
+        }),
+        model::ResolvedAnchor::Edge(edge) => json!({
+            "kind": "edge",
+            "start_mm": edge.start_mm,
+            "end_mm": edge.end_mm,
+        }),
+        model::ResolvedAnchor::Curve(curve) => {
+            let center_mm = {
+                let center = curve.curve.center;
+                let local = DVec3::new(center[0].millimetres_f64(), center[1].millimetres_f64(), 0.0);
+                let world = curve.placement.transform_point(local);
+                [world.x, world.y, world.z]
+            };
+            json!({
+                "kind": "curve",
+                "center_mm": center_mm,
+                "radius_mm": curve.curve.radius.millimetres_f64(),
+                "start_angle_degrees": curve.curve.start_angle.degrees_f64(),
+                "sweep_degrees": curve.curve.sweep.degrees_f64(),
+            })
+        }
+    }
+}
+
+fn dimension_row(project: &Project, dimension: &model::Dimension) -> Value {
+    let mut anchors = Vec::with_capacity(dimension.anchors().len());
+    let mut stale = Vec::new();
+    for (index, anchor) in dimension.anchors().iter().enumerate() {
+        match project.resolve_anchor(anchor) {
+            Ok(resolved) => anchors.push(json!({
+                "anchor": serde_json::to_value(anchor).unwrap_or(Value::Null),
+                "resolved": resolved_anchor_json(resolved),
+            })),
+            Err(error) => {
+                let message = error.to_diagnostic();
+                anchors.push(json!({
+                    "anchor": serde_json::to_value(anchor).unwrap_or(Value::Null),
+                    "stale": message,
+                }));
+                stale.push(json!({ "index": index, "message": message }));
+            }
+        }
+    }
+    let derived = project.measure_dimension(dimension);
+    let effective = project.dimension_value(dimension);
+    let mut row = json!({
+        "id": dimension.id().get(),
+        "kind": serde_json::to_value(dimension.kind()).unwrap_or(Value::Null),
+        "kind_word": dimension.kind().word(),
+        "anchors": anchors,
+        "stale": stale,
+        "style": serde_json::to_value(dimension.style()).unwrap_or(Value::Null),
+        "placement": serde_json::to_value(dimension.placement()).unwrap_or(Value::Null),
+        "height_mm": dimension.style().text_height.millimetres_f64(),
+    });
+    match derived {
+        Ok(measurement) => insert(&mut row, "derived", measurement_json(&measurement)),
+        Err(error) => insert(&mut row, "derived_error", json!(error.to_diagnostic())),
+    }
+    match effective {
+        Ok(measurement) => insert(&mut row, "value", measurement_json(&measurement)),
+        Err(error) => insert(&mut row, "value_error", json!(error.to_diagnostic())),
+    }
+    if let Some(value) = dimension.value_override() {
+        insert(&mut row, "value_override", measurement_json(value));
+    }
+    row
+}
+
+fn dimensions_report(project: &Project, only: Option<Id>) -> Result<Value, QueryError> {
+    if let Some(id) = only {
+        let dimension = project.dimension(id).ok_or(QueryError::NoDimension(id))?;
+        return Ok(json!({ "dimensions": [dimension_row(project, dimension)] }));
+    }
+    let rows: Vec<Value> = project.dimensions().iter().map(|dimension| dimension_row(project, dimension)).collect();
+    Ok(json!({ "dimensions": rows }))
+}
+
+fn annotation_row(project: &Project, annotation: &model::Annotation) -> Value {
+    let mut row = json!({
+        "id": annotation.id().get(),
+        "kind": serde_json::to_value(annotation.kind()).unwrap_or(Value::Null),
+        "kind_word": annotation.kind().word(),
+        "text": annotation.kind().text(),
+        "position": annotation.position().iter().map(|value| value.micrometres()).collect::<Vec<_>>(),
+        "position_mm": annotation.position().iter().map(|value| value.millimetres_f64()).collect::<Vec<_>>(),
+        "style": serde_json::to_value(annotation.style()).unwrap_or(Value::Null),
+    });
+    if let model::AnnotationKind::LeaderNote { anchor, .. } = annotation.kind() {
+        match project.resolve_anchor(anchor) {
+            Ok(resolved) => insert(&mut row, "anchor", resolved_anchor_json(resolved)),
+            Err(error) => insert(&mut row, "stale", json!({ "message": error.to_diagnostic() })),
+        }
+    }
+    row
+}
+
+fn annotations_report(project: &Project, only: Option<Id>) -> Result<Value, QueryError> {
+    if let Some(id) = only {
+        let annotation = project.annotation(id).ok_or(QueryError::NoAnnotation(id))?;
+        return Ok(json!({ "annotations": [annotation_row(project, annotation)] }));
+    }
+    let rows: Vec<Value> = project.annotations().iter().map(|annotation| annotation_row(project, annotation)).collect();
+    Ok(json!({ "annotations": rows }))
 }
 
 /// The workshop's catalogue: one row per record, with the numbers a command needs.
@@ -1851,6 +2002,8 @@ mod tests {
             Query::Niche { at: [0.0; 3] },
             Query::Materials { filter: MaterialFilter::default() },
             Query::RenderMaterials { filter: RenderMaterialFilter::default() },
+            Query::Dimensions { dimension: None },
+            Query::Annotations { annotation: None },
         ];
         let names: Vec<&str> = questions.iter().map(|query| query.name()).collect();
         assert_eq!(names, Query::NAMES, "the list is the enum's own names, in the same order");

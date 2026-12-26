@@ -4272,6 +4272,15 @@ messages! {
     JointRemove = ["Remove the joint", "Удалить соединение"],
     JointFastenerMissing = ["Record {} is not in the directory", "Записи {} нет в каталоге"],
     CmdRemoveConnection = ["Remove joint", "Удалить соединение"],
+    // ── Drafting: dimensions and annotations (Z1, ADR 0427) ────────────────
+    CmdCreateDimension = ["Create dimension", "Создать размер"],
+    CmdSetDimension = ["Edit dimension", "Изменить размер"],
+    CmdRemoveDimension = ["Remove dimension", "Удалить размер"],
+    CmdConvertDimension = ["Convert dimension", "Преобразовать размер"],
+    CmdCreateAnnotation = ["Create annotation", "Создать надпись"],
+    CmdSetAnnotation = ["Edit annotation", "Изменить надпись"],
+    CmdRemoveAnnotation = ["Remove annotation", "Удалить надпись"],
+    CmdConvertAnnotation = ["Convert annotation", "Преобразовать надпись"],
     CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
     // The instance card: the model's lines and the switch that gates them (O39).
     SectionModelLines = ["Model lines", "Линии модели"],
