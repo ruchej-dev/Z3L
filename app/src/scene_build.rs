@@ -30,7 +30,7 @@ use scene::decor::{Decors, Picture};
 use scene::{
     AreaLight, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, FaceShading, Lighting, MAX_AREA_LIGHTS,
     MAX_POINT_LIGHTS, NormalMap, PointLight, Polyline, Portal, ProductEnvelope, ProductEnvelopeState, Projection,
-    SceneFrame, Surface, Turns,
+    SceneFrame, SpotCone, Surface, Turns,
 };
 #[cfg(test)]
 use std::f64::consts::FRAC_PI_2;
@@ -913,11 +913,18 @@ fn authored_lighting_and_slots(
             LightKind::Sun => {}
             LightKind::Point | LightKind::Spot => {
                 if lighting.points.len() < MAX_POINT_LIGHTS {
+                    let spot = (light.kind() == LightKind::Spot).then(|| SpotCone {
+                        direction: (world.rotation() * -DVec3::Z).try_normalize().unwrap_or(DVec3::NEG_Z),
+                        half_angle: light.spot_size().millidegrees() as f64 * std::f64::consts::PI / 180_000.0 * 0.5,
+                        blend: f64::from(light.spot_blend()),
+                    });
                     lighting.points.push(PointLight {
                         position: world.translation(),
                         color: light.color(),
                         power: light.intensity(),
                         proxy: false,
+                        radius: light.radius().millimetres_f64(),
+                        spot,
                     });
                     lighting.point_ies.push(light.ies().map(scene_ies));
                     lighting.point_ies_frames.push(light.ies().map(|_| world.rotation()));
@@ -953,6 +960,8 @@ fn authored_lighting_and_slots(
                         color: light.color(),
                         power: light.intensity(),
                         proxy: true,
+                        radius: 0.0,
+                        spot: None,
                     });
                     // The proxy is the viewport's centre sample, never a final point light; it
                     // carries no photometric profile.
@@ -3792,6 +3801,46 @@ mod tests {
             assert_eq!(point.position, DVec3::new((index + 1) as f64 * 100.0, 0.0, 0.0));
             assert_eq!(point.power, 1000.0);
         }
+    }
+
+    #[test]
+    fn a_spot_reaches_the_frame_with_its_cone_direction_blend_radius_and_ies_frame() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let placement =
+            Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::from_rotation_y(FRAC_PI_2)).expect("placement");
+        let mut spec = LightSpec::spot([1.0, 0.9, 0.8], 250.0);
+        spec.spot_size = units::Degrees::from_millidegrees(60_000);
+        spec.spot_blend = 0.4;
+        spec.radius = units::Length::from_micrometres(250_000);
+        let spot = project.add_light(root, "Downlight", placement, spec).expect("spot light");
+        let profile = model::IesProfile::new(vec![0.0, 90.0], vec![0.0], vec![120.0, 0.0]).expect("a profile");
+        project.set_light_ies(spot, Some(profile)).expect("the spot carries photometry");
+
+        let lighting = authored_lighting(&project).expect("the spot lights the frame");
+        assert_eq!(lighting.points.len(), 1);
+        let point = lighting.points[0];
+        assert_eq!(point.position, DVec3::new(100.0, 200.0, 300.0));
+        assert_eq!(point.power, 250.0);
+        assert!(!point.proxy);
+        let cone = point.spot.expect("a spot carries its cone");
+        assert!(cone.direction.dot(-DVec3::X) > 1.0 - 1.0e-9, "local -Z turned by +90 about Y: {cone:?}");
+        assert!((cone.half_angle.to_degrees() - 30.0).abs() < 1.0e-6);
+        assert!((cone.blend - 0.4).abs() < 1.0e-6);
+        assert!((point.radius - 250.0).abs() < 1.0e-9);
+        assert_eq!(
+            lighting.point_ies_frames[0],
+            Some(placement.rotation()),
+            "the IES profile is read in the lamp's own frame"
+        );
+        assert!(lighting.point_ies[0].is_some(), "a spot keeps its IES profile");
+
+        let plain = project
+            .add_light(root, "Point", Placement::IDENTITY, LightSpec::point([1.0; 3], 100.0))
+            .expect("point light");
+        let _ = plain;
+        let lighting = authored_lighting(&project).expect("the lights light the frame");
+        assert!(lighting.points[1].spot.is_none(), "a point light shines everywhere");
     }
 
     #[test]

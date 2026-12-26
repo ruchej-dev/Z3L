@@ -368,6 +368,63 @@ pub struct PointLight {
     /// the final tracer samples the area itself and skips every proxy, so one lamp is never counted
     /// twice and a proxy never becomes a hard delta light in a plate.
     pub proxy: bool,
+    /// The emitting sphere's radius in millimetres, zero for an exact delta lamp.
+    ///
+    /// A point or spot light's finite radius is carried here for the soft-shadow pass (Y98); the
+    /// direct estimator keeps the delta path while the radius is zero and until that pass lands.
+    pub radius: f64,
+    /// The cone a spot emits into, or `None` for a point light that shines everywhere.
+    pub spot: Option<SpotCone>,
+}
+
+/// A spot light's emission cone: which way it shines and how the edge fades.
+///
+/// The direction is the unit vector the light travels along — the node's local `-Z`, the convention
+/// the sun, the area emitter and the scene gizmo already share. `half_angle` is half the full cone
+/// angle in radians; a direction at or inside `half_angle * (1 - blend)` receives the full power
+/// and the smoothstep falls to zero at `half_angle` (Y97).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotCone {
+    /// The unit direction the light travels along.
+    pub direction: DVec3,
+    /// Half of the full cone angle, in radians, `(0, PI / 2]`.
+    pub half_angle: f64,
+    /// The fraction of the half angle that fades from full to zero, `0..=1`.
+    pub blend: f64,
+}
+
+impl SpotCone {
+    /// How much of the light reaches a surface at `light_to_surface`.
+    ///
+    /// The weight is one inside the inner cone, zero outside the outer cone and a cubic smoothstep
+    /// across the blend band, the falloff Blender's `spot_blend` describes. The function is total:
+    /// a degenerate direction or a hostile number answers zero rather than a NaN.
+    pub fn attenuation(&self, light_to_surface: DVec3) -> f64 {
+        let Some(to_surface) = light_to_surface.try_normalize() else { return 0.0 };
+        let Some(direction) = self.direction.try_normalize() else { return 0.0 };
+        if !self.half_angle.is_finite()
+            || self.half_angle <= 0.0
+            || self.half_angle > std::f64::consts::FRAC_PI_2
+            || !self.blend.is_finite()
+        {
+            return 0.0;
+        }
+        let blend = self.blend.clamp(0.0, 1.0);
+        let inner = self.half_angle * (1.0 - blend);
+        let angle = direction.dot(to_surface).clamp(-1.0, 1.0).acos();
+        if angle <= inner {
+            return 1.0;
+        }
+        if angle >= self.half_angle {
+            return 0.0;
+        }
+        let span = self.half_angle - inner;
+        if span <= 0.0 {
+            return 0.0;
+        }
+        let t = ((angle - inner) / span).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
 }
 
 /// The largest number of rectangular emitters one frame carries.
@@ -4194,5 +4251,36 @@ mod tests {
         assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &too_many).is_none());
         let hostile = PortalTriangle::new(DVec3::new(f64::NAN, 0.0, 0.0), big.b, big.c);
         assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &[hostile]).is_none());
+    }
+
+    #[test]
+    fn a_spot_cone_is_full_inside_its_inner_cone_fades_across_the_blend_and_is_dark_outside() {
+        let spot = SpotCone { direction: -DVec3::Z, half_angle: std::f64::consts::PI / 6.0, blend: 0.5 };
+        let ray = |degrees: f64| {
+            let radians = degrees.to_radians();
+            DVec3::new(radians.sin(), 0.0, -radians.cos())
+        };
+        assert_eq!(spot.attenuation(-DVec3::Z), 1.0, "the axis receives full power");
+        assert_eq!(spot.attenuation(ray(10.0)), 1.0, "inside the inner cone nothing is lost");
+        assert_eq!(spot.attenuation(ray(15.0)), 1.0, "the inner edge is still full");
+        let middle = spot.attenuation(ray(22.5));
+        assert!((middle - 0.5).abs() < 1.0e-9, "the blend midpoint is half power: {middle}");
+        assert!((0.0..0.5).contains(&spot.attenuation(ray(25.0))), "the blend falls toward the outer edge");
+        assert_eq!(spot.attenuation(ray(30.0)), 0.0, "the outer edge is dark");
+        assert_eq!(spot.attenuation(ray(60.0)), 0.0, "outside the cone is dark");
+        assert_eq!(spot.attenuation(DVec3::Z), 0.0, "behind a spot is dark");
+    }
+
+    #[test]
+    fn a_zero_blend_spot_is_a_hard_cone_and_hostile_cones_are_dark() {
+        let spot = SpotCone { direction: -DVec3::Z, half_angle: std::f64::consts::PI / 6.0, blend: 0.0 };
+        let ray = |degrees: f64| {
+            let radians = degrees.to_radians();
+            DVec3::new(radians.sin(), 0.0, -radians.cos())
+        };
+        assert_eq!(spot.attenuation(ray(29.9)), 1.0, "no blend means full power up to the edge");
+        assert_eq!(spot.attenuation(ray(30.1)), 0.0, "and a hard edge just past it");
+        let hostile = SpotCone { direction: DVec3::ZERO, half_angle: 0.0, blend: f64::NAN };
+        assert_eq!(hostile.attenuation(-DVec3::Z), 0.0, "a degenerate cone never emits a NaN");
     }
 }

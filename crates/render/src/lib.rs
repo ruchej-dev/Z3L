@@ -2438,6 +2438,8 @@ mod tests {
             color: [0.9, 0.8, 0.7],
             power: 40.0,
             proxy: true,
+            radius: 0.0,
+            spot: None,
         });
 
         let (count, position, _color) = point_uniforms(&lighting);
@@ -2459,6 +2461,8 @@ mod tests {
                 color: [0.25, 0.5, 0.75],
                 power: 1000.0,
                 proxy: false,
+                radius: 0.0,
+                spot: None,
             });
         }
 
