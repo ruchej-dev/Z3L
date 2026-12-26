@@ -398,6 +398,7 @@ fn facade_edges_of(
     for child in node.children() {
         match child {
             Node::Container(inner) => facade_edges_of(project, inner.id(), out, depth.saturating_add(1))?,
+            Node::Array(array) => facade_edges_of(project, array.id(), out, depth.saturating_add(1))?,
             Node::Panel(panel) => {
                 let id = panel.id();
                 let is_facade = project.class(id).and_then(ClassCode::traits).and_then(|traits| traits.opening())

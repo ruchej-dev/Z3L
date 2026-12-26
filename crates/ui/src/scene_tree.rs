@@ -141,6 +141,8 @@ impl Filter {
 fn structural_kind(project: &Project, id: Id) -> Option<StructuralKind> {
     if project.panel(id).is_some() {
         Some(StructuralKind::Panel)
+    } else if project.is_array(id) {
+        Some(StructuralKind::Array)
     } else if project.is_container(id) {
         Some(StructuralKind::Container)
     } else if project.object(id).is_some() {
@@ -861,6 +863,7 @@ fn kind_word(kind: StructuralKind, lang: Lang) -> &'static str {
     match kind {
         StructuralKind::Panel => Message::TreeFilterPanel,
         StructuralKind::Container => Message::TreeFilterContainer,
+        StructuralKind::Array => Message::TreeFilterArray,
         StructuralKind::Object => Message::TreeFilterObject,
         StructuralKind::Camera => Message::TreeFilterCamera,
         StructuralKind::Light => Message::TreeFilterLight,
@@ -1369,6 +1372,9 @@ fn show_node(
     }
     match node {
         Node::Container(container) => show_container(ui, rows, container, selection, flags, actions, depth),
+        // N49: an array is one object; its source and members are its own derived content and are
+        // not drawn as ordinary group children.
+        Node::Array(_) => show_leaf(ui, rows, node, Message::TreeBadgeArray, selection, flags, actions),
         Node::Panel(panel) => show_panel(ui, rows, panel, selection, flags, actions),
         Node::Object(object) => show_object(ui, rows, object, selection, flags, actions),
         Node::Camera(_) => show_leaf(ui, rows, node, Message::TreeBadgeCamera, selection, flags, actions),
@@ -1703,6 +1709,11 @@ fn first_panel_in(children: &[Node]) -> Option<Id> {
             Node::Panel(panel) => return Some(panel.id()),
             Node::Container(container) => {
                 if let Some(id) = first_panel_in(container.children()) {
+                    return Some(id);
+                }
+            }
+            Node::Array(array) => {
+                if let Some(id) = first_panel_in(array.children()) {
                     return Some(id);
                 }
             }

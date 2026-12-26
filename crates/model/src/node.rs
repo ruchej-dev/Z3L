@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Object, Panel, Placement, Properties};
+use crate::{
+    ArrayNode, CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Object, Panel, Placement, Properties,
+};
 
 /// A child of a container.
 ///
@@ -16,6 +18,8 @@ use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Obj
 pub enum Node {
     /// A group or furniture component with children.
     Container(Container),
+    /// A first-class parametric array object: source plus repeated grid members (N49).
+    Array(ArrayNode),
     /// A straight panel.
     Panel(Panel),
     /// A free-form geometry object.
@@ -33,6 +37,12 @@ pub enum Node {
 impl From<Container> for Node {
     fn from(container: Container) -> Self {
         Self::Container(container)
+    }
+}
+
+impl From<ArrayNode> for Node {
+    fn from(array: ArrayNode) -> Self {
+        Self::Array(array)
     }
 }
 
@@ -77,6 +87,7 @@ impl Node {
     pub const fn id(&self) -> Id {
         match self {
             Self::Container(container) => container.id(),
+            Self::Array(array) => array.id(),
             Self::Panel(panel) => panel.id(),
             Self::Object(object) => object.id(),
             Self::Camera(camera) => camera.id(),
@@ -90,6 +101,7 @@ impl Node {
     pub fn name(&self) -> &str {
         match self {
             Self::Container(container) => container.name(),
+            Self::Array(array) => array.name(),
             Self::Panel(panel) => panel.name(),
             Self::Object(object) => object.name(),
             Self::Camera(camera) => camera.name(),
@@ -103,6 +115,7 @@ impl Node {
     pub const fn placement(&self) -> Placement {
         match self {
             Self::Container(container) => container.placement(),
+            Self::Array(array) => array.placement(),
             Self::Panel(panel) => panel.placement(),
             Self::Object(object) => object.placement(),
             Self::Camera(camera) => camera.placement(),
@@ -116,6 +129,7 @@ impl Node {
     pub fn children(&self) -> Option<&[Node]> {
         match self {
             Self::Container(container) => Some(container.children()),
+            Self::Array(array) => Some(array.children()),
             Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -128,6 +142,7 @@ impl Node {
     pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<Node>> {
         match self {
             Self::Container(container) => Some(container.children_mut()),
+            Self::Array(array) => Some(array.children_mut()),
             Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -141,7 +156,36 @@ impl Node {
     pub const fn as_container(&self) -> Option<&Container> {
         match self {
             Self::Container(container) => Some(container),
+            Self::Array(array) => Some(array.container()),
             Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The array object, or `None` for another node kind.
+    pub const fn as_array(&self) -> Option<&ArrayNode> {
+        match self {
+            Self::Array(array) => Some(array),
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The array object for mutation, or `None` for another node kind.
+    pub const fn as_array_mut(&mut self) -> Option<&mut ArrayNode> {
+        match self {
+            Self::Array(array) => Some(array),
+            Self::Container(_)
+            | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -158,6 +202,7 @@ impl Node {
         match self {
             Self::Panel(panel) => Some(panel),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -174,6 +219,7 @@ impl Node {
         match self {
             Self::Panel(panel) => Some(panel),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -187,6 +233,7 @@ impl Node {
         match self {
             Self::Object(object) => Some(object),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -200,6 +247,7 @@ impl Node {
         match self {
             Self::Object(object) => Some(object),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -213,6 +261,7 @@ impl Node {
         match self {
             Self::Camera(camera) => Some(camera),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Light(_)
@@ -226,6 +275,7 @@ impl Node {
         match self {
             Self::Camera(camera) => Some(camera),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Light(_)
@@ -239,6 +289,7 @@ impl Node {
         match self {
             Self::Light(light) => Some(light),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -252,6 +303,7 @@ impl Node {
         match self {
             Self::Light(light) => Some(light),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -265,6 +317,7 @@ impl Node {
         match self {
             Self::Instance(instance) => Some(instance),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -278,6 +331,7 @@ impl Node {
         match self {
             Self::Instance(instance) => Some(instance),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -291,6 +345,7 @@ impl Node {
         match self {
             Self::Drilling(drilling) => Some(drilling),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -304,6 +359,7 @@ impl Node {
         match self {
             Self::Drilling(drilling) => Some(drilling),
             Self::Container(_)
+            | Self::Array(_)
             | Self::Panel(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -316,6 +372,7 @@ impl Node {
     pub const fn properties(&self) -> &Properties {
         match self {
             Self::Container(container) => container.properties(),
+            Self::Array(array) => array.properties(),
             Self::Panel(panel) => panel.properties(),
             Self::Object(object) => object.properties(),
             Self::Camera(camera) => camera.properties(),
@@ -329,6 +386,7 @@ impl Node {
     pub(crate) fn properties_mut(&mut self) -> &mut Properties {
         match self {
             Self::Container(container) => container.properties_mut(),
+            Self::Array(array) => array.properties_mut(),
             Self::Panel(panel) => panel.properties_mut(),
             Self::Object(object) => object.properties_mut(),
             Self::Camera(camera) => camera.properties_mut(),
@@ -341,6 +399,7 @@ impl Node {
     pub(crate) fn set_name(&mut self, name: String) {
         match self {
             Self::Container(container) => container.set_name(name),
+            Self::Array(array) => array.set_name(name),
             Self::Panel(panel) => panel.set_name(name),
             Self::Object(object) => object.set_name(name),
             Self::Camera(camera) => camera.set_name(name),
@@ -353,6 +412,7 @@ impl Node {
     pub(crate) fn set_placement(&mut self, placement: Placement) {
         match self {
             Self::Container(container) => container.set_placement(placement),
+            Self::Array(array) => array.set_placement(placement),
             Self::Panel(panel) => panel.set_placement(placement),
             Self::Object(object) => object.set_placement(placement),
             Self::Camera(camera) => camera.set_placement(placement),

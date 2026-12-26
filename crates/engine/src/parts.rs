@@ -561,6 +561,12 @@ impl Walk<'_> {
                     };
                     self.children(container.children(), depth.saturating_add(1), chain, child_world);
                 }
+                Node::Array(array) => {
+                    let Some(child_world) = Placement::compose(world, array.placement()).ok() else {
+                        continue;
+                    };
+                    self.children(array.children(), depth.saturating_add(1), chain, child_world);
+                }
                 Node::Instance(instance) => {
                     let state = self.instance(instance, world, chain);
                     self.resolve.states.insert(instance.id(), state);
@@ -840,6 +846,18 @@ impl Walk<'_> {
                         inner(
                             walk,
                             container.children(),
+                            depth.saturating_add(1),
+                            PartFrame { world: child_world, ..frame },
+                            out,
+                        )
+                    }
+                    Node::Array(array) => {
+                        let Some(child_world) = Placement::compose(frame.world, array.placement()).ok() else {
+                            continue;
+                        };
+                        inner(
+                            walk,
+                            array.children(),
                             depth.saturating_add(1),
                             PartFrame { world: child_world, ..frame },
                             out,

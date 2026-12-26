@@ -1571,10 +1571,13 @@ fn box_mesh(min: DVec3, max: DVec3) -> MeshData {
 /// that no longer lines up still maps its root and leaves deeper drawables on the member id.
 fn pair_node_ids(source: &Node, member: &Node, ids: &mut std::collections::BTreeMap<Id, Id>) {
     ids.insert(source.id(), member.id());
-    if let (Node::Container(source), Node::Container(member)) = (source, member) {
-        for (source, member) in source.children().iter().zip(member.children()) {
-            pair_node_ids(source, member, ids);
-        }
+    let (source_children, member_children) = match (source, member) {
+        (Node::Container(source), Node::Container(member)) => (source.children(), member.children()),
+        (Node::Array(source), Node::Array(member)) => (source.children(), member.children()),
+        _ => return,
+    };
+    for (source, member) in source_children.iter().zip(member_children) {
+        pair_node_ids(source, member, ids);
     }
 }
 
@@ -1808,6 +1811,20 @@ impl<'a> Evaluation<'a> {
                 }
                 checked
             }
+            Node::Array(array) => {
+                let world = match Placement::compose(parent, array.placement()) {
+                    Ok(world) => world,
+                    Err(error) => {
+                        self.failures.push(SceneFailure { id: array.id(), message: describe(error) });
+                        return 0;
+                    }
+                };
+                let mut checked = 0_usize;
+                for grandchild in array.children() {
+                    checked = checked.saturating_add(self.check_node(grandchild, world));
+                }
+                checked
+            }
             Node::Panel(panel) => {
                 if let Err(message) = self.collect_panel(panel, parent) {
                     self.failures.push(SceneFailure { id: panel.id(), message });
@@ -1836,18 +1853,7 @@ impl<'a> Evaluation<'a> {
         Ok(match child {
             Node::Container(container) => {
                 let world = Placement::compose(parent, container.placement()).map_err(describe)?;
-                let linked = self.session.project().array_record(container.id()).filter(|record| {
-                    record.mode() == ArrayMode::Linked
-                        && self.session.project().parent_of(record.source()) == Some(container.id())
-                });
-                let subtree = if let Some(record) = linked {
-                    match self.collect_linked_array(container, world, &record)? {
-                        Some(subtree) => subtree,
-                        None => self.collect(container.children(), world),
-                    }
-                } else {
-                    self.collect(container.children(), world)
-                };
+                let subtree = self.collect(container.children(), world);
                 let subtree = match container.envelope() {
                     Some(envelope) => self.collect_product(container.id(), envelope, world, subtree)?,
                     None => subtree,
@@ -1855,6 +1861,22 @@ impl<'a> Evaluation<'a> {
                 // Recorded for every container, open or not: which of them are open is view
                 // state that moves without a rebuild, so the filtering happens at paint time.
                 self.levels.push(LevelBounds { id: container.id(), corners: subtree.corners() });
+                subtree
+            }
+            Node::Array(array) => {
+                let world = Placement::compose(parent, array.placement()).map_err(describe)?;
+                let record = array.record();
+                let subtree = if record.mode() == ArrayMode::Linked
+                    && self.session.project().parent_of(record.source()) == Some(array.id())
+                {
+                    match self.collect_linked_array(array.container(), world, record)? {
+                        Some(subtree) => subtree,
+                        None => self.collect(array.children(), world),
+                    }
+                } else {
+                    self.collect(array.children(), world)
+                };
+                self.levels.push(LevelBounds { id: array.id(), corners: subtree.corners() });
                 subtree
             }
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
@@ -2057,6 +2079,12 @@ impl<'a> Evaluation<'a> {
                         world,
                         depth.saturating_add(1),
                     )),
+                    Err(error) => Err(describe(error)),
+                },
+                Node::Array(array) => match Placement::compose(parent, array.placement()) {
+                    Ok(world) => {
+                        Ok(self.collect_part(document, owner, pick, array.children(), world, depth.saturating_add(1)))
+                    }
                     Err(error) => Err(describe(error)),
                 },
                 Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick),
@@ -3395,6 +3423,7 @@ mod tests {
             match child {
                 Node::Panel(panel) => panels.push(panel),
                 Node::Container(container) => panels_in(container.children(), panels),
+                Node::Array(array) => panels_in(array.children(), panels),
                 Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }
         }

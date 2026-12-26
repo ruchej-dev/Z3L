@@ -1302,6 +1302,7 @@ impl TranslateGizmo {
                         model::Node::Object(_) => "object",
                         model::Node::Container(container) if container.is_product() => "product",
                         model::Node::Container(_) => "container",
+                        model::Node::Array(_) => "array",
                         model::Node::Camera(_) => "camera",
                         model::Node::Light(_) => "light",
                         model::Node::Instance(_) => "instance",

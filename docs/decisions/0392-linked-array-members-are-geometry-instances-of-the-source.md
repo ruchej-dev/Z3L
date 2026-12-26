@@ -1,6 +1,6 @@
 # 0392. Linked array members are geometry instances of the source
 
-- Status: Accepted; governs `scene::Drawable.geometry_source`, `scene::GeometryInstance`, `app/src/scene_build.rs`
+- Status: Accepted; governs `scene::Drawable.geometry_source`, `scene::GeometryInstance`, `app/src/scene_build.rs`; controller node kind amended by 0424
 - Date: 2026-12-22
 
 ## Context

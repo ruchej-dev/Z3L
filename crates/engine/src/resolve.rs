@@ -52,7 +52,12 @@ pub fn anchor_of(project: &Project, node: Id) -> Option<ItemId> {
         // An instance is resolved against its own record: the item it names is the corpus its
         // slots belong to, and the parts inside it belong to the same record (ADR 0149).
         Node::Instance(instance) => Some(instance.item()),
-        Node::Container(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => None,
+        Node::Container(_)
+        | Node::Array(_)
+        | Node::Object(_)
+        | Node::Camera(_)
+        | Node::Light(_)
+        | Node::Drilling(_) => None,
     }
 }
 

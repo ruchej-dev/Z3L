@@ -1213,11 +1213,11 @@ mod tests {
                 centre: false,
             }],
             toggle: None,
-            commit: ToolCommit::Action { apply: Message::CmdBakeArray, cancel: Message::Close },
+            commit: ToolCommit::Action { apply: Message::CmdConvertArrayToObjects, cancel: Message::Close },
             note: None,
         };
         let (outcome, _, texts) = run_view(tool.clone(), Vec::new(), Pos2::new(200.0, 200.0), 1.0);
-        assert!(texts.iter().any(|text| text == "Bake array"), "the action is labelled: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Convert to objects"), "the action is labelled: {texts:?}");
         assert!(texts.iter().any(|text| text == "Close"), "and Close is beside it: {texts:?}");
         assert_eq!(outcome.action, None, "drawing presses nothing");
 

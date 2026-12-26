@@ -362,6 +362,7 @@ pub fn of_node(project: &Project, id: Id) -> String {
             Geometry::Profile(member) => profile_member(member),
         },
         Some(Node::Container(container_node)) => container(container_node),
+        Some(Node::Array(_)) => "Array".to_owned(),
         Some(Node::Camera(_)) => "Camera".to_owned(),
         Some(Node::Light(_)) => "Light".to_owned(),
         Some(Node::Instance(_)) => "Instance".to_owned(),

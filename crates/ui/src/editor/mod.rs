@@ -18,6 +18,7 @@ use std::collections::HashSet;
 
 use model::{CutoutDepth, Id, Project};
 
+use crate::array_card::ArrayCard;
 use crate::box_tool::BoxDraft;
 use crate::camera_card::{CameraCard, CameraFocusRequest, ViewCameraRequest, ViewCameraState};
 use crate::contact_card::ContactCard;
@@ -167,6 +168,7 @@ pub struct Editor {
     tree_drag_hint: Option<String>,
     name_field: NameField,
     card: PanelCard,
+    array_card: ArrayCard,
     container_card: ContainerCard,
     /// The shared contact-planes panel every body and plain container card draws (U216; a product
     /// frame is an envelope and not eligible, U221).

@@ -104,7 +104,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 63;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 64;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -338,8 +338,8 @@ impl Project {
 fn scan_tree(root: &Container, parents: &mut Parents) -> Result<u64, ProjectError> {
     let mut seen = HashSet::new();
     let mut max_id = 0u64;
-    let mut stack = vec![(root, 1u32, false)];
-    while let Some((container, depth, inside_product)) = stack.pop() {
+    let mut stack = vec![(root, 1u32, false, false)];
+    while let Some((container, depth, inside_product, inside_array)) = stack.pop() {
         if depth > Project::MAX_ASSEMBLY_DEPTH {
             return Err(ProjectError::TooDeep { max: Project::MAX_ASSEMBLY_DEPTH });
         }
@@ -363,7 +363,17 @@ fn scan_tree(root: &Container, parents: &mut Parents) -> Result<u64, ProjectErro
             parents.insert(child.id(), id);
             match child {
                 Node::Container(container) => {
-                    stack.push((container, depth.saturating_add(1), inside_product));
+                    stack.push((container, depth.saturating_add(1), inside_product, inside_array));
+                }
+                Node::Array(array) => {
+                    if inside_array {
+                        return Err(ArrayError::NestedSource { id: array.id() }.into());
+                    }
+                    let source = array.record().source();
+                    if array.children().iter().all(|child| child.id() != source) {
+                        return Err(ArrayError::SourceNotChild { array: array.id(), node: source }.into());
+                    }
+                    stack.push((array.container(), depth.saturating_add(1), inside_product, true));
                 }
                 Node::Panel(panel) => {
                     if !seen.insert(panel.id().get()) {
@@ -431,6 +441,7 @@ fn collect_assets<'a>(container: &'a Container, assets: &mut BTreeMap<AssetHash,
     for child in container.children() {
         match child {
             Node::Container(inner) => collect_assets(inner, assets, depth.saturating_add(1)),
+            Node::Array(array) => collect_assets(array.container(), assets, depth.saturating_add(1)),
             Node::Object(object) => collect_geometry_assets(object.geometry(), assets, 0),
             Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
         }

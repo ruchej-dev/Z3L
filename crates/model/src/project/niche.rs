@@ -954,6 +954,7 @@ impl Project {
                     }
                 }
                 Node::Container(inner) => self.body_surfaces(inner, surfaces, depth.saturating_add(1), sight),
+                Node::Array(array) => self.body_surfaces(array.container(), surfaces, depth.saturating_add(1), sight),
                 // An instance's faces belong to the item's part document and arrive with the
                 // resolve (O13); until then it reserves no surface here.
                 Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}

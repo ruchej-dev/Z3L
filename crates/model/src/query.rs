@@ -15,6 +15,8 @@ pub enum StructuralKind {
     Panel,
     /// A container, whether an ordinary group or a furniture component.
     Container,
+    /// A parametric array object.
+    Array,
     /// A free-form geometry object.
     Object,
     /// An authored camera.
@@ -29,14 +31,23 @@ pub enum StructuralKind {
 
 impl StructuralKind {
     /// Every structural kind, in the order a refusal and a help text list them.
-    pub const ALL: [Self; 7] =
-        [Self::Panel, Self::Container, Self::Object, Self::Camera, Self::Light, Self::Instance, Self::Drilling];
+    pub const ALL: [Self; 8] = [
+        Self::Panel,
+        Self::Container,
+        Self::Array,
+        Self::Object,
+        Self::Camera,
+        Self::Light,
+        Self::Instance,
+        Self::Drilling,
+    ];
 
     /// The stable word a report prints and a selector filter takes.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Panel => "panel",
             Self::Container => "container",
+            Self::Array => "array",
             Self::Object => "object",
             Self::Camera => "camera",
             Self::Light => "light",

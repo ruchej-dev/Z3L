@@ -391,7 +391,7 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_DUPLICATE,
     array_cmds::NODE_ARRAY_CREATE,
     array_cmds::NODE_ARRAY_SET,
-    array_cmds::NODE_ARRAY_BAKE,
+    array_cmds::NODE_ARRAY_CONVERT_TO_OBJECTS,
     node_cmds::NODE_GROUP,
     node_cmds::NODE_REPARENT,
     node_cmds::NODE_UNGROUP,

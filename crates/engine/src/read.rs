@@ -759,6 +759,7 @@ fn node_value(node: &Node, depth: u32) -> Value {
 const fn kind(node: &Node) -> &'static str {
     match node {
         Node::Container(_) => "container",
+        Node::Array(_) => "array",
         Node::Panel(_) => "panel",
         Node::Object(_) => "object",
         Node::Camera(_) => "camera",

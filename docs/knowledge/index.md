@@ -44,7 +44,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:light.params.set` | command | Set light parameters / Задать параметры света — light.params.set | `crates/engine/src/scene_cmds.rs` |
 | `command:light.rig.create` | command | Stage a light rig / Расставить набор света — light.rig.create | `crates/engine/src/scene_cmds.rs` |
 | `command:mesh.vertices.move` | command | Move vertices / Переместить вершины — mesh.vertices.move | `crates/engine/src/mesh_cmds.rs` |
-| `command:node.array.bake` | command | Bake array / Зафиксировать массив — node.array.bake | `crates/engine/src/array_cmds.rs` |
+| `command:node.array.convert_to_objects` | command | Convert to objects / Преобразовать в объекты — node.array.convert_to_objects | `crates/engine/src/array_cmds.rs` |
 | `command:node.array.create` | command | Create array / Создать массив — node.array.create | `crates/engine/src/array_cmds.rs` |
 | `command:node.array.set` | command | Set array / Задать массив — node.array.set | `crates/engine/src/array_cmds.rs` |
 | `command:node.component.convert_to_group` | command | Convert to group / Преобразовать в группу — node.component.convert_to_group | `crates/engine/src/node_cmds.rs` |
@@ -920,6 +920,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0421` | adr | 0421 — Adaptive retirement uses a measured twelve-percent target | `docs/decisions/0421-adaptive-retirement-uses-a-measured-twelve-percent-target.md` |
 | `adr:0422` | adr | 0422 — One importance-selected light source per vertex with its probability in every MIS density | `docs/decisions/0422-one-importance-selected-light-source-per-vertex.md` |
 | `adr:0423` | adr | 0423. The final renderer persists a keyed Vulkan pipeline cache behind a second audited unsafe call | `docs/decisions/0423-the-final-renderer-persists-a-keyed-vulkan-pipeline-cache.md` |
+| `adr:0424` | adr | 0424. An array is a first-class node with a dedicated card | `docs/decisions/0424-an-array-is-a-first-class-node-with-a-dedicated-card.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

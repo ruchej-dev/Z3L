@@ -301,6 +301,7 @@ impl Project {
             for child in container.children() {
                 match child {
                     Node::Container(inner) => stack.push((inner, depth.saturating_add(1))),
+                    Node::Array(array) => stack.push((array.container(), depth.saturating_add(1))),
                     Node::Panel(panel) => {
                         if let Some(box_) = self.world_box(panel.id()) {
                             boxes.push((panel.id(), box_));
@@ -417,6 +418,12 @@ fn collect_drillings(children: &[Node], parent: Placement, out: &mut Vec<Drillin
                     continue;
                 };
                 collect_drillings(container.children(), world, out, depth.saturating_add(1));
+            }
+            Node::Array(array) => {
+                let Ok(world) = Placement::compose(parent, array.placement()) else {
+                    continue;
+                };
+                collect_drillings(array.children(), world, out, depth.saturating_add(1));
             }
             Node::Drilling(segment) => {
                 let Ok(world) = Placement::compose(parent, segment.placement()) else {

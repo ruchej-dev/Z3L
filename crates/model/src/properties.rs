@@ -17,7 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{ArrayRecord, ClassCode, ContactHost, ContactPlanes, DerivedCutout, Id, ItemId};
+use crate::{ClassCode, ContactHost, ContactPlanes, DerivedCutout, Id, ItemId};
 
 /// The reserved system property keys of a node (ADR 0034).
 pub const SYSTEM_COMPONENT: &str = "component";
@@ -80,12 +80,6 @@ pub const SYSTEM_CONTACT_HOST: &str = "contact.host";
 /// Stored as a structured [`PropertyValue`] validated as a [`DerivedCutout`]; absent on an item
 /// without a derived cutout.
 pub const SYSTEM_CONTACT_CUTOUT: &str = "contact.cutout";
-
-/// The typed parametric array record of an array controller container (N48, ADR 0381).
-///
-/// Stored as a structured [`PropertyValue`] validated as an [`ArrayRecord`]; the controller's
-/// children are the source node followed by the repeated members.
-pub const SYSTEM_ARRAY: &str = "array";
 
 /// The element list of the K3 project a product was imported from, as the file stated it.
 ///
@@ -394,17 +388,7 @@ impl Properties {
     /// was made from, and a dangling number is a validator's finding, not a silent rewrite.
     pub(crate) fn remap_references(&mut self, map: &std::collections::BTreeMap<Id, Id>) {
         for (key, value) in self.iter_mut() {
-            if key == SYSTEM_ARRAY {
-                if let PropertyValue::Structured { value } = value
-                    && let Ok(mut record) = serde_json::from_value::<ArrayRecord>(value.clone())
-                {
-                    record.remap_source(map);
-                    if let Ok(updated) = serde_json::to_value(&record) {
-                        *value = updated;
-                    }
-                }
-                continue;
-            }
+            let _ = key;
             if let PropertyValue::Reference { id } = value
                 && let Some(new) = map.get(id)
             {
@@ -474,17 +458,6 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
                 key: key.to_owned(),
                 message: "must be a derived cutout record".to_owned(),
             }),
-        },
-        SYSTEM_ARRAY => match value {
-            PropertyValue::Structured { value } => match serde_json::from_value::<ArrayRecord>(value.clone()) {
-                Ok(record) => ArrayRecord::validate_settings(record.counts(), record.spacing())
-                    .map_err(|error| PropertyError::Invalid { key: key.to_owned(), message: error.to_string() }),
-                Err(error) => Err(PropertyError::Invalid {
-                    key: key.to_owned(),
-                    message: format!("must be an array record: {error}"),
-                }),
-            },
-            _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be an array record".to_owned() }),
         },
         SYSTEM_MATERIAL_NAME => match value {
             PropertyValue::Text { .. } => Ok(()),

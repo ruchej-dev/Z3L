@@ -66,7 +66,7 @@ pub mod testing;
 mod tree;
 
 pub use appearance::Appearance;
-pub use array::{ArrayError, ArrayMode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
+pub use array::{ArrayError, ArrayMode, ArrayNode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
 pub use camera::{
     CameraError, CameraLens, CameraLook, CameraLookGrain, CameraLookPreset, CameraLookVignette, CameraNode,
@@ -175,10 +175,10 @@ pub use project::{
     shape_of_node_with_cutters, snap_axis, snap_grid,
 };
 pub use properties::{
-    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_ARRAY,
-    SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
-    SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_CARD,
-    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
+    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANES,
+    SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_CARD, SYSTEM_PROTOTYPE_ID,
+    SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use prototype::{
     Formula, FormulaUnit, MAX_FORMULA_DEPTH, MAX_FORMULA_NODES, MAX_PARAMS_DEPTH, MAX_PROTOTYPE_DERIVED,

@@ -31,6 +31,7 @@ impl Project {
             // A panel never reaches this arm: the check above refuses it before the revision moves.
             Node::Panel(_) => return Err(ProjectError::PanelPivotIsDerived { panel: id }),
             Node::Container(container) => container.set_pivot(pivot),
+            Node::Array(array) => array.set_pivot(pivot),
             Node::Object(object) => object.set_pivot(pivot),
             Node::Camera(camera) => camera.set_pivot(pivot),
             Node::Light(light) => light.set_pivot(pivot),
@@ -99,7 +100,12 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_render_material(appearance),
             Node::Object(object) => object.set_render_material(appearance),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
+            Node::Container(_)
+            | Node::Array(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
             }
         }
@@ -159,7 +165,12 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_decor(decor),
             Node::Object(object) => object.set_decor(decor),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
+            Node::Container(_)
+            | Node::Array(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
             }
         }
@@ -190,6 +201,7 @@ impl Project {
             Node::Panel(panel) => panel.set_decor_direction(direction),
             Node::Object(_)
             | Node::Container(_)
+            | Node::Array(_)
             | Node::Camera(_)
             | Node::Light(_)
             | Node::Instance(_)
@@ -726,6 +738,12 @@ fn first_product_in(node: &Node) -> Option<Id> {
             }
             container.children().iter().find_map(first_product_in)
         }
+        Node::Array(array) => {
+            if array.container().is_product() {
+                return Some(array.id());
+            }
+            array.children().iter().find_map(first_product_in)
+        }
         _ => None,
     }
 }
@@ -786,6 +804,15 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
             container.set_placement(rebased.placement);
             container.set_pivot(pivot);
             Ok(Node::Container(container))
+        }
+        Node::Array(mut array) => {
+            let rebased =
+                rebase_origin_at(array.children().to_vec(), array.placement(), strategy).map_err(rebase_error)?;
+            let pivot = shift_pivot(array.pivot_local(), rebased.anchor, id)?;
+            *array.children_mut() = rebased.content;
+            array.set_placement(rebased.placement);
+            array.set_pivot(pivot);
+            Ok(Node::Array(array))
         }
         // An instance's contents are written by the item's part document, so this document has no
         // vertex frame to re-base: the anchor arrives with the resolve (`plan/debt.md`, O13).

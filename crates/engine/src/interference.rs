@@ -375,6 +375,26 @@ fn collect_part_bodies(
                     cutters,
                 );
             }
+            Node::Array(array) => {
+                collect_part_bodies(
+                    bodies,
+                    document,
+                    array.children(),
+                    world,
+                    owner,
+                    group,
+                    role,
+                    prefix,
+                    class,
+                    depth.saturating_add(1),
+                    chain,
+                    resolve,
+                    catalogue,
+                    contact,
+                    shapes,
+                    cutters,
+                );
+            }
             Node::Instance(instance) => {
                 let item = instance.item();
                 if chain.contains(&item) {

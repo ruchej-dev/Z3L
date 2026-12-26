@@ -104,6 +104,7 @@ fn container_mut<'a>(root: &'a mut Container, path: &[Id]) -> Option<&'a mut Con
         let position = current.children().iter().position(|child| child.id() == *id)?;
         match current.children_mut().get_mut(position)? {
             Node::Container(container) => current = container,
+            Node::Array(array) => current = array.container_mut(),
             _ => return None,
         }
     }
@@ -227,6 +228,12 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
                     include(max);
                 }
             }
+            Node::Array(array) => {
+                if let Some((min, max)) = panel_bounds(array.children(), relative, depth.saturating_add(1)) {
+                    include(min);
+                    include(max);
+                }
+            }
             Node::Instance(instance) => {
                 // A placeholder of the box the instance was measured at: the parts inside it belong
                 // to the catalogue and are not nodes here, and a scene without its record still has
@@ -324,6 +331,7 @@ pub(crate) fn node_height(node: &Node) -> u32 {
             1
         }
         Node::Container(container) => container.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
+        Node::Array(array) => array.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
     }
 }
 
@@ -334,6 +342,7 @@ pub(crate) fn count_nodes(node: &Node) -> u64 {
         Node::Panel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
         Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => 1,
         Node::Container(container) => return count_container_nodes(container),
+        Node::Array(array) => return count_container_nodes(array.container()),
     };
     own.saturating_add(
         node.children().map_or(0, |children| children.iter().map(count_nodes).fold(0, u64::saturating_add)),
@@ -376,6 +385,15 @@ pub(crate) fn assign_new_ids(
             for child in container.children_mut() {
                 assign_new_ids(child, ids, map)?;
             }
+        }
+        Node::Array(array) => {
+            array.container_mut().set_node_id(id);
+            for child in array.children_mut() {
+                assign_new_ids(child, ids, map)?;
+            }
+            let mut record = array.record().clone();
+            record.remap_source(map);
+            array.set_record(record);
         }
     }
     Ok(id)

@@ -749,6 +749,9 @@ impl Project {
                     }
                     self.collect_snap_scene(inner, scene, depth.saturating_add(1), sight);
                 }
+                Node::Array(array) => {
+                    self.collect_snap_scene(array.container(), scene, depth.saturating_add(1), sight);
+                }
                 // An instance snaps by the box it was measured at: the parts inside it are the
                 // item's and arrive with the resolve (O13).
                 Node::Instance(instance) => {

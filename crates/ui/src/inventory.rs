@@ -76,6 +76,8 @@ pub enum ActsOn {
     Selection,
     /// A container: a group, a component or a product frame.
     Container,
+    /// A first-class parametric array object (N49).
+    Array,
     /// A panel, and only a panel.
     Panel,
     /// A mesh object: a primitive, a path, an extrusion or a collapsed body.
@@ -365,6 +367,8 @@ pub enum NodeKind {
     Object,
     /// A group, a component or a product frame; the three are told apart by the node's own flags.
     Container,
+    /// A parametric array object, its own node kind (N49).
+    Array,
     Camera,
     Light,
     /// A drilling segment.
@@ -406,6 +410,7 @@ impl Row {
             Applies::Context(ActsOn::Node) => kind.is_node(),
             Applies::Context(ActsOn::Selection) => kind.is_node() && many_selected,
             Applies::Context(ActsOn::Container) => kind == NodeKind::Container,
+            Applies::Context(ActsOn::Array) => kind == NodeKind::Array,
             Applies::Context(ActsOn::Panel) => kind == NodeKind::Panel,
             Applies::Context(ActsOn::Object) => kind == NodeKind::Object,
             Applies::Context(ActsOn::Camera) => kind == NodeKind::Camera,
@@ -889,8 +894,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.array.create",
         label: Message::CmdCreateArray,
-        // U222 moved array creation, settings and bake out of every node card into the standalone
-        // Array tool: the ribbon cell arms it, the tool card draws the fields and action.
+        // N49: the standalone Array tool creates the array object; its own card edits it.
         places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
         applies: Applies::Context(ActsOn::Node),
         icon: Some(crate::icons::bodies::ARRAY),
@@ -898,15 +902,15 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.array.set",
         label: Message::CmdSetArray,
-        places: &[Place::ToolCard],
-        applies: Applies::Context(ActsOn::Container),
+        places: &[Place::ToolCard, Place::Card],
+        applies: Applies::Context(ActsOn::Array),
         icon: None,
     },
     Row {
-        id: "node.array.bake",
-        label: Message::CmdBakeArray,
-        places: &[Place::ToolCard],
-        applies: Applies::Context(ActsOn::Container),
+        id: "node.array.convert_to_objects",
+        label: Message::CmdConvertArrayToObjects,
+        places: &[Place::ToolCard, Place::Card],
+        applies: Applies::Context(ActsOn::Array),
         icon: None,
     },
     Row {
@@ -1716,19 +1720,19 @@ mod tests {
     }
 
     #[test]
-    fn the_array_commands_are_drawn_by_the_standalone_tool_and_no_node_card() {
-        // U222: create, set and bake moved from the placement card to the standalone Array tool.
+    fn the_array_commands_are_drawn_by_the_tool_and_the_array_card() {
+        // N49: the Array tool creates the object; its own card edits and converts it.
         let create = row("node.array.create").expect("node.array.create has a row");
         assert!(create.has(Place::Ribbon), "the ribbon cell arms the array tool");
         assert!(create.has(Place::ToolCard), "the tool card draws its counts and action");
         assert!(create.has(Place::Palette), "the palette reaches array creation");
         assert!(!create.has(Place::Card), "no node card draws array creation");
         assert!(create.icon.is_some(), "the cell names its artwork");
-        for id in ["node.array.set", "node.array.bake"] {
+        for id in ["node.array.set", "node.array.convert_to_objects"] {
             let row = row(id).unwrap_or_else(|| panic!("`{id}` has a row"));
             assert!(row.has(Place::ToolCard), "`{id}` is drawn by the array tool card");
-            assert!(!row.has(Place::Card), "`{id}` is not drawn by any node card");
-            assert!(!row.has(Place::Api), "`{id}` is reachable from the tool, not API-only");
+            assert!(row.has(Place::Card), "`{id}` is drawn by the array card");
+            assert!(!row.has(Place::Api), "`{id}` is reachable from the card, not API-only");
         }
     }
 
