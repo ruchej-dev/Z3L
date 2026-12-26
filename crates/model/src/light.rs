@@ -166,6 +166,8 @@ pub struct LightNode {
     specular_factor: f32,
     #[serde(default = "default_one")]
     volume_factor: f32,
+    #[serde(default = "default_true")]
+    volume_scatter: bool,
     #[serde(default)]
     angle: Degrees,
     #[serde(default)]
@@ -241,6 +243,9 @@ pub struct LightSpec {
     pub specular_factor: f32,
     /// Scale on the volume-scattering lobe, `0.0..=1.0`.
     pub volume_factor: f32,
+    /// Whether the light contributes to dust/volume scattering (Blender's Volume Scatter);
+    /// off keeps its surface lighting and removes it from the dust shafts.
+    pub volume_scatter: bool,
     /// The sun's angular diameter in degrees, `0..=180`; zero is today's exact delta sun.
     pub angle: Degrees,
     /// A point or spot light's emitting sphere radius; zero is today's exact delta lamp.
@@ -294,6 +299,7 @@ impl LightSpec {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: Degrees::ZERO,
             radius: Length::ZERO,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -378,6 +384,7 @@ impl LightNode {
             diffuse_factor: spec.diffuse_factor,
             specular_factor: spec.specular_factor,
             volume_factor: spec.volume_factor,
+            volume_scatter: spec.volume_scatter,
             angle: spec.angle,
             radius: spec.radius,
             spot_size: spec.spot_size,
@@ -445,6 +452,7 @@ impl LightNode {
             diffuse_factor: self.diffuse_factor,
             specular_factor: self.specular_factor,
             volume_factor: self.volume_factor,
+            volume_scatter: self.volume_scatter,
             angle: self.angle,
             radius: self.radius,
             spot_size: self.spot_size,
@@ -489,6 +497,11 @@ impl LightNode {
     /// Scale on the volume-scattering lobe.
     pub const fn volume_factor(&self) -> f32 {
         self.volume_factor
+    }
+
+    /// Whether the light contributes to dust/volume scattering.
+    pub const fn volume_scatter(&self) -> bool {
+        self.volume_scatter
     }
 
     /// The sun's angular diameter in degrees.
@@ -563,6 +576,7 @@ impl LightNode {
         self.diffuse_factor = spec.diffuse_factor;
         self.specular_factor = spec.specular_factor;
         self.volume_factor = spec.volume_factor;
+        self.volume_scatter = spec.volume_scatter;
         self.angle = spec.angle;
         self.radius = spec.radius;
         self.spot_size = spec.spot_size;
@@ -795,6 +809,8 @@ struct LightNodeWire {
     specular_factor: f32,
     #[serde(default = "default_one")]
     volume_factor: f32,
+    #[serde(default = "default_true")]
+    volume_scatter: bool,
     #[serde(default)]
     angle: Degrees,
     #[serde(default)]
@@ -831,6 +847,7 @@ impl TryFrom<LightNodeWire> for LightNode {
             diffuse_factor: wire.diffuse_factor,
             specular_factor: wire.specular_factor,
             volume_factor: wire.volume_factor,
+            volume_scatter: wire.volume_scatter,
             angle: wire.angle,
             radius: wire.radius,
             spot_size: wire.spot_size,
@@ -861,6 +878,7 @@ impl TryFrom<LightNodeWire> for LightNode {
             diffuse_factor: wire.diffuse_factor,
             specular_factor: wire.specular_factor,
             volume_factor: wire.volume_factor,
+            volume_scatter: wire.volume_scatter,
             angle: wire.angle,
             radius: wire.radius,
             spot_size: wire.spot_size,
@@ -951,6 +969,7 @@ mod tests {
         spec.diffuse_factor = 0.8;
         spec.specular_factor = 0.5;
         spec.volume_factor = 0.25;
+        spec.volume_scatter = false;
         spec.radius = Length::from_millimetres(125).expect("radius");
         spec.spot_size = Degrees::from_millidegrees(30_000);
         spec.spot_blend = 0.4;
@@ -970,6 +989,7 @@ mod tests {
             "diffuse_factor",
             "specular_factor",
             "volume_factor",
+            "volume_scatter",
             "angle",
             "radius",
             "spot_size",
@@ -983,6 +1003,7 @@ mod tests {
         }
         let back: LightNode = serde_json::from_str(&text).expect("load");
         assert_eq!(back, light);
+        assert!(!back.volume_scatter(), "the volume-scatter switch survives save and load");
 
         // Each range is refused on build and load with a sentence that names the field.
         type Case = (&'static str, LightError, fn(&mut LightSpec));

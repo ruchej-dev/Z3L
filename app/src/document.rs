@@ -1012,6 +1012,8 @@ pub(crate) struct Document {
     /// The workspace preview performance mode for this tab's render places (Y68); view state,
     /// never document data, and the explicit Final Render keeps full quality.
     render_performance: ui::render_page::PerformanceMode,
+    /// The workspace dust/volume settings shared by this tab's render places (Y94).
+    render_volume: ui::settings::RenderVolumeSettings,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
     #[cfg(test)]
@@ -1322,6 +1324,7 @@ impl Document {
             render_place: {
                 let mut place = crate::render_place::RenderPlace::new();
                 place.set_performance(settings.render_performance);
+                settings.render_volume.apply_to(place.settings_mut());
                 place
             },
             render_panes: std::collections::HashMap::new(),
@@ -1333,6 +1336,7 @@ impl Document {
             render_open: false,
             render_copied: false,
             render_performance: settings.render_performance,
+            render_volume: settings.render_volume.clone(),
             #[cfg(test)]
             refreshes: 0,
         };
@@ -2560,6 +2564,35 @@ impl Document {
         for place in self.render_panes.values_mut() {
             place.set_performance(mode);
         }
+    }
+
+    /// Applies the workspace dust/volume settings to every render place and live pane in this tab
+    /// without touching the document, its revision or undo history (Y94).
+    pub(crate) fn set_render_volume(&mut self, volume: ui::settings::RenderVolumeSettings) {
+        if self.render_volume == volume {
+            return;
+        }
+        self.render_volume = volume.clone();
+        volume.apply_to(self.render_place.settings_mut());
+        for place in self.render_panes.values_mut() {
+            volume.apply_to(place.settings_mut());
+        }
+    }
+
+    /// The dust/volume settings a render place or live pane changed this frame, if any differs from
+    /// the workspace's remembered copy (Y94).
+    pub(crate) fn take_render_volume_change(&self) -> Option<ui::settings::RenderVolumeSettings> {
+        let current = ui::settings::RenderVolumeSettings::from_page(self.render_place.settings_ref());
+        if current != self.render_volume {
+            return Some(current);
+        }
+        for place in self.render_panes.values() {
+            let current = ui::settings::RenderVolumeSettings::from_page(place.settings_ref());
+            if current != self.render_volume {
+                return Some(current);
+            }
+        }
+        None
     }
 
     /// Replaces the scene's factory numbers, marking the tab dirty and seeding the next panel's
@@ -9011,9 +9044,11 @@ impl Document {
             crate::render_place::RenderSlot::Place => &mut self.render_place,
             crate::render_place::RenderSlot::Pane(key) => {
                 let performance = self.render_performance;
+                let volume = self.render_volume.clone();
                 self.render_panes.entry(key).or_insert_with(|| {
                     let mut place = crate::render_place::RenderPlace::live_pane();
                     place.set_performance(performance);
+                    volume.apply_to(place.settings_mut());
                     place
                 })
             }

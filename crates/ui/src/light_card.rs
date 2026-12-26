@@ -68,6 +68,7 @@ struct Draft {
     diffuse_factor: f32,
     specular_factor: f32,
     volume_factor: f32,
+    volume_scatter: bool,
     angle_deg: f64,
     radius_mm: f64,
     spot_size_deg: f64,
@@ -96,6 +97,7 @@ impl Draft {
             diffuse_factor: spec.diffuse_factor,
             specular_factor: spec.specular_factor,
             volume_factor: spec.volume_factor,
+            volume_scatter: spec.volume_scatter,
             angle_deg: spec.angle.degrees_f64(),
             radius_mm: spec.radius.millimetres_f64(),
             spot_size_deg: spec.spot_size.degrees_f64(),
@@ -233,6 +235,10 @@ impl LightCard {
             refused = refused.or(exposure_error);
             cancelled.extend(exposure_cancelled);
             instant |= ui.checkbox(&mut draft.cast_shadow, Message::CastShadow.text(lang)).changed();
+            instant |= ui
+                .checkbox(&mut draft.volume_scatter, Message::VolumeScatter.text(lang))
+                .on_hover_text(Message::VolumeScatterHint.text(lang))
+                .changed();
             for (label, value) in [
                 (Message::DiffuseFactor, &mut draft.diffuse_factor),
                 (Message::SpecularFactor, &mut draft.specular_factor),
@@ -676,6 +682,7 @@ fn params_from_draft(draft: &Draft, lang: Lang) -> Result<LightParamsSet, String
         diffuse_factor: draft.diffuse_factor,
         specular_factor: draft.specular_factor,
         volume_factor: draft.volume_factor,
+        volume_scatter: draft.volume_scatter,
         angle: degrees(draft.angle_deg),
         radius: micrometres(draft.radius_mm),
         spot_size: degrees(draft.spot_size_deg),
@@ -764,6 +771,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -816,6 +824,7 @@ mod tests {
         draft.diffuse_factor = 0.8;
         draft.specular_factor = 0.5;
         draft.volume_factor = 0.25;
+        draft.volume_scatter = false;
         let request = params_from_draft(&draft, Lang::En).expect("params");
         apply_params(&mut session, request, None).expect("apply");
         let node = session.project().light(light).expect("light");
@@ -830,6 +839,7 @@ mod tests {
         assert_eq!(node.diffuse_factor(), 0.8);
         assert_eq!(node.specular_factor(), 0.5);
         assert_eq!(node.volume_factor(), 0.25);
+        assert!(!node.volume_scatter(), "the volume-scatter switch lands with the same edit");
         session.undo().expect("one undo");
         assert_eq!(session.project().light(light).expect("light").kind(), LightKind::Sun);
     }
@@ -953,7 +963,15 @@ mod tests {
     fn the_card_draws_every_blender_setting_and_the_fields_of_the_selected_kind() {
         let (mut session, light) = light_session();
         let sun = card_texts(&mut session, light);
-        for label in ["Spot", "Cast shadows", "Diffuse factor", "Specular factor", "Volume factor", "Sun angle (°)"] {
+        for label in [
+            "Spot",
+            "Cast shadows",
+            "Diffuse factor",
+            "Specular factor",
+            "Volume factor",
+            "Volume scatter",
+            "Sun angle (°)",
+        ] {
             assert!(sun.iter().any(|text| text == label), "sun card draws {label:?}: {sun:?}");
         }
         assert!(!sun.iter().any(|text| text == "Cone angle (°)"), "a sun has no cone: {sun:?}");

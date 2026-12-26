@@ -1022,7 +1022,7 @@ fn light_lobes(light: &model::LightNode) -> LightLobeSettings {
         exposure: light.exposure(),
         diffuse_factor: light.diffuse_factor(),
         specular_factor: light.specular_factor(),
-        volume_factor: light.volume_factor(),
+        volume_factor: if light.volume_scatter() { light.volume_factor() } else { 0.0 },
     }
 }
 
@@ -4024,6 +4024,7 @@ mod tests {
         project.add_light(root, "Warm sun", placement, sun).expect("sun");
         let mut second = LightSpec::sun([0.0, 0.0, 1.0], 3.0);
         second.angle = units::Degrees::from_millidegrees(1200);
+        second.volume_scatter = false;
         project.add_light(root, "Second sun", placement, second).expect("second sun");
 
         let mut disk = LightSpec::area(
@@ -4061,6 +4062,8 @@ mod tests {
         }
         assert_eq!(lighting.suns.len(), 1, "the second sun is carried beyond the key");
         assert!((lighting.suns[0].angle.to_degrees() - 1.2).abs() < 1.0e-6);
+        assert_eq!(lighting.suns[0].lobes.volume_factor, 0.0, "volume_scatter off removes the sun from dust");
+        assert_eq!(lighting.suns[0].lobes.diffuse_factor, 1.0, "surface lighting is untouched by the dust gate");
         assert!(!lighting.key_lobes.cast_shadow);
         assert_eq!(lighting.key_lobes.exposure, 1.0);
         assert_eq!(lighting.key_lobes.diffuse_factor, 0.25);

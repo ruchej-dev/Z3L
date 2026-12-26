@@ -4891,6 +4891,26 @@ impl App {
         self.persist_settings();
     }
 
+    /// Carries the Render place's dust/volume settings into the workspace (Y94).
+    ///
+    /// The page owns the live controls, the workspace owns the file and every other tab's places
+    /// follow at once; nothing here touches the document, its revision or its undo history.
+    fn take_render_volume(&mut self) {
+        let Some(volume) = self.tabs.active().take_render_volume_change() else {
+            return;
+        };
+        if volume == self.settings.render_volume {
+            return;
+        }
+        self.settings.render_volume = volume;
+        self.settings.sanitize();
+        let volume = self.settings.render_volume.clone();
+        for (_, document) in self.tabs.iter_mut() {
+            document.set_render_volume(volume.clone());
+        }
+        self.persist_settings();
+    }
+
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.
     ///
     /// The tab owns the live values — the Snaps group's cells are drawn from them inside that tab —
@@ -5338,6 +5358,7 @@ impl App {
             None => {}
         }
         self.take_render_performance();
+        self.take_render_volume();
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.
@@ -6126,6 +6147,7 @@ impl App {
                 document.chat.set_activity(None);
             }
         }
+        self.take_render_volume();
         self.take_snaps();
         self.product_frame_card(ui.ctx());
         if let Some(rect) = self.product_card.rect() {

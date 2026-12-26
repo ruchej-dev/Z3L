@@ -86,6 +86,8 @@ pub struct Volume {
     noise_scale: f32,
     band_depth: f32,
     falloff: f32,
+    emitters: bool,
+    environment: bool,
 }
 
 impl Default for Volume {
@@ -99,6 +101,8 @@ impl Default for Volume {
             noise_scale: DEFAULT_NOISE_SCALE,
             band_depth: DEFAULT_BAND_DEPTH,
             falloff: DEFAULT_FALLOFF,
+            emitters: true,
+            environment: true,
         }
     }
 }
@@ -125,6 +129,16 @@ impl Volume {
         self.falloff = falloff;
         self.validate()?;
         Ok(self)
+    }
+
+    /// Sets whether emitting faces and the environment/HDRI contribute to the dust.
+    ///
+    /// These are the world controls beside the per-light Volume Scatter switch; an authored point,
+    /// sun or rectangular light has its own `volume_scatter` in the document and is not affected.
+    pub const fn with_sources(mut self, emitters: bool, environment: bool) -> Self {
+        self.emitters = emitters;
+        self.environment = environment;
+        self
     }
 
     /// Checks every field; an invalid value is named rather than clamped.
@@ -193,13 +207,24 @@ impl Volume {
         self.falloff
     }
 
+    /// Whether emitting faces contribute dust shafts.
+    pub const fn emitters(&self) -> bool {
+        self.emitters
+    }
+
+    /// Whether the environment/HDRI and sky dome contribute dust shafts.
+    pub const fn environment(&self) -> bool {
+        self.environment
+    }
+
     /// The three uniform words the shader reads: `(enabled, density, brightness, anisotropy)`,
-    /// `(colour.r, colour.g, colour.b, unused)` and `(noise_scale_m, band_depth, falloff_m, unused)`.
+    /// `(colour.r, colour.g, colour.b, environment on)` and
+    /// `(noise_scale_m, band_depth, falloff_m, emitters on)`.
     pub(crate) fn uniform(&self) -> ([f32; 4], [f32; 4], [f32; 4]) {
         (
             [if self.enabled { 1.0 } else { 0.0 }, self.density, self.brightness, self.anisotropy],
-            [self.color[0], self.color[1], self.color[2], 0.0],
-            [self.noise_scale, self.band_depth, self.falloff, 0.0],
+            [self.color[0], self.color[1], self.color[2], if self.environment { 1.0 } else { 0.0 }],
+            [self.noise_scale, self.band_depth, self.falloff, if self.emitters { 1.0 } else { 0.0 }],
         )
     }
 }
@@ -366,8 +391,8 @@ mod tests {
             volume.uniform(),
             (
                 [0.0, 0.1, 2.0, 0.5],
-                [1.0, 1.0, 1.0, 0.0],
-                [DEFAULT_NOISE_SCALE, DEFAULT_BAND_DEPTH, DEFAULT_FALLOFF, 0.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [DEFAULT_NOISE_SCALE, DEFAULT_BAND_DEPTH, DEFAULT_FALLOFF, 1.0],
             )
         );
 
@@ -483,8 +508,8 @@ mod tests {
             off.uniform(),
             (
                 [0.0, DEFAULT_DENSITY, DEFAULT_BRIGHTNESS, DEFAULT_ANISOTROPY],
-                [1.0, 1.0, 1.0, 0.0],
-                [DEFAULT_NOISE_SCALE, DEFAULT_BAND_DEPTH, DEFAULT_FALLOFF, 0.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [DEFAULT_NOISE_SCALE, DEFAULT_BAND_DEPTH, DEFAULT_FALLOFF, 1.0],
             )
         );
         assert_eq!(

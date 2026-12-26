@@ -906,6 +906,11 @@ impl RenderPlace {
         &self.settings
     }
 
+    /// The current Render settings for the shell's workspace sync (Y94).
+    pub(crate) fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+
     /// Installs the copied Render settings and preview limits before an overlay run (Y69).
     pub(crate) fn prepare_overlay(&mut self, settings: Settings, limits: OverlayLimits) {
         self.mode = PictureMode::Camera;
@@ -1775,11 +1780,13 @@ impl RenderPlace {
             self.settings.volume_anisotropy / 100.0,
         )
         .and_then(|volume| {
-            volume.with_shape(
-                self.settings.volume_noise_scale,
-                self.settings.volume_band_depth / 100.0,
-                self.settings.volume_falloff,
-            )
+            volume
+                .with_shape(
+                    self.settings.volume_noise_scale,
+                    self.settings.volume_band_depth / 100.0,
+                    self.settings.volume_falloff,
+                )
+                .map(|volume| volume.with_sources(self.settings.volume_emitters, self.settings.volume_environment))
         })
         .map_err(|error| error.to_string())?;
         RenderSettings::new(request, self.settings.exposure)
@@ -3276,6 +3283,8 @@ mod tests {
         place.settings.volume_noise_scale = 1.25;
         place.settings.volume_band_depth = 60.0;
         place.settings.volume_falloff = 9.0;
+        place.settings.volume_emitters = false;
+        place.settings.volume_environment = false;
         let full = place.render_settings(request).expect("a setting");
         assert!(full.volume().enabled());
         assert_eq!(full.volume().density(), 0.25);
@@ -3285,6 +3294,7 @@ mod tests {
         assert_eq!(full.volume().noise_scale(), 1.25);
         assert_eq!(full.volume().band_depth(), 0.6);
         assert_eq!(full.volume().falloff(), 9.0);
+        assert!(!full.volume().emitters() && !full.volume().environment(), "the world gates reach the tracer");
         assert!(place.draft_settings(request).expect("a draft setting").volume().enabled());
         assert!(place.preview_settings(WorkKind::Interactive, request).expect("a preview setting").volume().enabled());
         assert!(place.preview_settings(WorkKind::Progressive, request).expect("a preview setting").volume().enabled());

@@ -6811,7 +6811,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (camera.volume.x > 0.5
         && camera.volume.y > 0.0
-        && (camera.key.w > 0.5 || camera.sky_zenith.w > 0.5 || camera.counts.w > 0u)) {
+        && (camera.key.w > 0.5
+            || camera.sky_zenith.w > 0.5
+            || camera.counts.w > 0u
+            || camera.area_count.x > 0u
+            || emitter_count() > 0u
+            || camera.environment_map.z > 0.5
+            || dot(camera.environment.xyz, camera.environment.xyz) > 0.0)) {
         // `camera.volume.y` is 1/m (the setting's unit); path lengths below are millimetres.
         let extinction = clamp(camera.volume.y, 0.0, 2.0) * 0.001;
         let brightness = clamp(camera.volume.z, 0.0, 4.0);
@@ -6919,6 +6925,177 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                             scattered = scattered
                                 + volume_inscatter(distance, local_extinction, color, brightness, phase_value, light);
                         }
+                    }
+                }
+                // Rectangular lights: one active window or strip is drawn uniformly and sampled
+                // over its face; the shadow ray meets walls and glass exactly as the surface light.
+                var active_areas = 0u;
+                let area_total = camera.area_count.x;
+                for (var active_index = 0u; active_index < area_total; active_index = active_index + 1u) {
+                    if (area_factors_at(active_index).z > 0.0) {
+                        active_areas = active_areas + 1u;
+                    }
+                }
+                if (active_areas > 0u) {
+                    let area_u = sample_1d(1u, sample, volume_seed);
+                    let chosen = min(u32(clamp(area_u, 0.0, 0.999999) * f32(active_areas)), active_areas - 1u);
+                    var seen_areas = 0u;
+                    var picked_area = NO_LIGHT;
+                    for (var area_index = 0u; area_index < area_total; area_index = area_index + 1u) {
+                        if (area_factors_at(area_index).z > 0.0) {
+                            if (seen_areas == chosen) {
+                                picked_area = area_index;
+                                break;
+                            }
+                            seen_areas = seen_areas + 1u;
+                        }
+                    }
+                    if (picked_area != NO_LIGHT) {
+                        let area_factors = area_factors_at(picked_area);
+                        let area_uv = sample_pair(2u, sample, volume_seed);
+                        let light_point = area_point(picked_area, area_uv);
+                        let to_light = light_point - point;
+                        let distance_squared = dot(to_light, to_light);
+                        if (distance_squared > 0.0) {
+                            let light_distance = sqrt(distance_squared);
+                            let direction = to_light / light_distance;
+                            let cosine = -dot(area_normal(picked_area), direction);
+                            if (area_emits_towards(picked_area, direction) && cosine > 1.0e-9) {
+                                let density = area_pdf(picked_area, light_point, point);
+                                if (density > 0.0) {
+                                    let reach = max(light_distance - 0.01, T_MIN);
+                                    var through_light = vec3<f32>(1.0);
+                                    if (area_cast_shadow(picked_area)) {
+                                        through_light = volume_soft_visibility(point, direction, reach);
+                                    }
+                                    let ies = area_ies_weight(picked_area, -direction);
+                                    let area_phase = volume_phase(dot(primary_direction, direction), anisotropy);
+                                    let light_value = area_radiance_at(picked_area).rgb * LIGHT_EXPOSURE * ies
+                                        * through_light * area_factors.z * f32(active_areas) / density;
+                                    scattered = scattered
+                                        + volume_inscatter(
+                                            distance,
+                                            local_extinction,
+                                            color,
+                                            brightness,
+                                            area_phase,
+                                            light_value,
+                                        );
+                                }
+                            }
+                        }
+                    }
+                }
+                // Emitting faces (Light materials): one face by emitted power, uniform over its
+                // triangle, the same solid-angle density as the surface estimator.
+                if (camera.volume_shape.w > 0.5 && emitter_count() > 0u) {
+                    let emitter_pick = sample_pair(3u, sample, volume_seed);
+                    let emitter_corners = sample_pair(4u, sample, volume_seed);
+                    let emitter_slot = pick_emitter(emitter_pick);
+                    if (emitter_slot != NO_LIGHT
+                        && emitter_slot <= emitter_count()
+                        && emitter_share(emitter_slot) > 0.0) {
+                        let face = world_face(emitter_face(emitter_slot), emitter_instance(emitter_slot));
+                        let area = face_area(face);
+                        if (area > 0.0) {
+                            let root = sqrt(clamp(emitter_corners.x, 0.0, 1.0));
+                            let second = clamp(emitter_corners.y, 0.0, 1.0);
+                            let first = 1.0 - root;
+                            let light_point = face.a.xyz * first
+                                + face.b.xyz * (root * (1.0 - second))
+                                + face.c.xyz * (root * second);
+                            let to_light = light_point - point;
+                            let distance_squared = dot(to_light, to_light);
+                            if (distance_squared > 0.0) {
+                                let distance_to_light = sqrt(distance_squared);
+                                let direction = to_light / distance_to_light;
+                                let emitted = emitted_radiance(face, light_point, -direction, distance_to_light);
+                                if (emitted.r > 0.0 || emitted.g > 0.0 || emitted.b > 0.0) {
+                                    let near_point = light_point - direction * SURFACE_BIAS;
+                                    let shadow = near_point - point;
+                                    let shadow_distance = length(shadow);
+                                    if (shadow_distance > 0.0) {
+                                        let through_light = volume_soft_visibility(
+                                            point,
+                                            direction,
+                                            max(shadow_distance - 0.01, T_MIN),
+                                        );
+                                        let pdf = emitter_pdf(face, light_point, point, 1.0);
+                                        if (pdf > 0.0) {
+                                            let emitter_phase = volume_phase(dot(primary_direction, direction), anisotropy);
+                                            scattered = scattered
+                                                + volume_inscatter(
+                                                    distance,
+                                                    local_extinction,
+                                                    color,
+                                                    brightness,
+                                                    emitter_phase,
+                                                    emitted * through_light / pdf,
+                                                );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Environment, HDRI and sky dome: the sky sun is handled above; the dome and map
+                // are drawn over the sphere and contribute through the same visibility.
+                if (camera.volume_color.w > 0.5) {
+                    if (camera.sky_zenith.w > 0.5) {
+                        let sky_uv = sample_pair(7u, sample, volume_seed);
+                        let direction = sample_cosine(sky_uv);
+                        if (direction.z > 0.0) {
+                            let radiance = sky_dome_radiance(direction);
+                            let pdf = direction.z / PI;
+                            if ((radiance.r > 0.0 || radiance.g > 0.0 || radiance.b > 0.0) && pdf > 0.0) {
+                                let through_light = volume_soft_visibility(point, direction, FAR_AWAY);
+                                let sky_phase = volume_phase(dot(primary_direction, direction), anisotropy);
+                                scattered = scattered
+                                    + volume_inscatter(
+                                        distance,
+                                        local_extinction,
+                                        color,
+                                        brightness,
+                                        sky_phase,
+                                        radiance * through_light / pdf,
+                                    );
+                            }
+                        }
+                    } else if (camera.environment_map.z > 0.5) {
+                        let env_pick = sample_pair(5u, sample, volume_seed);
+                        let env_uv = sample_pair(6u, sample, volume_seed);
+                        let env_sample = sample_environment_map(env_pick, env_uv);
+                        if (env_sample.valid && env_sample.pdf > 0.0) {
+                            let through_light = volume_soft_visibility(point, env_sample.direction, FAR_AWAY);
+                            let env_phase = volume_phase(dot(primary_direction, env_sample.direction), anisotropy);
+                            scattered = scattered
+                                + volume_inscatter(
+                                    distance,
+                                    local_extinction,
+                                    color,
+                                    brightness,
+                                    env_phase,
+                                    env_sample.radiance * through_light / env_sample.pdf,
+                                );
+                        }
+                    } else if (dot(camera.environment.xyz, camera.environment.xyz) > 0.0) {
+                        let env_uv = sample_pair(5u, sample, volume_seed);
+                        let z = 2.0 * clamp(env_uv.x, 0.0, 1.0) - 1.0;
+                        let radius = sqrt(max(0.0, 1.0 - z * z));
+                        let phi = 2.0 * PI * clamp(env_uv.y, 0.0, 1.0);
+                        let direction = vec3<f32>(radius * cos(phi), radius * sin(phi), z);
+                        let through_light = volume_soft_visibility(point, direction, FAR_AWAY);
+                        let env_phase = volume_phase(dot(primary_direction, direction), anisotropy);
+                        scattered = scattered
+                            + volume_inscatter(
+                                distance,
+                                local_extinction,
+                                color,
+                                brightness,
+                                env_phase,
+                                camera.environment.xyz * through_light * (4.0 * PI),
+                            );
                     }
                 }
             }

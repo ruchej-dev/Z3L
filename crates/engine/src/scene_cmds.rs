@@ -118,6 +118,9 @@ pub struct LightCreate {
     /// Scale on the volume-scattering lobe, 0..=1.
     #[serde(default = "default_one")]
     pub volume_factor: f32,
+    /// Whether the light contributes to dust/volume scattering; off keeps surface lighting.
+    #[serde(default = "default_true")]
+    pub volume_scatter: bool,
     /// A sun's angular diameter in degrees, 0..=180; a new sun starts at 0.526 degrees.
     #[serde(default = "default_creation_angle")]
     pub angle: Degrees,
@@ -196,6 +199,7 @@ impl LightCreate {
             diffuse_factor: self.diffuse_factor,
             specular_factor: self.specular_factor,
             volume_factor: self.volume_factor,
+            volume_scatter: self.volume_scatter,
             angle: self.angle,
             radius: self.radius,
             spot_size: self.spot_size,
@@ -930,6 +934,9 @@ pub struct LightParamsSet {
     /// Scale on the volume-scattering lobe, 0..=1.
     #[serde(default = "default_one")]
     pub volume_factor: f32,
+    /// Whether the light contributes to dust/volume scattering; off keeps surface lighting.
+    #[serde(default = "default_true")]
+    pub volume_scatter: bool,
     /// A sun's angular diameter in degrees, 0..=180; zero is today's exact delta sun.
     #[serde(default)]
     pub angle: Degrees,
@@ -971,6 +978,7 @@ impl LightParamsSet {
             diffuse_factor: self.diffuse_factor,
             specular_factor: self.specular_factor,
             volume_factor: self.volume_factor,
+            volume_scatter: self.volume_scatter,
             angle: self.angle,
             radius: self.radius,
             spot_size: self.spot_size,
@@ -1619,6 +1627,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1693,6 +1702,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1767,6 +1777,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: Degrees::ZERO,
             radius: Length::ZERO,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1793,6 +1804,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: Degrees::ZERO,
             radius: Length::ZERO,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1931,6 +1943,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1967,6 +1980,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: Degrees::ZERO,
             radius: Length::ZERO,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -1997,6 +2011,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: Degrees::ZERO,
             radius: Length::ZERO,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -2405,6 +2420,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -2446,6 +2462,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
@@ -2485,6 +2502,7 @@ mod tests {
         assert_eq!(node.temperature(), LightNode::DEFAULT_TEMPERATURE);
         assert!(!node.use_temperature() && node.cast_shadow());
         assert_eq!((node.diffuse_factor(), node.specular_factor(), node.volume_factor()), (1.0, 1.0, 1.0));
+        assert!(node.volume_scatter(), "a new light scatters in dust by default");
         assert_eq!(node.area_shape(), AreaShape::Rectangle);
         assert_eq!(node.spread(), LightNode::DEFAULT_SPREAD);
         assert!(!node.normalize() && !node.portal());
@@ -2503,6 +2521,7 @@ mod tests {
             "diffuse_factor": 0.7,
             "specular_factor": 0.6,
             "volume_factor": 0.5,
+            "volume_scatter": false,
             "angle": 5000,
             "radius": 150000,
             "spot_size": 30000,
@@ -2522,6 +2541,7 @@ mod tests {
         assert_eq!(node.diffuse_factor(), 0.7);
         assert_eq!(node.specular_factor(), 0.6);
         assert_eq!(node.volume_factor(), 0.5);
+        assert!(!node.volume_scatter());
         assert_eq!(node.angle().millidegrees(), 5_000);
         assert_eq!(node.radius().micrometres(), 150_000);
         assert_eq!(node.spot_size().millidegrees(), 30_000);
@@ -2659,6 +2679,7 @@ mod tests {
             diffuse_factor: 1.0,
             specular_factor: 1.0,
             volume_factor: 1.0,
+            volume_scatter: true,
             angle: LightNode::CREATION_ANGLE,
             radius: LightNode::CREATION_RADIUS,
             spot_size: LightNode::DEFAULT_SPOT_SIZE,
