@@ -667,6 +667,50 @@ mod tests {
             .collect()
     }
 
+    /// The world-space bounds of one panel child of `root`, measured from its nominal box.
+    fn panel_box(session: &Session, root: model::Id, name: &str) -> (geom::DVec3, geom::DVec3) {
+        let container = session.project().container(root).expect("the assembly");
+        let panel = container
+            .children()
+            .iter()
+            .find_map(|node| match node {
+                Node::Panel(panel) if panel.name() == name => Some(panel),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the panel `{name}` is a child of the assembly"));
+        let world = session.project().world_placement(panel.id()).expect("the panel has a world frame");
+        let size = panel.nominal_size();
+        let length = size.length().millimetres_f64();
+        let width = size.width().millimetres_f64();
+        let thickness = panel.last_known_thickness().millimetres_f64();
+        let mut min = geom::DVec3::splat(f64::INFINITY);
+        let mut max = geom::DVec3::splat(f64::NEG_INFINITY);
+        for x in [0.0, length] {
+            for y in [0.0, width] {
+                for z in [0.0, thickness] {
+                    let point = world.transform_point(geom::DVec3::new(x, y, z));
+                    min = min.min(point);
+                    max = max.max(point);
+                }
+            }
+        }
+        (min, max)
+    }
+
+    fn assert_box(session: &Session, root: model::Id, name: &str, min: [f64; 3], max: [f64; 3]) {
+        let (actual_min, actual_max) = panel_box(session, root, name);
+        let expected_min = geom::DVec3::from_array(min);
+        let expected_max = geom::DVec3::from_array(max);
+        assert!(
+            (actual_min - expected_min).length() < 1.0e-3,
+            "`{name}` starts at {actual_min:?}, expected {expected_min:?}"
+        );
+        assert!(
+            (actual_max - expected_max).length() < 1.0e-3,
+            "`{name}` ends at {actual_max:?}, expected {expected_max:?}"
+        );
+    }
+
     fn instantiate(session: &mut Session, mechanism: ItemId) -> Result<model::Id, crate::CommandError> {
         let parent = session.project().root().id();
         let params = json!({
@@ -720,6 +764,41 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_drawer_box_stands_as_four_panels_of_one_three_dimensional_box() {
+        // The owner's report: the built-in drawer example put its four boards in one plane because
+        // every step carried the identity rotation and the origin translation. The box now spans
+        // the product frame along all three axes: sides upright across the width, bottom flat
+        // between them, back upright at the rear, touching but never sharing volume.
+        let catalogue = catalogue_with_two_runners(450, 520);
+        let mut session =
+            Session::with_directory(empty_project(), catalogue).with_prototypes(PrototypeLibrary::built_in());
+        let root = instantiate(&mut session, runner(305)).expect("a drawer");
+        assert_box(&session, root, "Drawer side L", [0.0, 0.0, 0.0], [18.0, 450.0, 150.0]);
+        assert_box(&session, root, "Drawer side R", [582.0, 0.0, 0.0], [600.0, 450.0, 150.0]);
+        assert_box(&session, root, "Drawer bottom", [18.0, 18.0, 0.0], [582.0, 450.0, 18.0]);
+        assert_box(&session, root, "Drawer back", [18.0, 0.0, 0.0], [582.0, 18.0, 150.0]);
+        let boxes: Vec<(&str, geom::DVec3, geom::DVec3)> =
+            ["Drawer side L", "Drawer side R", "Drawer bottom", "Drawer back"]
+                .into_iter()
+                .map(|name| {
+                    let (min, max) = panel_box(&session, root, name);
+                    (name, min, max)
+                })
+                .collect();
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let (a_name, a_min, a_max) = boxes[i];
+                let (b_name, b_min, b_max) = boxes[j];
+                let overlap = a_max.min(b_max) - a_min.max(b_min);
+                assert!(
+                    overlap.x <= 1.0e-6 || overlap.y <= 1.0e-6 || overlap.z <= 1.0e-6,
+                    "`{a_name}` and `{b_name}` share volume by {overlap:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_missing_runner_record_is_refused_with_the_prototype_and_record_named() {
         let catalogue = catalogue_with_two_runners(450, 520);
         let mut session =
@@ -755,6 +834,7 @@ mod tests {
         let fittings = container.children().iter().filter(|node| matches!(node, Node::Instance(_))).count();
         assert_eq!(panels, 1, "one door leaf");
         assert_eq!(fittings, 2, "two hinges from the mechanism record");
+        assert_box(&session, root, "Door leaf", [0.0, 0.0, 0.0], [400.0, 18.0, 700.0]);
     }
     fn shop_card(id: &str, prototype: &str, board: ItemId, board_name: &str) -> model::SkillCard {
         model::SkillCard {

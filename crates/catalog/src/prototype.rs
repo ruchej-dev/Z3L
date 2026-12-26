@@ -300,13 +300,10 @@ pub fn drawer_box() -> Prototype {
                 },
             },
             PrototypeDerived {
-                key: "inner_height".to_owned(),
+                key: "inner_length".to_owned(),
                 formula: Formula::Sub {
-                    left: Box::new(Formula::Name { name: "height".to_owned() }),
-                    right: Box::new(Formula::Mul {
-                        left: Box::new(Formula::Literal { value: 2, unit: FormulaUnit::Number }),
-                        right: Box::new(Formula::Name { name: "thickness".to_owned() }),
-                    }),
+                    left: Box::new(Formula::Name { name: "length".to_owned() }),
+                    right: Box::new(Formula::Name { name: "thickness".to_owned() }),
                 },
             },
             PrototypeDerived { key: "width_mm".to_owned(), formula: mm_of("width") },
@@ -322,11 +319,14 @@ pub fn drawer_box() -> Prototype {
                     "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]}
                 }),
             },
+            // The product frame is X width, Y depth (back at 0, front at +Y), Z height. A side panel
+            // runs its length along the depth, its width up the height and its thickness across the
+            // width: the cyclic quarter-turn keeps the local Z (thickness) on world X.
             panel_step(
                 "side_left",
                 "Drawer side L",
                 json!({"length": {"$param": "length"}, "width": {"$param": "height"}}),
-                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]}),
+                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.5, 0.5, 0.5, 0.5]}),
             ),
             panel_step(
                 "side_right",
@@ -338,20 +338,38 @@ pub fn drawer_box() -> Prototype {
                         0.0,
                         0.0
                     ],
-                    "rotation": [0.0, 0.0, 0.0, 1.0]
+                    "rotation": [0.5, 0.5, 0.5, 0.5]
                 }),
             ),
+            // The bottom lies flat between the sides, from the back panel to the front, with its
+            // faces up and down.
             panel_step(
                 "bottom",
                 "Drawer bottom",
-                json!({"length": {"$param": "inner_width"}, "width": {"$param": "length"}}),
-                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]}),
+                json!({"length": {"$param": "inner_width"}, "width": {"$param": "inner_length"}}),
+                json!({
+                    "translation": [
+                        {"$formula": {"op": "name", "name": "thickness_mm"}},
+                        {"$formula": {"op": "name", "name": "thickness_mm"}},
+                        0.0
+                    ],
+                    "rotation": [0.0, 0.0, 0.0, 1.0]
+                }),
             ),
+            // The back stands across the inner width at the rear, its width up the height and its
+            // thickness inward along +Y (a quarter-turn about X maps local Z onto world -Y).
             panel_step(
                 "back",
                 "Drawer back",
-                json!({"length": {"$param": "inner_width"}, "width": {"$param": "inner_height"}}),
-                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]}),
+                json!({"length": {"$param": "inner_width"}, "width": {"$param": "height"}}),
+                json!({
+                    "translation": [
+                        {"$formula": {"op": "name", "name": "thickness_mm"}},
+                        {"$formula": {"op": "name", "name": "thickness_mm"}},
+                        0.0
+                    ],
+                    "rotation": [std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2]
+                }),
             ),
         ],
     }
@@ -420,7 +438,7 @@ pub fn hinged_door() -> Prototype {
                 "leaf",
                 "Door leaf",
                 json!({"length": {"$param": "height"}, "width": {"$param": "width"}}),
-                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]}),
+                json!({"translation": [0.0, 0.0, 0.0], "rotation": [-0.5, -0.5, -0.5, 0.5]}),
             ),
             PrototypeStep {
                 name: "hinge_low".to_owned(),
