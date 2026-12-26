@@ -4287,7 +4287,67 @@ messages! {
     JointRemove = ["Remove the joint", "Удалить соединение"],
     JointFastenerMissing = ["Record {} is not in the directory", "Записи {} нет в каталоге"],
     CmdRemoveConnection = ["Remove joint", "Удалить соединение"],
-    // ── Drafting: dimensions and annotations (Z1, ADR 0427) ────────────────
+    // ── Drafting: dimensions and annotations (Z1, ADR 0427; Z2 tools) ───────
+    ToolDimensionHorizontal = ["Horizontal dimension", "Горизонтальный размер"],
+    ToolDimensionVertical = ["Vertical dimension", "Вертикальный размер"],
+    ToolDimensionAligned = ["Aligned dimension", "Выровненный размер"],
+    ToolDimensionBaseline = ["From base", "От базы"],
+    ToolDimensionChain = ["Chain", "Цепочка"],
+    ToolDimensionArcLength = ["Arc length", "Длина дуги"],
+    ToolDimensionOrdinate = ["Ordinate", "Ордината"],
+    DimensionStepPoint = [
+        "Dimension · click the point  ·  Esc cancels",
+        "Размер · щёлкните точку  ·  Esc отмена"
+    ],
+    DimensionStepAngularVertex = [
+        "Angular dimension · click the vertex  ·  Esc cancels",
+        "Угловой размер · щёлкните вершину угла  ·  Esc отмена"
+    ],
+    DimensionStepAngularRay = [
+        "Angular dimension · click a point on the first ray  ·  Esc cancels",
+        "Угловой размер · щёлкните точку на первой стороне  ·  Esc отмена"
+    ],
+    DimensionStepAngularEnd = [
+        "Angular dimension · click a point on the second ray  ·  Esc cancels",
+        "Угловой размер · щёлкните точку на второй стороне  ·  Esc отмена"
+    ],
+    DimensionStepCurve = [
+        "Dimension · click a circle or arc  ·  Esc cancels",
+        "Размер · щёлкните окружность или дугу  ·  Esc отмена"
+    ],
+    DimensionStepNextPoint = [
+        "Dimension · click the next point, Enter finishes  ·  Esc cancels",
+        "Размер · щёлкните следующую точку, Enter завершает  ·  Esc отмена"
+    ],
+    DimensionStepPlace = [
+        "Dimension · move to place it, click or Enter commits  ·  Esc cancels",
+        "Размер · двигайте для размещения, клик или Enter ставит  ·  Esc отмена"
+    ],
+    DimensionCard = ["Dimension", "Размер"],
+    DimensionPlacement = ["Placement", "Размещение"],
+    DimensionStyle = ["Style", "Оформление"],
+    DimensionLineOffset = ["Line offset", "Отступ линии"],
+    DimensionTextOffset = ["Text position", "Положение текста"],
+    DimensionLeaderAngle = ["Leader angle", "Угол выноски"],
+    DimensionTextHeight = ["Text height", "Высота текста"],
+    DimensionPrecision = ["Decimals", "Знаков после запятой"],
+    DimensionUnit = ["Units", "Единицы"],
+    DimensionUnitMillimetres = ["Millimetres", "Миллиметры"],
+    DimensionUnitCentimetres = ["Centimetres", "Сантиметры"],
+    DimensionReference = ["Reference size", "Справочный размер"],
+    DimensionTerminators = ["Terminators", "Ограничители"],
+    DimensionArrows = ["Arrows", "Стрелки"],
+    DimensionTicks = ["Ticks", "Засечки"],
+    DimensionOrientation = ["Direction", "Направление"],
+    DimensionSmart = ["Smart", "Авто"],
+    DimensionHorizontal = ["Horizontal", "Горизонтально"],
+    DimensionVertical = ["Vertical", "Вертикально"],
+    DimensionAligned = ["Aligned", "Повернуть"],
+    DimensionOverride = ["Override value", "Переопределить значение"],
+    DimensionMeasured = ["Measured", "Измерено"],
+    DimensionValue = ["Value", "Значение"],
+    DimensionRemove = ["Remove dimension", "Удалить размер"],
+    DimensionStale = ["The measured geometry is gone: {}", "Измеряемая геометрия пропала: {}"],
     CmdCreateDimension = ["Create dimension", "Создать размер"],
     CmdSetDimension = ["Edit dimension", "Изменить размер"],
     CmdRemoveDimension = ["Remove dimension", "Удалить размер"],

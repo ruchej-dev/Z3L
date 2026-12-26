@@ -749,6 +749,36 @@ fn warning_chip(ui: &mut egui::Ui, warning: &StatusWarning) -> egui::Response {
     }
 }
 
+/// The one status sentence a live dimension tool waits for.
+fn dimension_step(draft: &ui::DimensionDraft) -> Message {
+    use ui::{DimensionOrientation, DimensionTool};
+    if draft.is_placing() {
+        return Message::DimensionStepPlace;
+    }
+    match draft.tool() {
+        DimensionTool::Angular => match draft.points().len() {
+            0 => Message::DimensionStepAngularVertex,
+            1 => Message::DimensionStepAngularRay,
+            _ => Message::DimensionStepAngularEnd,
+        },
+        DimensionTool::Radius | DimensionTool::Diameter | DimensionTool::ArcLength => Message::DimensionStepCurve,
+        DimensionTool::Baseline(DimensionOrientation::Smart) | DimensionTool::Baseline(_) | DimensionTool::Chain(_) => {
+            if draft.points().is_empty() {
+                Message::DimensionStepPoint
+            } else {
+                Message::DimensionStepNextPoint
+            }
+        }
+        DimensionTool::Linear(_) | DimensionTool::Ordinate(_) => {
+            if draft.points().is_empty() {
+                Message::DimensionStepPoint
+            } else {
+                Message::DimensionStepPlace
+            }
+        }
+    }
+}
+
 impl Document {
     /// The step the armed tool of the viewport waits for, as its own draft states it (U133).
     ///
@@ -779,6 +809,9 @@ impl Document {
         }
         if let Some(words) = self.rotate_gizmo.contact_step() {
             return Some(Step { words, refusal: None, sentence: None });
+        }
+        if let Some(draft) = self.editor.dimension() {
+            return Some(Step { words: dimension_step(draft), refusal: None, sentence: None });
         }
         if let Some(draft) = self.editor.drilling() {
             return Some(Step { words: draft.hint(), refusal: draft.refusal(), sentence: None });
@@ -866,10 +899,12 @@ impl Document {
                 .snap_kind()
                 .or_else(|| self.measure_gizmo.snap_kind())
                 .or_else(|| self.points_gizmo.snap_kind())
-                .or_else(|| self.drilling_gizmo.snap_kind()),
+                .or_else(|| self.drilling_gizmo.snap_kind())
+                .or_else(|| self.dimension_gizmo.snap_kind()),
             snap_coarse: self.measure_gizmo.snap_coarse()
                 || self.points_gizmo.snap_coarse()
-                || self.drilling_gizmo.snap_coarse(),
+                || self.drilling_gizmo.snap_coarse()
+                || self.dimension_gizmo.snap_coarse(),
             mesh: self.editor.mesh_edit().map(|edit| {
                 let count = match edit.element() {
                     MeshElement::Vertex => edit.vertices().len(),

@@ -76,6 +76,7 @@ impl Editor {
             loft: self.loft_arm().is_some(),
             contact: self.contact_arm().map(|arm| arm.target),
             array: self.array_arm().is_some(),
+            dimension: self.dimension_tool(),
         });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
@@ -269,6 +270,7 @@ impl Editor {
                     };
                     self.toggle_array(session.project(), node).map_err(|message| message.text(lang).to_owned())?;
                 }
+                ToolAction::Dimension(tool) => self.start_dimension_tool(tool),
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;
                     outcome.extruded = Some((object, height));

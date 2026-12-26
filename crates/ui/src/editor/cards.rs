@@ -239,6 +239,15 @@ impl Editor {
             let edit = session.edit_scope();
             outcome = crate::tool_card::section(ui, view, None, Some(edit));
         }
+        if let Some(dimension) = self.selected_dimension {
+            if session.project().dimension(dimension).is_some() {
+                if self.dimension_card.show(ui, session, dimension) {
+                    self.selected_dimension = None;
+                }
+                return outcome;
+            }
+            self.selected_dimension = None;
+        }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
         // The card's own row and the viewport's click name the same joint: the selection is the one

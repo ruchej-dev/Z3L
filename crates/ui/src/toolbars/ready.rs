@@ -303,6 +303,12 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::Measure),
         },
+        ToolKind::Dimension(tool_dimension) => Ready {
+            enabled: true,
+            armed: is_armed(active, kind),
+            hint: tool_hint(tool.label.text(lang), tool.key()),
+            action: Some(ToolAction::Dimension(tool_dimension)),
+        },
         // A contour boolean is a mode over the selection: the base ring is the one selected when
         // the cell was pressed, and every further ring picked while it is armed is an operand. The
         // cell is off until a closed ring is selected, so the hint says what to do instead of

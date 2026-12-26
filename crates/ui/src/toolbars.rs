@@ -44,6 +44,7 @@ use text::{Lang, Message};
 use units::Length;
 
 use self::spec::{GroupSpec, TabSpec, ToolKind, ToolSpec};
+use crate::dimension::DimensionTool;
 use crate::draw::{DrawIntent, DrawTool};
 use crate::icons::{self, Icon};
 use crate::theme::{RIBBON_CAPTION_HEIGHT, RIBBON_CELL_WIDTH, RIBBON_ROW_HEIGHT, RIBBON_RULE, RIBBON_TAB_HEIGHT};
@@ -188,6 +189,8 @@ pub enum ToolAction {
     ContactMate,
     /// Arms the standalone array tool on the selected source or controller (U222).
     Array,
+    /// Arms one CAD dimension tool (Z2).
+    Dimension(DimensionTool),
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -273,6 +276,8 @@ pub enum ToolActivity {
     ContactMate,
     /// The standalone array tool is armed on a source or controller (U222).
     Array,
+    /// One CAD dimension tool owns the next clicks (Z2).
+    Dimension(DimensionTool),
 }
 
 /// The sources of an armed tool, from which the pressed cell follows.
@@ -305,6 +310,8 @@ pub struct Armed {
     pub contact: Option<crate::ContactTarget>,
     /// The standalone array tool is armed (U222).
     pub array: bool,
+    /// The dimension tool armed on the next click (Z2).
+    pub dimension: Option<DimensionTool>,
 }
 
 /// The activity whose button is pressed, from what the editor holds.
@@ -313,7 +320,21 @@ pub struct Armed {
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
 pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
-    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep, loft, contact, array } = armed;
+    let Armed {
+        drawing,
+        frame,
+        fill,
+        measure,
+        pull,
+        boolean,
+        points,
+        drilling,
+        sweep,
+        loft,
+        contact,
+        array,
+        dimension,
+    } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -348,10 +369,13 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
         crate::ContactTarget::Host => ToolActivity::ContactPlace,
         crate::ContactTarget::MateSource | crate::ContactTarget::MateTarget => ToolActivity::ContactMate,
     }));
-    drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
-        crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
-        crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
-    }))
+    drawing
+        .or(pull.then_some(ToolActivity::AreaPull))
+        .or(boolean.map(|(kind, op)| match kind {
+            crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
+            crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
+        }))
+        .or(dimension.map(ToolActivity::Dimension))
 }
 
 /// Whether the button for one tool is the armed one.
@@ -386,6 +410,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         (Some(ToolActivity::ContactPlace), ToolKind::ContactPlace) => true,
         (Some(ToolActivity::ContactMate), ToolKind::ContactMate) => true,
         (Some(ToolActivity::Array), ToolKind::Array) => true,
+        (Some(ToolActivity::Dimension(armed)), ToolKind::Dimension(tool)) => armed == tool,
         _ => false,
     }
 }
@@ -1242,7 +1267,21 @@ mod tests {
                     "Mate by contact",
                 ],
             ),
-            ("scene", &["Assembly", "Camera", "Light"]),
+            (
+                "scene",
+                &[
+                    "Angular dimension",
+                    "Arc length",
+                    "Assembly",
+                    "Camera",
+                    "Chain",
+                    "From base",
+                    "Light",
+                    "Ordinate",
+                    "Radial dimension",
+                    "Smart",
+                ],
+            ),
             (
                 "view",
                 &[
@@ -1290,7 +1329,7 @@ mod tests {
             let caption = if caption == "СОЗДАТЬ" { "CREATE" } else { "DRAFT" };
             assert!(texts.iter().any(|text| text == caption), "{caption} names a live group: {texts:?}");
         }
-        for caption in ["MODIFY", "CONSTRUCTION", "DIMENSIONS"] {
+        for caption in ["MODIFY", "CONSTRUCTION"] {
             assert!(!texts.iter().any(|text| text == caption), "{caption} holds no live tool: {texts:?}");
         }
         // The sketch tab's three cells combine **drawings** (G3), and since W2 their caption says so:

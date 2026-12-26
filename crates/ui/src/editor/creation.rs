@@ -270,6 +270,7 @@ impl Editor {
         self.insert = None;
         self.contact = None;
         self.measure = None;
+        self.dimension = None;
         self.points = None;
         self.drilling = None;
         // The niche is a measurement of a mode that no longer owns the pointer, so the value goes

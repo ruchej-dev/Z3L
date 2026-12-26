@@ -926,6 +926,8 @@ pub struct DraftingMark {
     pub lines: Vec<DraftingSegment>,
     /// Text labels to draw above their line.
     pub texts: Vec<DraftingText>,
+    /// Editable placement grips in world millimetres.
+    pub handles: Vec<DraftingHandle>,
 }
 
 /// One drafting line segment in world millimetres.
@@ -950,6 +952,28 @@ pub struct DraftingText {
     pub rotation: f64,
     /// Horizontal alignment at the anchor.
     pub align: TextAlign,
+}
+
+/// Which editable placement grip a drafting handle names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftingHandleKind {
+    /// The dimension line itself: dragging along [`DraftingHandle::direction`] changes the offset.
+    Offset,
+    /// The value text: dragging along [`DraftingHandle::direction`] slides the text.
+    Text,
+}
+
+/// One placement grip of a dimension in world millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DraftingHandle {
+    /// What the grip edits.
+    pub kind: DraftingHandleKind,
+    /// The world position of the grip.
+    pub position: [f64; 3],
+    /// The unit direction one millimetre of drag measures along.
+    pub direction: [f64; 3],
+    /// How the placement number scales to the grip's own line, e.g. a baseline rank.
+    pub scale: f64,
 }
 
 impl Project {
@@ -1160,6 +1184,88 @@ impl Project {
         Ok(points)
     }
 
+    /// The analytic curves of one node, in its local XY plane.
+    ///
+    /// The list is the one a `NodeCurve` anchor indexes; it is empty for a node with none.
+    pub fn node_curves(&self, node: Id) -> Result<Vec<LocalCurve>, DraftingError> {
+        let node_ref = self.node(node).ok_or(DraftingError::NodeNotFound { node })?;
+        Ok(node_curves(node_ref))
+    }
+
+    /// The editable placement grips of one dimension in world millimetres.
+    ///
+    /// Linear dimensions carry a grip on each dimension line and on its value text; other kinds
+    /// keep their placement in the card and have no drag grip.
+    pub fn dimension_handles(&self, dimension: &Dimension) -> Result<Vec<DraftingHandle>, DraftingError> {
+        dimension.validate()?;
+        let DimensionKind::Linear { orientation, arrangement } = dimension.kind() else {
+            return Ok(Vec::new());
+        };
+        let anchors = dimension.anchors();
+        let points = if matches!(anchors, [Anchor::NodeEdge { .. }]) && arrangement == LinearArrangement::Single {
+            let edge = self.resolve_anchor(&anchors[0])?.as_edge().ok_or(DraftingError::AnchorKindMismatch {
+                index: 0,
+                anchor: "edge",
+                dimension: "linear",
+            })?;
+            vec![edge.start_mm, edge.end_mm]
+        } else {
+            self.resolve_points(anchors)?
+        };
+        if points.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let (dir, normal) = orientation_axes(orientation, &points);
+        let raw = dimension.placement().offset.millimetres_f64();
+        let base_offset = if raw.abs() < 1e-6 { DEFAULT_DIMENSION_OFFSET.millimetres_f64() } else { raw };
+        let height = dimension.style().text_height.millimetres_f64();
+        let text_offset = dimension.placement().text_offset.millimetres_f64();
+        let mut handles = Vec::new();
+        let mut push_pair = |start: [f64; 3], end: [f64; 3], offset: f64, rank_scale: f64| {
+            let start_line = add(start, scale(normal, offset));
+            let end_line = add(start_line, scale(dir, dot(subtract(end, start), dir)));
+            let mid = midpoint(start_line, end_line);
+            handles.push(DraftingHandle {
+                kind: DraftingHandleKind::Offset,
+                position: mid,
+                direction: normal,
+                scale: rank_scale,
+            });
+            handles.push(DraftingHandle {
+                kind: DraftingHandleKind::Text,
+                position: add(mid, add(scale(normal, height * 0.8), scale(dir, text_offset))),
+                direction: dir,
+                scale: 1.0,
+            });
+        };
+        match arrangement {
+            LinearArrangement::Single => {
+                if let [start, end] = points.as_slice() {
+                    push_pair(*start, *end, base_offset, 1.0);
+                }
+            }
+            LinearArrangement::Baseline => {
+                if let Some(base) = points.first().copied() {
+                    let mut pairs: Vec<(f64, [f64; 3])> =
+                        points.iter().skip(1).map(|point| (dot(subtract(*point, base), dir).abs(), *point)).collect();
+                    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    for (rank, (_size, point)) in pairs.into_iter().enumerate() {
+                        let scale_rank = rank as f64 + 1.0;
+                        push_pair(base, point, base_offset * scale_rank, scale_rank);
+                    }
+                }
+            }
+            LinearArrangement::Chain => {
+                for pair in points.windows(2) {
+                    if let [start, end] = pair {
+                        push_pair(*start, *end, base_offset, 1.0);
+                    }
+                }
+            }
+        }
+        Ok(handles)
+    }
+
     /// Builds the drawing-group presentation of one dimension in world millimetres.
     ///
     /// This is the shared drafting grammar: extension lines start [`EXTENSION_GAP_MM`] from the
@@ -1270,7 +1376,8 @@ impl Project {
                 arc_presentation(&mut lines, &mut texts, curve, height_mm, &label);
             }
         }
-        Ok(DraftingMark { id: dimension.id(), lines, texts })
+        let handles = self.dimension_handles(dimension).unwrap_or_default();
+        Ok(DraftingMark { id: dimension.id(), lines, texts, handles })
     }
 
     /// Builds the drawing presentation of one annotation in world millimetres.
@@ -1325,7 +1432,7 @@ impl Project {
                 });
             }
         }
-        Ok(DraftingMark { id: annotation.id(), lines, texts })
+        Ok(DraftingMark { id: annotation.id(), lines, texts, handles: Vec::new() })
     }
 }
 
@@ -1767,18 +1874,29 @@ fn wire_pair(
     label: &str,
 ) {
     let sign = if offset >= 0.0 { 1.0 } else { -1.0 };
-    let gap = sign * EXTENSION_GAP_MM;
-    let overshoot = sign * EXTENSION_OVERSHOOT_MM;
     let start_line = add(start, scale(normal, offset));
-    let end_line = add(end, scale(normal, offset));
-    // Witness lines start a gap away from the measured point and pass the dimension line by the
-    // overshoot, so an extension never touches the contour and a near extension never crosses the
-    // outer line of a baseline stack.
+    // The dimension line runs parallel to the measured direction, so an axis-aligned size between
+    // two points whose other coordinate differs keeps a level line and its witness runs to it.
+    let end_line = add(start_line, scale(dir, dot(subtract(end, start), dir)));
+    // Each witness leaves its own measured point towards the line: a gap from the contour and an
+    // overshoot past the dimension line, in the direction of the side it stands on.
+    let start_sign = sign;
+    let end_side = dot(subtract(end_line, end), normal);
+    let end_sign = if end_side < -1e-9 {
+        -1.0
+    } else if end_side > 1e-9 {
+        1.0
+    } else {
+        start_sign
+    };
     lines.push(DraftingSegment {
-        start: add(start, scale(normal, gap)),
-        end: add(start_line, scale(normal, overshoot)),
+        start: add(start, scale(normal, start_sign * EXTENSION_GAP_MM)),
+        end: add(start_line, scale(normal, start_sign * EXTENSION_OVERSHOOT_MM)),
     });
-    lines.push(DraftingSegment { start: add(end, scale(normal, gap)), end: add(end_line, scale(normal, overshoot)) });
+    lines.push(DraftingSegment {
+        start: add(end, scale(normal, end_sign * EXTENSION_GAP_MM)),
+        end: add(end_line, scale(normal, end_sign * EXTENSION_OVERSHOOT_MM)),
+    });
     lines.push(DraftingSegment { start: start_line, end: end_line });
     terminator(lines, start_line, dir, height_mm);
     terminator(lines, end_line, scale(dir, -1.0), height_mm);
@@ -2202,6 +2320,52 @@ mod tests {
             [Length::ZERO; 3],
         );
         assert!(matches!(blank.validate(), Err(DraftingError::TextLength { .. })));
+    }
+
+    #[test]
+    fn a_level_linear_dimension_keeps_its_witness_grammar_and_placement_grips() {
+        let (mut project, _) = project();
+        let id = project
+            .add_dimension(DimensionDraft {
+                kind: DimensionKind::Linear {
+                    orientation: LinearOrientation::Horizontal,
+                    arrangement: LinearArrangement::Single,
+                },
+                anchors: vec![
+                    Anchor::Free { point: [Length::ZERO, Length::ZERO, Length::ZERO] },
+                    Anchor::Free { point: [millimetres(100), millimetres(50), Length::ZERO] },
+                ],
+                style: DimensionStyle { text_height: millimetres(3), ..DimensionStyle::default() },
+                placement: DimensionPlacement {
+                    offset: millimetres(20),
+                    text_offset: millimetres(10),
+                    ..DimensionPlacement::default()
+                },
+                value_override: None,
+            })
+            .expect("create dimension");
+        let dimension = project.dimension(id).expect("the dimension");
+        let mark = project.dimension_presentation(dimension).expect("presentation");
+        assert_eq!(mark.texts.len(), 1);
+        assert_eq!(mark.texts[0].text, "100", "horizontal measures dx only");
+        assert!((mark.texts[0].position[1] - (20.0 + 2.4)).abs() < 1e-6, "text sits above the line");
+        assert!((mark.texts[0].position[0] - 60.0).abs() < 1e-6, "text slides by its offset");
+        // The dimension line is the third segment: level at the placement offset, parallel to X,
+        // with one witness from each measured point and the 1.5 mm gap / 3 mm overshoot at both.
+        let dim_line = mark.lines[2];
+        assert!((dim_line.start[1] - 20.0).abs() < 1e-6 && (dim_line.end[1] - 20.0).abs() < 1e-6);
+        assert!((dim_line.start[0] - 0.0).abs() < 1e-6 && (dim_line.end[0] - 100.0).abs() < 1e-6);
+        let start_witness = mark.lines[0];
+        assert!((start_witness.start[1] - 1.5).abs() < 1e-6, "the gap stays off the contour");
+        assert!((start_witness.end[1] - 23.0).abs() < 1e-6, "the overshoot passes the line");
+        let end_witness = mark.lines[1];
+        assert!((end_witness.start[1] - 48.5).abs() < 1e-6, "a witness crosses towards its line");
+        assert!((end_witness.end[1] - 17.0).abs() < 1e-6);
+        // One grip on the line and one on the value text, both carrying the drag direction.
+        assert_eq!(mark.handles.len(), 2);
+        assert_eq!(mark.handles[0].kind, DraftingHandleKind::Offset);
+        assert!((mark.handles[0].position[1] - 20.0).abs() < 1e-6);
+        assert_eq!(mark.handles[1].kind, DraftingHandleKind::Text);
     }
 
     #[test]
