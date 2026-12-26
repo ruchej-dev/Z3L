@@ -275,6 +275,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:contour-ring-segment-ids` | map | Contour ring, segment ids | `plan/map.md` |
 | `map:contour-segment-value-type` | map | Contour segment value type | `plan/map.md` |
 | `map:contour-to-profile-conversion` | map | Contour to profile conversion | `plan/map.md` |
+| `map:coplanar-face-merge` | map | Coplanar face merge | `plan/map.md` |
 | `map:corner-orientation-widget` | map | Corner orientation widget | `plan/map.md` |
 | `map:cpu-path-tracer-backend` | map | CPU path tracer backend | `plan/map.md` |
 | `map:creation-frame` | map | Creation frame | `plan/map.md` |

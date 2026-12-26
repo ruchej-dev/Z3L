@@ -48,34 +48,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **F8** Kernel solids from sections and operations must merge coplanar triangles into single planar faces (rectangle-to-hexagon loft, sweeps, fillets/roundings, booleans)
-  Why: Owner report 2026-12-25: bodies built through sections (for example a rectangular bottom
-   and a hexagonal top) come out covered in triangle faces instead of clean planar faces. If an
-   outer contour is a plane, the solid must have one large planar face there, not a
-   triangulated patch. The same applies to every kernel operation including fillets/roundings:
-   planar surfaces must stay whole faces, not triangle soup. Earlier F4/F6/F7 improved analytic
-   extrusions, loft surfaces and tessellation but did not merge coplanar triangle faces in the
-   solids built from triangle shells.
-  Shape: Fix the triangle-shell-to-solid path in kernel-truck: solid_from_mesh currently
-   creates one truck planar face per triangle and is used by mesh bodies, sweep, loft and
-   primitive operands; reconstruct maximal connected coplanar planar faces from the closed
-   triangle mesh instead (merge coplanar adjacent triangles into one face bounded by its outer
-   wire and holes, preserving shared edges/topology, winding and watertightness), and make the
-   same face-cleanup apply to boolean results, tools and roundover/fillet/chamfer/profile
-   operations so planar regions are whole faces, curved regions stay smooth analytic/NURBS
-   where the kernel has them rather than faceted planar triangles, and cap contours (rectangle,
-   hexagon, profile rings) become single planar faces. Keep existing exact extrude_solid
-   analytic faces and all F4/F6/F7/W3 behaviour. Measure face counts: a rectangle-to-hexagon
-   loft has one rectangular bottom face, one hexagonal top face and clean planar side faces
-   where planar, instead of triangle faces; a fillet/rounding result has clean planar faces
-   beside the curved face; a boolean result merges coplanar operands into one face.
-  Done: Tests in kernel-truck inspect the resulting B-rep solid faces and prove planar
-   caps/regions are single merged faces (rectangle-to-hexagon loft bottom/top, planar side
-   faces, profile roundover/fillet/chamfer results, boolean unions), holes and topology stay
-   valid and solids remain watertight with unchanged volumes; no operation regresses to one
-   planar face per triangle; face counts and timing are measured and F4/F6/F7/W3 tests and
-   cargo xtask ci --changed are green.
-  `files: crates/kernel-truck/src/lib.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/loft_nurbs.rs,crates/kernel-truck/src/sweep_nurbs.rs,crates/kernel-truck/src/tolerance.rs,crates/param/src/solid.rs`
 - `[ ]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
   Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
    group/container and its parameters live in the tool, not on an array object. It must create
@@ -314,6 +286,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
 
 ## Done
+
+- `[x]` **F8** Kernel solids from sections and operations must merge coplanar triangles into single planar faces (rectangle-to-hexagon loft, sweeps, fillets/roundings, booleans)
+  Why: Owner report 2026-12-25: bodies built through sections (for example a rectangular bottom
+   and a hexagonal top) come out covered in triangle faces instead of clean planar faces. If an
+   outer contour is a plane, the solid must have one large planar face there, not a
+   triangulated patch. The same applies to every kernel operation including fillets/roundings:
+   planar surfaces must stay whole faces, not triangle soup. Earlier F4/F6/F7 improved analytic
+   extrusions, loft surfaces and tessellation but did not merge coplanar triangle faces in the
+   solids built from triangle shells.
+  Shape: Fix the triangle-shell-to-solid path in kernel-truck: solid_from_mesh currently
+   creates one truck planar face per triangle and is used by mesh bodies, sweep, loft and
+   primitive operands; reconstruct maximal connected coplanar planar faces from the closed
+   triangle mesh instead (merge coplanar adjacent triangles into one face bounded by its outer
+   wire and holes, preserving shared edges/topology, winding and watertightness), and make the
+   same face-cleanup apply to boolean results, tools and roundover/fillet/chamfer/profile
+   operations so planar regions are whole faces, curved regions stay smooth analytic/NURBS
+   where the kernel has them rather than faceted planar triangles, and cap contours (rectangle,
+   hexagon, profile rings) become single planar faces. Keep existing exact extrude_solid
+   analytic faces and all F4/F6/F7/W3 behaviour. Measure face counts: a rectangle-to-hexagon
+   loft has one rectangular bottom face, one hexagonal top face and clean planar side faces
+   where planar, instead of triangle faces; a fillet/rounding result has clean planar faces
+   beside the curved face; a boolean result merges coplanar operands into one face.
+  Done: Tests in kernel-truck inspect the resulting B-rep solid faces and prove planar
+   caps/regions are single merged faces (rectangle-to-hexagon loft bottom/top, planar side
+   faces, profile roundover/fillet/chamfer results, boolean unions), holes and topology stay
+   valid and solids remain watertight with unchanged volumes; no operation regresses to one
+   planar face per triangle; face counts and timing are measured and F4/F6/F7/W3 tests and
+   cargo xtask ci --changed are green.
+  `files: crates/kernel-truck/src/lib.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/loft_nurbs.rs,crates/kernel-truck/src/sweep_nurbs.rs,crates/kernel-truck/src/tolerance.rs,crates/param/src/solid.rs` — `bb0aa90`
 
 - `[x]` **Y95** T0 baseline freeze: final-render light parity fixture, stored quality reference and frozen speed numbers
   Why: Owner directive 2026-12-25: before any light/render change freeze the current final
