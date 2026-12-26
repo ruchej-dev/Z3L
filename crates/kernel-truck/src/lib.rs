@@ -26,6 +26,7 @@ use truck_modeling as tm;
 use truck_modeling::builder;
 
 mod coplanar;
+mod face_merge;
 mod loft_nurbs;
 mod predicates;
 mod reparam;
@@ -103,6 +104,9 @@ impl SolidKernel for TruckKernel {
         // surfaces and the solid are built, so both read one outline.
         let surfaces = kernel::extrusion_surfaces(profile, frame, height)?;
         let solid = guard("extrude", || extrude_solid(&surfaces, *frame, height))?;
+        let solid = guard("merge coplanar faces", || {
+            Ok(face_merge::merge_coplanar_faces(&solid, tolerance::TolerancePolicy::for_solid(&solid)))
+        })?;
         guard("check solid", || ensure_closed(&solid))?;
         self.store(solid)
     }
@@ -132,6 +136,9 @@ impl SolidKernel for TruckKernel {
             result.ok_or_else(|| KernelError::Failed(format!("{op:?} produced no solid")))
         })?;
 
+        let result = guard("merge coplanar faces", || {
+            Ok(face_merge::merge_coplanar_faces(&result, tolerance::TolerancePolicy::for_boolean_result(&result)))
+        })?;
         guard("check solid", || ensure_closed(&result))?;
         self.store(result)
     }
@@ -266,7 +273,9 @@ fn solid_from_mesh(body: &MeshBody) -> Result<tm::Solid> {
             shell.shell_condition()
         )));
     }
-    tm::Solid::try_new(vec![shell]).map_err(|error| KernelError::Failed(format!("a mesh body is not a solid: {error}")))
+    let solid = tm::Solid::try_new(vec![shell])
+        .map_err(|error| KernelError::Failed(format!("a mesh body is not a solid: {error}")))?;
+    Ok(face_merge::merge_coplanar_faces(&solid, tolerance::TolerancePolicy::for_solid(&solid)))
 }
 
 /// Builds the closed solid of one extrusion from its analytical caps and ruled side surfaces.
@@ -894,6 +903,251 @@ mod tests {
         let tool = box_body(&mut kernel, 1.0e5, 1.0e5, 0.0, 10.0, 10.0, 5.0);
         let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("far coplanar cut");
         assert_volume(&kernel, cut, 500.0, 0.1);
+    }
+
+    fn face_count(kernel: &TruckKernel, body: BodyId) -> usize {
+        kernel.body(body).map(|solid| solid.face_iter().count()).unwrap_or(0)
+    }
+
+    fn assert_closed(kernel: &TruckKernel, body: BodyId) {
+        ensure_closed(kernel.body(body).expect("a body")).expect("a closed solid");
+    }
+
+    fn prism_mesh(profile: &[DVec2], height: f64) -> MeshBody {
+        let count = profile.len();
+        let mut positions = Vec::with_capacity(count * 2);
+        for point in profile {
+            positions.push(DVec3::new(point.x, point.y, 0.0));
+        }
+        for point in profile {
+            positions.push(DVec3::new(point.x, point.y, height));
+        }
+        let bottom = |index: usize| index as u32;
+        let top = |index: usize| (count + index) as u32;
+        let mut triangles = Vec::new();
+        for index in 1..count - 1 {
+            triangles.push([bottom(0), bottom(index + 1), bottom(index)]);
+            triangles.push([top(0), top(index), top(index + 1)]);
+        }
+        for index in 0..count {
+            let next = (index + 1) % count;
+            triangles.push([bottom(index), bottom(next), top(next)]);
+            triangles.push([bottom(index), top(next), top(index)]);
+        }
+        MeshBody::new(positions, triangles).expect("a closed prism")
+    }
+
+    fn plate_with_hole_mesh() -> MeshBody {
+        let outer = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
+        let inner = [(6.0, 6.0), (14.0, 6.0), (14.0, 14.0), (6.0, 14.0)];
+        let mut positions = Vec::new();
+        for z in [0.0, 10.0] {
+            for (x, y) in outer {
+                positions.push(DVec3::new(x, y, z));
+            }
+            for (x, y) in inner {
+                positions.push(DVec3::new(x, y, z));
+            }
+        }
+        let b_out = |index: usize| index as u32;
+        let b_in = |index: usize| (4 + index) as u32;
+        let t_out = |index: usize| (8 + index) as u32;
+        let t_in = |index: usize| (12 + index) as u32;
+        let mut triangles = Vec::new();
+        for index in 0..4 {
+            let next = (index + 1) % 4;
+            // Top annulus, counter-clockwise seen from +Z; the bottom is the same face reversed.
+            triangles.push([t_out(index), t_out(next), t_in(next)]);
+            triangles.push([t_out(index), t_in(next), t_in(index)]);
+            triangles.push([b_out(index), b_in(next), b_out(next)]);
+            triangles.push([b_out(index), b_in(index), b_in(next)]);
+            // Outer wall outward and the hole wall pointing into the opening.
+            triangles.push([b_out(index), b_out(next), t_out(next)]);
+            triangles.push([b_out(index), t_out(next), t_out(index)]);
+            triangles.push([b_in(index), t_in(index), t_in(next)]);
+            triangles.push([b_in(index), t_in(next), b_in(next)]);
+        }
+        MeshBody::new(positions, triangles).expect("a closed plate with a rectangular hole")
+    }
+
+    #[test]
+    fn rectangle_to_hexagon_loft_merges_its_planar_caps() {
+        use geom::loft::{Section, loft_rings};
+        let rectangle = Section {
+            points: vec![
+                DVec2::new(-10.0, -5.0),
+                DVec2::new(10.0, -5.0),
+                DVec2::new(10.0, 5.0),
+                DVec2::new(-10.0, 5.0),
+            ],
+            frame: Frame::WORLD,
+        };
+        let hexagon: Vec<DVec2> = (0..6)
+            .map(|index| {
+                let angle = std::f64::consts::TAU * index as f64 / 6.0;
+                DVec2::new(5.0 * angle.cos(), 5.0 * angle.sin())
+            })
+            .collect();
+        let top = Section { points: hexagon, frame: Frame { origin: DVec3::new(0.0, 0.0, 30.0), ..Frame::WORLD } };
+        let rings = loft_rings(&[rectangle, top]).expect("aligned rings");
+        let loft = Loft::new(rings, kernel::SweepEnds::default()).expect("a loft");
+        let shell = loft_mesh(&loft).expect("the shell");
+        let shell_triangles = shell.triangle_count();
+        let mut kernel = TruckKernel::new();
+        let body = kernel.loft(&loft).expect("lofted solid");
+        assert_closed(&kernel, body);
+        let faces = face_count(&kernel, body);
+        assert!(faces < shell_triangles / 2, "a loft of {shell_triangles} triangles kept {faces} faces");
+        let solid = kernel.body(body).expect("a body");
+        let mut caps = 0usize;
+        for face in solid.face_iter() {
+            let plane = match face.surface() {
+                tm::Surface::Plane(plane) => plane,
+                _ => panic!("a loft from a triangle shell carries only planar faces"),
+            };
+            let normal = plane.normal();
+            if normal.z.abs() > 0.999 {
+                caps += 1;
+                assert_eq!(
+                    face.boundaries()[0].edge_iter().count(),
+                    64,
+                    "a cap is one face bounded by the whole resampled ring"
+                );
+            }
+        }
+        assert_eq!(caps, 2, "the rectangle bottom and the hexagon top are one face each");
+        let volume = kernel.measure(body).expect("measure").volume;
+        assert!(volume > 0.0, "the loft encloses a volume");
+        println!("rectangle-to-hexagon loft: {faces} faces from {shell_triangles} triangles, volume {volume:.1}");
+    }
+
+    #[test]
+    fn rounded_profile_prism_keeps_whole_planar_faces_and_curved_facets() {
+        // A 100 x 60 rounded rectangle with radius 10 sampled at 6 segments per corner: the two
+        // caps are whole faces, each straight side is one face, and every arc facet is one planar
+        // quad rather than two triangles, while adjacent arc facets stay separate.
+        let mut ring = Vec::new();
+        let radius = 10.0;
+        let (width, height) = (100.0, 60.0);
+        let corners = [
+            (width - radius, radius, -90.0_f64),
+            (width - radius, height - radius, 0.0),
+            (radius, height - radius, 90.0),
+            (radius, radius, 180.0),
+        ];
+        for (cx, cy, start_degrees) in corners {
+            for step in 0..=6 {
+                let angle = (start_degrees + 90.0 * step as f64 / 6.0).to_radians();
+                ring.push(DVec2::new(cx + radius * angle.cos(), cy + radius * angle.sin()));
+            }
+        }
+        let body = prism_mesh(&ring, 12.0);
+        let triangle_count = body.triangle_count();
+        let mut kernel = TruckKernel::new();
+        let solid = kernel.mesh(&body).expect("a rounded prism");
+        assert_closed(&kernel, solid);
+        let faces = face_count(&kernel, solid);
+        // 28 distinct boundary points, but the first and last of each corner loop coincide, so the
+        // ring has 24 arc points plus 4 corner joins; after merge there are 2 caps, 4 sides and 24
+        // arc facets.
+        assert_eq!(faces, 2 + 4 + 24, "faces: {faces} from {triangle_count} triangles");
+        let mut expected_area = 0.0;
+        for index in 0..ring.len() {
+            let current = ring[index];
+            let next = ring[(index + 1) % ring.len()];
+            expected_area += current.perp_dot(next) * 0.5;
+        }
+        let volume = kernel.measure(solid).expect("measure").volume;
+        assert!(
+            (volume - expected_area.abs() * 12.0).abs() < 1.0,
+            "volume was {volume}, expected {}",
+            expected_area.abs() * 12.0
+        );
+        println!("rounded profile prism: {faces} faces from {triangle_count} triangles, volume {volume:.1}");
+    }
+
+    fn split_top_box_solid() -> tm::Solid {
+        let coords = [
+            (0.0, 0.0, 0.0),
+            (10.0, 0.0, 0.0),
+            (10.0, 10.0, 0.0),
+            (0.0, 10.0, 0.0),
+            (0.0, 0.0, 10.0),
+            (5.0, 0.0, 10.0),
+            (5.0, 10.0, 10.0),
+            (10.0, 0.0, 10.0),
+            (10.0, 10.0, 10.0),
+            (0.0, 10.0, 10.0),
+        ];
+        let vertices: Vec<tm::Vertex> =
+            coords.iter().map(|&(x, y, z)| builder::vertex(tm::Point3::new(x, y, z))).collect();
+        let mut edges: HashMap<(u32, u32), tm::Edge> = HashMap::new();
+        let mut face = |indices: &[u32]| -> tm::Face {
+            let mut wire = Vec::with_capacity(indices.len());
+            for index in 0..indices.len() {
+                let a = indices[index];
+                let b = indices[(index + 1) % indices.len()];
+                let (low, high) = if a < b { (a, b) } else { (b, a) };
+                let edge = edges
+                    .entry((low, high))
+                    .or_insert_with(|| builder::line(&vertices[low as usize], &vertices[high as usize]))
+                    .clone();
+                wire.push(if low == a { edge } else { edge.inverse() });
+            }
+            let wire: tm::Wire = wire.into_iter().collect();
+            builder::try_attach_plane(&[wire]).expect("a planar face")
+        };
+        let faces = vec![
+            face(&[0, 3, 2, 1]),
+            face(&[4, 5, 6, 9]),
+            face(&[5, 7, 8, 6]),
+            face(&[0, 1, 7, 5, 4]),
+            face(&[1, 2, 8, 7]),
+            face(&[2, 3, 9, 6, 8]),
+            face(&[3, 0, 4, 9]),
+        ];
+        let shell: tm::Shell = faces.into_iter().collect();
+        tm::Solid::try_new(vec![shell]).expect("a closed box")
+    }
+
+    #[test]
+    fn boolean_union_merges_coplanar_operand_faces() {
+        let split = split_top_box_solid();
+        assert_eq!(split.face_iter().count(), 7, "the crafted box has a split top");
+        let mut kernel = TruckKernel::new();
+        kernel.bodies.push(Some(split));
+        let target = BodyId::from_raw(0);
+        let tool = box_body(&mut kernel, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
+        let merged = kernel.boolean(BooleanOp::Union, target, tool).expect("union with an inner tool");
+        assert_closed(&kernel, merged);
+        assert_eq!(face_count(&kernel, merged), 6, "the union result merges the two coplanar top faces into one");
+        assert_volume(&kernel, merged, 1000.0, 0.05);
+    }
+
+    #[test]
+    fn blind_pocket_boolean_merges_split_planar_faces() {
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 100.0, 100.0, 18.0);
+        let tool = box_body(&mut kernel, 40.0, 40.0, 10.0, 20.0, 20.0, 20.0);
+        let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("pocket");
+        assert_closed(&kernel, cut);
+        assert_eq!(face_count(&kernel, cut), 11, "a blind pocket leaves one face per wall and holed top");
+        assert_volume(&kernel, cut, 100.0 * 100.0 * 18.0 - 20.0 * 20.0 * 8.0, 0.5);
+    }
+
+    #[test]
+    fn mesh_plate_with_a_hole_merges_caps_and_keeps_the_hole() {
+        let body = plate_with_hole_mesh();
+        let triangles = body.triangle_count();
+        let mut kernel = TruckKernel::new();
+        let solid = kernel.mesh(&body).expect("a plate with a hole");
+        assert_closed(&kernel, solid);
+        assert_eq!(face_count(&kernel, solid), 10, "2 holed caps, 4 outer walls and 4 hole walls");
+        assert_volume(&kernel, solid, 3_360.0, 0.5);
+        let faces = kernel.body(solid).expect("a body");
+        let holed = faces.face_iter().filter(|face| face.boundaries().len() == 2).count();
+        assert_eq!(holed, 2, "the top and bottom caps each carry the hole as a second wire");
+        println!("holed plate: 10 faces from {triangles} triangles");
     }
 
     /// Timing probe for the boolean pipeline (W3): best of five runs of 100 panel groove+chamfer
