@@ -20,8 +20,8 @@ use text::{Lang, Message};
 use units::Length;
 
 use crate::item_picker::{
-    FamilyKey, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource, PickerWords,
-    property_value_text,
+    FamilyKey, HardwarePreview, ItemPicker, PickerFamily, PickerLine, PickerPreview, PickerRow, PickerSource,
+    PickerVisual, PickerWords, property_value_text,
 };
 use crate::material_picker::BoardSource;
 use crate::targets::{self, Target, TargetKind};
@@ -1457,6 +1457,14 @@ impl MechanismSource {
             });
         }
         lines.push(PickerLine { caption: Message::PickerRecordId.text(lang).to_owned(), value: id.to_string() });
+        let model = item.part().map(|part| HardwarePreview { bounds: part.bounds() });
+        lines.push(PickerLine {
+            caption: Message::PickerModel.text(lang).to_owned(),
+            value: match item.part() {
+                Some(part) => part.path().as_str().to_owned(),
+                None => Message::CatalogueNoModel.text(lang).to_owned(),
+            },
+        });
         if let Some(class) = item.class() {
             lines.push(PickerLine {
                 caption: Message::PrototypesMechanismClass.text(lang).to_owned(),
@@ -1472,7 +1480,13 @@ impl MechanismSource {
                 value: property_value_text(catalogue, value, lang),
             });
         }
-        Some(PickerPreview { name: item.name().to_owned(), swatch: None, lines, note: None })
+        Some(PickerPreview {
+            name: item.name().to_owned(),
+            swatch: None,
+            visual: Some(PickerVisual::Hardware { model }),
+            lines,
+            note: None,
+        })
     }
 }
 
