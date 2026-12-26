@@ -28,9 +28,9 @@ use model::ItemId;
 use model::{CutoutDepth, CutoutShape, EdgeBanding, EdgeId, FaceSide, PanelNominalSize, PanelRect};
 use scene::decor::{Decors, Picture};
 use scene::{
-    AreaLight, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, FaceShading, Lighting, MAX_AREA_LIGHTS,
-    MAX_POINT_LIGHTS, NormalMap, PointLight, Polyline, Portal, ProductEnvelope, ProductEnvelopeState, Projection,
-    SceneFrame, SpotCone, Surface, Turns,
+    AreaForm, AreaLight, AreaSettings, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, FaceShading,
+    LightLobeSettings, Lighting, NormalMap, PointLight, Polyline, Portal, ProductEnvelope, ProductEnvelopeState,
+    Projection, SceneFrame, SpotCone, SunLight, Surface, Turns,
 };
 #[cfg(test)]
 use std::f64::consts::FRAC_PI_2;
@@ -816,8 +816,9 @@ fn evaluate_eye(
 ///
 /// The first sun becomes the key light: it emits along its local `-Z`, so the direction from a
 /// surface towards it is the node's world rotation applied to `+Z`, and its colour is multiplied by
-/// the intensity. Every point light contributes its world position and power, up to
-/// [`MAX_POINT_LIGHTS`] in tree order. A scene with no authored light keeps the built-in key light;
+/// the intensity. Every point light and rectangle contributes its world position and power in tree
+/// order; the viewport itself takes the first eight points and four rectangles, while the final
+/// tracer samples every entry (Y99). A scene with no authored light keeps the built-in key light;
 /// so does a scene with point lights but no sun, because the point lights only add to the key.
 #[cfg(test)]
 pub fn authored_lighting(project: &Project) -> Option<Lighting> {
@@ -841,6 +842,8 @@ pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], 
 pub struct LightSlots {
     /// The authored sun that became the frame's key light.
     pub key: Option<Id>,
+    /// One optional id per additional authored sun beyond the key (`Y99`).
+    pub suns: Vec<Option<Id>>,
     /// One optional id per entry of the frame's point-light table.
     pub points: Vec<Option<Id>>,
     /// One optional id per entry of the frame's rectangular-light table.
@@ -848,10 +851,11 @@ pub struct LightSlots {
 }
 
 impl LightSlots {
-    /// The same mapping as the plain ids a final render's light mix takes (Y27).
+    /// The same mapping as the plain ids a final render's light mix takes (Y27, Y99).
     pub fn to_final(&self) -> r#final::LightIds {
         r#final::LightIds {
             key: self.key.map(Id::get),
+            suns: self.suns.iter().map(|id| id.map(Id::get)).collect(),
             points: self.points.iter().map(|id| id.map(Id::get)).collect(),
             areas: self.areas.iter().map(|id| id.map(Id::get)).collect(),
         }
@@ -896,85 +900,126 @@ fn authored_lighting_and_slots(
         let Some(world) = previewed_world(project, id, previewed) else {
             continue;
         };
+        let color = light_color(light);
+        let lobes = light_lobes(light);
         match light.kind() {
             LightKind::Sun if !key_set => {
                 let Some(direction) = (world.rotation() * DVec3::Z).try_normalize() else {
                     continue;
                 };
                 let intensity = light.intensity();
-                let color = light.color();
                 lighting.key_direction = direction;
                 lighting.key_color = [color[0] * intensity, color[1] * intensity, color[2] * intensity];
                 lighting.key_angle = light.angle().millidegrees() as f64 * std::f64::consts::PI / 180_000.0;
+                lighting.key_lobes = lobes;
                 lighting.key_is_default = false;
                 slots.key = Some(id);
                 key_set = true;
                 any_authored = true;
             }
-            LightKind::Sun => {}
+            LightKind::Sun => {
+                let Some(direction) = (world.rotation() * DVec3::Z).try_normalize() else {
+                    continue;
+                };
+                let intensity = light.intensity();
+                lighting.suns.push(SunLight {
+                    direction,
+                    color: [color[0] * intensity, color[1] * intensity, color[2] * intensity],
+                    angle: light.angle().millidegrees() as f64 * std::f64::consts::PI / 180_000.0,
+                    lobes,
+                });
+                slots.suns.push(Some(id));
+                any_authored = true;
+            }
             LightKind::Point | LightKind::Spot => {
-                if lighting.points.len() < MAX_POINT_LIGHTS {
-                    let spot = (light.kind() == LightKind::Spot).then(|| SpotCone {
-                        direction: (world.rotation() * -DVec3::Z).try_normalize().unwrap_or(DVec3::NEG_Z),
-                        half_angle: light.spot_size().millidegrees() as f64 * std::f64::consts::PI / 180_000.0 * 0.5,
-                        blend: f64::from(light.spot_blend()),
-                    });
-                    lighting.points.push(PointLight {
-                        position: world.translation(),
-                        color: light.color(),
-                        power: light.intensity(),
-                        proxy: false,
-                        radius: light.radius().millimetres_f64(),
-                        spot,
-                    });
-                    lighting.point_ies.push(light.ies().map(scene_ies));
-                    lighting.point_ies_frames.push(light.ies().map(|_| world.rotation()));
-                    slots.points.push(Some(id));
-                }
+                let spot = (light.kind() == LightKind::Spot).then(|| SpotCone {
+                    direction: (world.rotation() * -DVec3::Z).try_normalize().unwrap_or(DVec3::NEG_Z),
+                    half_angle: light.spot_size().millidegrees() as f64 * std::f64::consts::PI / 180_000.0 * 0.5,
+                    blend: f64::from(light.spot_blend()),
+                });
+                lighting.points.push(PointLight {
+                    position: world.translation(),
+                    color,
+                    power: light.intensity(),
+                    proxy: false,
+                    radius: light.radius().millimetres_f64(),
+                    spot,
+                });
+                lighting.point_settings.push(lobes);
+                lighting.point_ies.push(light.ies().map(scene_ies));
+                lighting.point_ies_frames.push(light.ies().map(|_| world.rotation()));
+                slots.points.push(Some(id));
                 any_authored = true;
             }
             LightKind::Area => {
                 // The face the final render samples: watts over its own area, one side, along the
-                // light's local -Z (ADR 0247).
+                // light's local -Z (ADR 0247). A square uses its width on both sides and a disk its
+                // width as the diameter, so the stored face matches the shape a maker chose (Y99).
                 let size = light.size();
                 let rotation = world.rotation();
-                let (half_width, half_height) =
-                    (size.width().millimetres_f64() * 0.5, size.height().millimetres_f64() * 0.5);
-                if lighting.areas.len() < MAX_AREA_LIGHTS {
-                    lighting.areas.push(AreaLight {
-                        origin: world.translation(),
-                        half_width: rotation * DVec3::X * half_width,
-                        half_height: rotation * DVec3::Y * half_height,
-                        color: light.color(),
-                        power: light.intensity(),
-                        portal: None,
-                    });
-                    lighting.area_ies.push(light.ies().map(scene_ies));
-                    slots.areas.push(Some(id));
-                }
+                let width = size.width().millimetres_f64() * 0.5;
+                let height = match light.area_shape() {
+                    model::AreaShape::Square | model::AreaShape::Disk => width,
+                    model::AreaShape::Rectangle | model::AreaShape::Ellipse => size.height().millimetres_f64() * 0.5,
+                };
+                let form = match light.area_shape() {
+                    model::AreaShape::Square | model::AreaShape::Rectangle => AreaForm::Rectangle,
+                    model::AreaShape::Disk => AreaForm::Disk,
+                    model::AreaShape::Ellipse => AreaForm::Ellipse,
+                };
+                lighting.areas.push(AreaLight {
+                    origin: world.translation(),
+                    half_width: rotation * DVec3::X * width,
+                    half_height: rotation * DVec3::Y * height,
+                    color,
+                    power: light.intensity(),
+                    portal: None,
+                });
+                lighting.area_settings.push(AreaSettings {
+                    lobes,
+                    form,
+                    spread: light.spread().millidegrees() as f64 * std::f64::consts::PI / 180_000.0,
+                    normalize: light.normalize(),
+                });
+                lighting.area_ies.push(light.ies().map(scene_ies));
+                slots.areas.push(Some(id));
                 // A viewport shades from points, so a window lights it from the middle of its face:
                 // an approximation of the softness and never of the power, which keeps a room the
-                // final render fills with daylight from drawing as a black box (L2).
-                if lighting.points.len() < MAX_POINT_LIGHTS {
-                    lighting.points.push(PointLight {
-                        position: world.translation(),
-                        color: light.color(),
-                        power: light.intensity(),
-                        proxy: true,
-                        radius: 0.0,
-                        spot: None,
-                    });
-                    // The proxy is the viewport's centre sample, never a final point light; it
-                    // carries no photometric profile.
-                    lighting.point_ies.push(None);
-                    lighting.point_ies_frames.push(None);
-                    slots.points.push(None);
-                }
+                // final render fills with daylight from drawing as a black box (L2). The proxy is
+                // never a final point light; it carries no photometric profile.
+                lighting.points.push(PointLight {
+                    position: world.translation(),
+                    color,
+                    power: light.intensity(),
+                    proxy: true,
+                    radius: 0.0,
+                    spot: None,
+                });
+                lighting.point_settings.push(LightLobeSettings::default());
+                lighting.point_ies.push(None);
+                lighting.point_ies_frames.push(None);
+                slots.points.push(None);
                 any_authored = true;
             }
         }
     }
     (any_authored || has_sky).then_some((lighting, slots))
+}
+
+/// The linear colour a light emits: its blackbody temperature when that mode is on, else its RGB.
+fn light_color(light: &model::LightNode) -> [f32; 3] {
+    if light.use_temperature() { materials::kelvin_rgb(light.temperature()) } else { light.color() }
+}
+
+/// The final tracer's per-light lobe settings from a document light (Y99).
+fn light_lobes(light: &model::LightNode) -> LightLobeSettings {
+    LightLobeSettings {
+        cast_shadow: light.cast_shadow(),
+        exposure: light.exposure(),
+        diffuse_factor: light.diffuse_factor(),
+        specular_factor: light.specular_factor(),
+        volume_factor: light.volume_factor(),
+    }
 }
 
 /// The document's sky record as the renderer-facing analytic sky (Y32).
@@ -1101,8 +1146,17 @@ pub fn attach_portals(frame: &mut SceneFrame) {
         return;
     }
     let drawables = &frame.drawables;
-    let portals: Vec<Option<Portal>> =
-        frame.lighting.areas.iter().map(|light| recognize_portal(drawables, light)).collect();
+    let portals: Vec<Option<Portal>> = frame
+        .lighting
+        .areas
+        .iter()
+        .enumerate()
+        .map(|(index, light)| {
+            (frame.lighting.area_setting(index).form == AreaForm::Rectangle)
+                .then(|| recognize_portal(drawables, light))
+                .flatten()
+        })
+        .collect();
     for (light, portal) in frame.lighting.areas.iter_mut().zip(portals) {
         light.portal = portal;
     }
@@ -3817,7 +3871,91 @@ mod tests {
     }
 
     #[test]
-    fn point_lights_use_their_world_position_and_a_frame_shades_at_most_eight() {
+    fn a_lights_temperature_shape_spread_and_lobe_settings_reach_the_frame() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let placement = Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+
+        let mut sun = LightSpec::sun([1.0, 0.0, 0.0], 2.0);
+        sun.use_temperature = true;
+        sun.temperature = 3000.0;
+        sun.exposure = 1.0;
+        sun.cast_shadow = false;
+        sun.diffuse_factor = 0.25;
+        sun.specular_factor = 0.5;
+        sun.volume_factor = 0.75;
+        project.add_light(root, "Warm sun", placement, sun).expect("sun");
+        let mut second = LightSpec::sun([0.0, 0.0, 1.0], 3.0);
+        second.angle = units::Degrees::from_millidegrees(1200);
+        project.add_light(root, "Second sun", placement, second).expect("second sun");
+
+        let mut disk = LightSpec::area(
+            [1.0, 1.0, 1.0],
+            800.0,
+            model::LightSize::new(units::Length::from_micrometres(800_000), units::Length::from_micrometres(1_200_000))
+                .expect("size"),
+        );
+        disk.area_shape = model::AreaShape::Disk;
+        disk.spread = units::Degrees::from_millidegrees(90_000);
+        disk.normalize = true;
+        disk.cast_shadow = false;
+        disk.exposure = -1.0;
+        disk.diffuse_factor = 0.4;
+        project.add_light(root, "Disk", placement, disk).expect("disk");
+        let mut ellipse = LightSpec::area(
+            [1.0, 0.5, 0.25],
+            400.0,
+            model::LightSize::new(units::Length::from_micrometres(600_000), units::Length::from_micrometres(400_000))
+                .expect("size"),
+        );
+        ellipse.area_shape = model::AreaShape::Ellipse;
+        project.add_light(root, "Ellipse", placement, ellipse).expect("ellipse");
+
+        let mut spot = LightSpec::spot([1.0, 0.9, 0.8], 250.0);
+        spot.exposure = 2.0;
+        spot.cast_shadow = false;
+        spot.volume_factor = 0.1;
+        project.add_light(root, "Spot", placement, spot).expect("spot");
+
+        let lighting = authored_lighting(&project).expect("the lights reach the frame");
+        let warm = materials::kelvin_rgb(3000.0);
+        for (got, want) in lighting.key_color.iter().zip(warm) {
+            assert!((got - want * 2.0).abs() < 1.0e-5, "temperature replaces the colour: {lighting:?}");
+        }
+        assert_eq!(lighting.suns.len(), 1, "the second sun is carried beyond the key");
+        assert!((lighting.suns[0].angle.to_degrees() - 1.2).abs() < 1.0e-6);
+        assert!(!lighting.key_lobes.cast_shadow);
+        assert_eq!(lighting.key_lobes.exposure, 1.0);
+        assert_eq!(lighting.key_lobes.diffuse_factor, 0.25);
+        assert_eq!(lighting.key_lobes.specular_factor, 0.5);
+        assert_eq!(lighting.key_lobes.volume_factor, 0.75);
+
+        assert_eq!(lighting.areas.len(), 2);
+        let disk_face = lighting.areas[0];
+        assert!((disk_face.half_width.length() - 400.0).abs() < 1.0e-6);
+        assert!((disk_face.half_height.length() - 400.0).abs() < 1.0e-6, "a disk uses its width as the diameter");
+        let disk_setting = lighting.area_setting(0);
+        assert_eq!(disk_setting.form, AreaForm::Disk);
+        assert!((disk_setting.spread.to_degrees() - 90.0).abs() < 1.0e-5);
+        assert!(disk_setting.normalize);
+        assert!(!disk_setting.lobes.cast_shadow);
+        assert_eq!(disk_setting.lobes.exposure, -1.0);
+        assert_eq!(disk_setting.lobes.diffuse_factor, 0.4);
+        let ellipse_setting = lighting.area_setting(1);
+        assert_eq!(ellipse_setting.form, AreaForm::Ellipse);
+        assert!((lighting.areas[1].half_width.length() - 300.0).abs() < 1.0e-6);
+        assert!((lighting.areas[1].half_height.length() - 200.0).abs() < 1.0e-6);
+
+        // The spot is a point entry with its lobe settings aligned in tree order.
+        let spot_index = lighting.points.iter().position(|point| !point.proxy).expect("the spot point");
+        let spot_lobe = lighting.point_lobe(spot_index);
+        assert_eq!(spot_lobe.exposure, 2.0);
+        assert!(!spot_lobe.cast_shadow);
+        assert_eq!(spot_lobe.volume_factor, 0.1);
+    }
+
+    #[test]
+    fn point_lights_use_their_world_position_and_are_all_carried() {
         let mut project = sample_project();
         let root = project.root().id();
         for index in 1..=10 {
@@ -3829,7 +3967,7 @@ mod tests {
         }
 
         let lighting = authored_lighting(&project).expect("the point lights light the frame");
-        assert_eq!(lighting.points.len(), MAX_POINT_LIGHTS, "the fragment loop has a fixed budget");
+        assert_eq!(lighting.points.len(), 10, "the final tracer samples every authored point light");
         for (index, point) in lighting.points.iter().enumerate() {
             assert_eq!(point.position, DVec3::new((index + 1) as f64 * 100.0, 0.0, 0.0));
             assert_eq!(point.power, 1000.0);

@@ -5586,7 +5586,12 @@ fn mixed_kitchen() -> (SceneFrame, Camera, crate::LightIds) {
     let eye = DVec3::new(0.0, -2400.0, 950.0);
     let target = DVec3::new(0.0, 500.0, 450.0);
     let camera = look_at(eye, target, DVec3::Z);
-    let ids = crate::LightIds { key: Some(101), points: vec![Some(102), Some(103), None], areas: vec![Some(104)] };
+    let ids = crate::LightIds {
+        key: Some(101),
+        suns: Vec::new(),
+        points: vec![Some(102), Some(103), None],
+        areas: vec![Some(104)],
+    };
     (frame, camera, ids)
 }
 
@@ -5721,8 +5726,12 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
         });
     }
     let lighting = &crowded;
-    let too_many =
-        crate::LightIds { key: Some(1), points: (0..8).map(|index| Some(2 + index)).collect(), areas: vec![Some(11)] };
+    let too_many = crate::LightIds {
+        key: Some(1),
+        suns: Vec::new(),
+        points: (0..8).map(|index| Some(2 + index)).collect(),
+        areas: vec![Some(11)],
+    };
     let error = crate::gpu::layout::mix_layout(lighting, &too_many, 64 * 64, true).expect_err("past the cap");
     assert!(matches!(error, FinalError::LightMixTooMany { .. }), "{error:?}");
     assert!(error.to_string().contains(&crate::MAX_LIGHT_MIX_LIGHTS.to_string()), "{error}");

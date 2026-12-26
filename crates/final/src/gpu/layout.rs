@@ -13,7 +13,7 @@
 //! Changes when: a field of the shader's input changes, or the tree's layout does.
 
 use geom::DVec3;
-use scene::{AreaLight, Camera, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS, Projection};
+use scene::{Camera, Lighting, Projection};
 
 use crate::bsdf;
 use crate::bvh::Bvh;
@@ -24,17 +24,25 @@ use crate::{FinalError, Request};
 /// The most `f32` coordinates a triangle takes: three vertices, each a `vec4`.
 const VERTEX_SLOTS: usize = 3;
 
-/// How many `vec4`s the alias table of [`MAX_POINT_LIGHTS`] columns occupies.
-const ALIAS_WORDS: usize = MAX_POINT_LIGHTS.div_ceil(4);
-
-/// The rectangular lights one frame carries, which is the scene's own cap.
-const MAX_AREAS: usize = MAX_AREA_LIGHTS;
-
-/// How many `vec4`s the alias table of [`MAX_AREAS`] columns occupies.
-const AREA_ALIAS_WORDS: usize = MAX_AREAS.div_ceil(4);
-
 /// The most scene lights one mixed render keeps a channel for, as the array length the uniform reads.
 const MAX_MIX: usize = crate::MAX_LIGHT_MIX_LIGHTS as usize;
+
+/// How many `vec4` words one compacted point light occupies in the shared scene-data buffer (Y99).
+///
+/// The layout is eight `vec4`s: position, colour+power, spot direction+flag, spot cone+radius,
+/// diffuse/specular/volume factors, cast_shadow/IES offset/mix channel, IES frame, padding.
+const POINT_ENTRY_WORDS: u32 = 32;
+
+/// How many `vec4` words one compacted rectangular light occupies (Y99): origin, two half-edges,
+/// radiance+area, factors, flags, spread+portal, padding.
+const AREA_ENTRY_WORDS: u32 = 32;
+
+/// How many `vec4` words one additional authored sun occupies (Y99): direction+angle, colour,
+/// factors, cast_shadow+mix channel.
+const SUN_ENTRY_WORDS: u32 = 16;
+
+/// How many `vec4` slots the uniform reserves for per-light mix channels (Y99).
+const MIX_ROWS: usize = MAX_MIX.div_ceil(4);
 
 /// The `vec4` words one pixel's reservoir record occupies in `light_mix` (Y29): two halves
 /// (double buffered by sample) and four words carrying up to five source samples. The memory cap
@@ -376,40 +384,26 @@ pub(crate) struct Uniform {
     /// `xyz` the unit direction from a surface towards the key light, `w` its angular diameter in
     /// radians (zero for the exact delta path, Y98).
     pub(crate) key_direction: [f32; 4],
-    /// The point lights' world positions, `w` unused.
-    pub(crate) point_position: [[f32; 4]; MAX_POINT_LIGHTS],
-    /// The point lights' linear colour, `w` their radiant power in watts.
-    pub(crate) point_colour: [[f32; 4]; MAX_POINT_LIGHTS],
-    /// `xyz` the unit emission direction of a spot light, `w` one when it is a spot (Y97).
-    pub(crate) point_direction: [[f32; 4]; MAX_POINT_LIGHTS],
-    /// `x` half the full spot cone angle in radians, `y` blend `0..=1`, `z` radius in millimetres,
-    /// `w` unused (Y97, Y98).
-    pub(crate) point_spot: [[f32; 4]; MAX_POINT_LIGHTS],
-    /// `xyz` the uniform environment's radiance, `w` unused.
-    pub(crate) environment: [f32; 4],
-    /// The alias table's own probabilities, one column per point light, four to a vector.
-    pub(crate) point_probability: [[f32; 4]; ALIAS_WORDS],
-    /// The alias table's other column per point light, the same four to a vector.
-    pub(crate) point_alias: [[u32; 4]; ALIAS_WORDS],
-    /// The share of the light each point light carries, which is the density of a draw.
-    pub(crate) point_share: [[f32; 4]; ALIAS_WORDS],
-    /// `xyz` the centre of each rectangular light's face, `w` unused.
-    pub(crate) area_origin: [[f32; 4]; MAX_AREAS],
-    /// `xyz` the half-edge along the light's own `X` in world space, `w` unused.
-    pub(crate) area_half_width: [[f32; 4]; MAX_AREAS],
-    /// `xyz` the half-edge along the light's own `Y` in world space, `w` unused.
-    pub(crate) area_half_height: [[f32; 4]; MAX_AREAS],
-    /// `xyz` the radiance the face emits, `w` its area in square millimetres: the two the sample's
-    /// pdf divides by and multiplies with (L2).
-    pub(crate) area_radiance: [[f32; 4]; MAX_AREAS],
+    /// Dynamic light tables in the shared scene-data buffer (Y99): `x` the point table's first
+    /// word, `y` the point alias table's first word, `z` the rectangular table's first word, `w` its
+    /// alias table's first word.
+    pub(crate) light_tables: [u32; 4],
+    /// Additional authored suns (Y99): `x` the first word, `y` the count, `z` and `w` unused.
+    pub(crate) sun_table: [u32; 4],
     /// `x` the number of rectangular lights the frame carries, the rest unused.
     pub(crate) area_count: [u32; 4],
-    /// The alias table over the rectangles' emitted power, four columns to a vector.
-    pub(crate) area_probability: [[f32; 4]; AREA_ALIAS_WORDS],
-    /// The other column of each rectangle's alias, four to a vector.
-    pub(crate) area_alias: [[u32; 4]; AREA_ALIAS_WORDS],
-    /// The share of the power each rectangle carries, which is the density of a draw.
-    pub(crate) area_share: [[f32; 4]; AREA_ALIAS_WORDS],
+    /// The key light's per-lobe factors (`x` diffuse, `y` specular, `z` volume) and `w` unused (Y99).
+    pub(crate) key_factors: [f32; 4],
+    /// The key light's flags (`x` cast_shadow) and the rest unused (Y99).
+    pub(crate) key_flags: [u32; 4],
+    /// Mix channel of each compacted point light, four channels to a vector (Y99).
+    pub(crate) point_mix: [[u32; 4]; MIX_ROWS],
+    /// Mix channel of each compacted rectangular light, four channels to a vector (Y99).
+    pub(crate) area_mix: [[u32; 4]; MIX_ROWS],
+    /// Mix channel of each additional sun, four channels to a vector (Y99).
+    pub(crate) sun_mix: [[u32; 4]; MIX_ROWS],
+    /// `xyz` the uniform environment's radiance, `w` unused.
+    pub(crate) environment: [f32; 4],
     /// `x` the lens radius in millimetres, `y` the distance the lens focuses at, `z` one when the view
     /// is a perspective one that can have a lens, `w` unused (Y5).
     pub(crate) lens: [f32; 4],
@@ -418,11 +412,7 @@ pub(crate) struct Uniform {
     /// `xy` the full frame's width and height in pixels; `z` the maximum bounces of one path and
     /// `w` the radiance ceiling of one sample.
     pub(crate) frame: [f32; 4],
-    /// The portals' triangle meshes in the shared scene-data buffer (Y42): `x` the first word,
-    /// `y` the triangle count, `z` the total area as `f32` bits, `w` unused; a light with no
-    /// portal leaves its slot zero and its mask bit clear.
-    pub(crate) portal_table: [[u32; 4]; MAX_AREAS],
-    /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
+    /// `x` one when any compacted rectangular light has a portal; `y`, `z`, `w` unused (Y42, Y99).
     pub(crate) portal_mask: [u32; 4],
     /// `x` the word the decor entries start at, `y` how many entries there are, `z` and `w` unused.
     pub(crate) decor_base: [u32; 4],
@@ -464,20 +454,9 @@ pub(crate) struct Uniform {
     pub(crate) sky_sun: [f32; 4],
     /// `xyz` the sky sun's direct irradiance on a surface facing it, `w` unused.
     pub(crate) sky_sun_irradiance: [f32; 4],
-    /// The shared-data word offset of each point light's IES profile, 0 for none; eight slots.
-    pub(crate) point_ies: [[u32; 4]; 2],
-    /// The shared-data word offset of each rectangular light's IES profile, 0 for none.
-    pub(crate) area_ies: [u32; 4],
-    /// `xyzw` the local-to-world unit quaternion of each point light, for reading its IES profile
-    /// in the lamp's own frame.
-    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
     /// Light mix (Y27): `x` the channel count (zero when off), `y` the key light's channel (zero
     /// folds it into the world channel), `z` and `w` unused.
     pub(crate) mix: [u32; 4],
-    /// The channel of each compacted point light, zero for a light folded into the world.
-    pub(crate) point_mix: [[u32; 4]; ALIAS_WORDS],
-    /// The channel of each compacted rectangular light, zero for a light folded into the world.
-    pub(crate) area_mix: [u32; 4],
     /// Reservoir (Y29): `x` the `vec4` index in `light_mix` where this band's reservoir records
     /// start, `y` one when active, `z` fresh candidate draws per vertex, `w` vertex slots.
     pub(crate) reservoir: [u32; 4],
@@ -511,49 +490,43 @@ pub(crate) struct Uniform {
     pub(crate) light_weights: [f32; 4],
 }
 
-/// The light-mix channel of every scene light the frame carries (Y27).
+/// The light-mix channel of every scene light the frame carries (Y27, Y99).
 ///
 /// Channel zero is the world — the built-in key, the studio, the HDRI map, the sky, emitting
 /// faces and any scene light the caller did not name. Channels `1..channels` are the named scene
-/// lights in frame order: the authored key when it exists, then live non-proxy point lights, then
-/// live rectangles, using the same skip rules the uniform and the alias tables use. `channels` is
-/// zero when the mix is off, so the shader's `mix.x` gates every per-light store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// lights in frame order: the authored key when it exists, then additional authored suns, then live
+/// non-proxy point lights, then live rectangles, using the same skip rules the light tables use.
+/// `channels` is zero when the mix is off, so the shader's `mix.x` gates every per-light store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MixLayout {
-    /// Zero when no light mix is kept; otherwise `1 + ids_count`.
+    /// Zero when no light mix is kept; otherwise `1 + ids.len()`.
     pub(crate) channels: u32,
     /// The key light's channel, or zero when the key is the built-in default or unnamed.
     pub(crate) key: u32,
-    /// The channel of each compacted point light.
-    pub(crate) point: [[u32; 4]; ALIAS_WORDS],
-    /// The channel of each compacted rectangular light.
-    pub(crate) area: [u32; 4],
-    /// The caller's identity for channels `1..1 + ids_count`, in channel order.
-    pub(crate) ids: [u64; MAX_MIX],
-    /// How many of `ids` are live.
-    pub(crate) ids_count: u32,
-}
-
-impl Default for MixLayout {
-    fn default() -> Self {
-        Self { channels: 0, key: 0, point: [[0; 4]; ALIAS_WORDS], area: [0; 4], ids: [0; MAX_MIX], ids_count: 0 }
-    }
+    /// The channel of each compacted point light, in the same order as the point table.
+    pub(crate) point: Vec<u32>,
+    /// The channel of each compacted rectangular light, in the same order as the area table.
+    pub(crate) area: Vec<u32>,
+    /// The channel of each additional authored sun, in its own table's order.
+    pub(crate) sun: Vec<u32>,
+    /// The caller's identity for channels `1..1 + ids.len()`, in channel order.
+    pub(crate) ids: Vec<u64>,
 }
 
 impl MixLayout {
     /// The caller's light ids in channel order.
     pub(crate) fn light_ids(&self) -> &[u64] {
-        self.ids.get(..self.ids_count as usize).unwrap_or(&[])
+        &self.ids
     }
 }
 
 /// Builds the light-mix layout for one run, or refuses it by name past a cap.
 ///
 /// Off is the default and answers the zero layout before reading anything. On, the same skips as
-/// [`scene_tables`] and `uniform_quality` decide which lights have a channel, so a proxy, a dead
-/// lamp or a light past the frame's own cap never becomes a mix row. A frame with more live named
-/// scene lights than [`crate::MAX_LIGHT_MIX_LIGHTS`] and a request whose per-light pictures would
-/// exceed [`crate::MAX_LIGHT_MIX_BYTES`] are named refusals.
+/// [`scene_tables`] and `uniform_quality` decide which lights have a channel, so a proxy or a dead
+/// lamp never becomes a mix row. A frame with more live named scene lights than
+/// [`crate::MAX_LIGHT_MIX_LIGHTS`] and a request whose per-light pictures would exceed
+/// [`crate::MAX_LIGHT_MIX_BYTES`] are named refusals.
 pub(crate) fn mix_layout(
     lighting: &Lighting,
     ids: &LightIds,
@@ -564,72 +537,78 @@ pub(crate) fn mix_layout(
         return Ok(MixLayout::default());
     }
     let mut layout = MixLayout::default();
-    let mut count = 0usize;
-    let mut overflow = 0usize;
-    // Assigns the next channel to `id` when it is named and there is room; returns zero for an
-    // unnamed light and counts named lights past the cap so the refusal names the real count.
     let mut next = 1u32;
+    let mut overflow = 0usize;
     let key_lit = lighting.key_color.iter().all(|channel| channel.is_finite())
         && lighting.key_color.iter().any(|channel| *channel > 0.0);
     if !lighting.key_is_default
         && key_lit
         && let Some(id) = ids.key
     {
-        if let Some(slot) = layout.ids.get_mut(count) {
-            *slot = id;
+        if layout.ids.len() < MAX_MIX {
+            layout.ids.push(id);
             layout.key = next;
             next = next.saturating_add(1);
-            count += 1;
         } else {
             overflow += 1;
         }
     }
-    let mut point_slot = 0usize;
+    for (index, sun) in lighting.suns.iter().enumerate() {
+        let lit = sun.direction.is_finite()
+            && sun.direction.length() > 0.0
+            && sun.color.iter().all(|channel| channel.is_finite())
+            && sun.color.iter().any(|channel| *channel > 0.0);
+        let mut channel = 0u32;
+        if lit && let Some(id) = ids.suns.get(index).copied().flatten() {
+            if layout.ids.len() < MAX_MIX {
+                layout.ids.push(id);
+                channel = next;
+                next = next.saturating_add(1);
+            } else {
+                overflow += 1;
+            }
+        }
+        layout.sun.push(channel);
+    }
     for (index, light) in lighting.points.iter().enumerate() {
         if light.proxy || light.power <= 0.0 {
             continue;
         }
-        if point_slot >= MAX_POINT_LIGHTS {
-            break;
-        }
+        let mut channel = 0u32;
         if let Some(id) = ids.points.get(index).copied().flatten() {
-            if let Some(slot) = layout.ids.get_mut(count) {
-                *slot = id;
-                if let Some(target) = layout.point.get_mut(point_slot / 4).and_then(|row| row.get_mut(point_slot % 4)) {
-                    *target = next;
-                }
+            if layout.ids.len() < MAX_MIX {
+                layout.ids.push(id);
+                channel = next;
                 next = next.saturating_add(1);
-                count += 1;
             } else {
                 overflow += 1;
             }
         }
-        point_slot = point_slot.saturating_add(1);
+        layout.point.push(channel);
     }
-    let mut area_slot = 0usize;
-    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
-        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+    for (index, light) in lighting.areas.iter().enumerate() {
+        if lighting.area_extent(index) <= 0.0 || light.power <= 0.0 {
             continue;
         }
+        let mut channel = 0u32;
         if let Some(id) = ids.areas.get(index).copied().flatten() {
-            if let Some(slot) = layout.ids.get_mut(count) {
-                *slot = id;
-                if let Some(target) = layout.area.get_mut(area_slot) {
-                    *target = next;
-                }
+            if layout.ids.len() < MAX_MIX {
+                layout.ids.push(id);
+                channel = next;
                 next = next.saturating_add(1);
-                count += 1;
             } else {
                 overflow += 1;
             }
         }
-        area_slot = area_slot.saturating_add(1);
+        layout.area.push(channel);
     }
     if overflow > 0 {
-        return Err(FinalError::LightMixTooMany { lights: count + overflow, max: crate::MAX_LIGHT_MIX_LIGHTS });
+        return Err(FinalError::LightMixTooMany {
+            lights: layout.ids.len() + overflow,
+            max: crate::MAX_LIGHT_MIX_LIGHTS,
+        });
     }
-    layout.ids_count = count as u32;
-    layout.channels = 1u32.saturating_add(layout.ids_count);
+    layout.channels = 1u32.saturating_add(layout.ids.len() as u32);
     let bytes = pixels.saturating_mul(u64::from(layout.channels) * 28 + 44);
     if bytes > crate::MAX_LIGHT_MIX_BYTES {
         return Err(FinalError::LightMixMemory { bytes, max: crate::MAX_LIGHT_MIX_BYTES });
@@ -988,13 +967,15 @@ pub(crate) struct TableFields {
     pub(crate) environment_map: [f32; 4],
     pub(crate) environment_map_info: [u32; 4],
     pub(crate) environment_alias: [u32; 4],
-    pub(crate) point_ies: [[u32; 4]; 2],
-    pub(crate) area_ies: [u32; 4],
-    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
-    /// The portal triangle tables in the shared buffer: `x` first word, `y` triangle count,
-    /// `z` total area as `f32` bits, `w` unused (Y42).
-    pub(crate) portal_table: [[u32; 4]; MAX_AREAS],
-    /// Bit `i` is set when compacted area light `i` has a portal mesh.
+    /// Dynamic light tables in the shared buffer (Y99): `x` point entries base, `y` point alias
+    /// base, `z` rectangular entries base, `w` rectangular alias base.
+    pub(crate) light_tables: [u32; 4],
+    /// Additional suns (Y99): `x` entry base, `y` count, `z` and `w` unused.
+    pub(crate) sun_table: [u32; 4],
+    /// Live light counts (Y99): `x` point lights, `y` rectangular lights, `z` additional suns,
+    /// `w` unused.
+    pub(crate) light_counts: [u32; 4],
+    /// One when any rectangular light carries a portal mesh (Y42).
     pub(crate) portal_mask: u32,
     /// The HDRI map's approximate irradiance (Y90): mean luminance over the sphere times its
     /// intensity and PI, the weight the unified light selector gives the environment source.
@@ -1066,45 +1047,219 @@ pub(crate) fn scene_tables(
         fields.environment_map_info = [texel_start, width, height, alias_start];
         fields.environment_alias = [count as u32, 3, 0, 0];
     }
-    // Point lights in the same compacted order the uniform packs them: proxy and dead lamps skip.
-    let mut point_slot = 0usize;
+    // The dynamic light tables (Y99): every live authored point, rectangle and additional sun is
+    // packed here, with no fixed cap; the shared buffer grows with the document.
+    let mut point_entries: Vec<[u32; POINT_ENTRY_WORDS as usize]> = Vec::new();
+    let mut point_weights: Vec<f32> = Vec::new();
     for (index, light) in lighting.points.iter().enumerate() {
+        let lobe = lighting.point_lobe(index);
+        if !light.position.is_finite()
+            || !light.power.is_finite()
+            || light.color.iter().any(|channel| !channel.is_finite())
+            || !light.radius.is_finite()
+            || light.radius < 0.0
+        {
+            return Err(refuse("a point light's numbers are not finite"));
+        }
+        let spot_direction = match &light.spot {
+            Some(spot) => {
+                let direction = spot
+                    .direction
+                    .try_normalize()
+                    .ok_or_else(|| refuse("a spot light's direction is not a finite unit vector"))?;
+                if !spot.half_angle.is_finite()
+                    || spot.half_angle <= 0.0
+                    || spot.half_angle > std::f64::consts::FRAC_PI_2
+                    || !spot.blend.is_finite()
+                    || !(0.0..=1.0).contains(&spot.blend)
+                {
+                    return Err(refuse("a spot light's cone angle or blend is out of range"));
+                }
+                Some((direction, *spot))
+            }
+            None => None,
+        };
         if light.proxy || light.power <= 0.0 {
             continue;
         }
-        if point_slot >= MAX_POINT_LIGHTS {
-            break;
-        }
-        if let Some(profile) = lighting.point_ies.get(index).and_then(Option::as_ref) {
-            let start = pack_ies(&mut data, profile)?;
-            fields.point_ies[point_slot / 4][point_slot % 4] = start;
-        }
-        if let Some(rotation) = lighting.point_ies_frames.get(index).and_then(Option::as_ref) {
-            fields.point_ies_frame[point_slot] =
-                [rotation.x as f32, rotation.y as f32, rotation.z as f32, rotation.w as f32];
+        let ies_offset = match lighting.point_ies.get(index).and_then(Option::as_ref) {
+            Some(profile) => pack_ies(&mut data, profile)?,
+            None => 0,
+        };
+        let frame = lighting
+            .point_ies_frames
+            .get(index)
+            .and_then(Option::as_ref)
+            .map_or([0.0f32, 0.0, 0.0, 1.0], |q| [q.x as f32, q.y as f32, q.z as f32, q.w as f32]);
+        let exposure = lobe.exposure_scale() as f32;
+        let power = (f64::from(light.power) * f64::from(exposure)).min(f32::MAX as f64) as f32;
+        let mut entry = [0u32; POINT_ENTRY_WORDS as usize];
+        let set =
+            |entry: &mut [u32; POINT_ENTRY_WORDS as usize], slot: usize, value: f32| entry[slot] = value.to_bits();
+        set(&mut entry, 0, light.position.x as f32);
+        set(&mut entry, 1, light.position.y as f32);
+        set(&mut entry, 2, light.position.z as f32);
+        set(&mut entry, 4, light.color[0]);
+        set(&mut entry, 5, light.color[1]);
+        set(&mut entry, 6, light.color[2]);
+        set(&mut entry, 7, power);
+        if let Some((direction, spot)) = spot_direction {
+            set(&mut entry, 8, direction.x as f32);
+            set(&mut entry, 9, direction.y as f32);
+            set(&mut entry, 10, direction.z as f32);
+            set(&mut entry, 11, 1.0);
+            set(&mut entry, 12, spot.half_angle as f32);
+            set(&mut entry, 13, spot.blend as f32);
+            set(&mut entry, 14, light.radius as f32);
         } else {
-            fields.point_ies_frame[point_slot] = [0.0, 0.0, 0.0, 1.0];
+            set(&mut entry, 8, 0.0);
+            set(&mut entry, 9, 0.0);
+            set(&mut entry, 10, -1.0);
+            set(&mut entry, 11, 0.0);
+            set(&mut entry, 12, 0.0);
+            set(&mut entry, 13, 0.0);
+            set(&mut entry, 14, 0.0);
         }
-        point_slot += 1;
+        set(&mut entry, 16, lobe.diffuse_factor);
+        set(&mut entry, 17, lobe.specular_factor);
+        set(&mut entry, 18, lobe.volume_factor);
+        entry[20] = u32::from(lobe.cast_shadow);
+        entry[21] = ies_offset;
+        set(&mut entry, 24, frame[0]);
+        set(&mut entry, 25, frame[1]);
+        set(&mut entry, 26, frame[2]);
+        set(&mut entry, 27, frame[3]);
+        point_entries.push(entry);
+        point_weights.push(power);
     }
-    let mut area_slot = 0usize;
-    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
-        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+    let mut area_entries: Vec<[u32; AREA_ENTRY_WORDS as usize]> = Vec::new();
+    let mut area_weights: Vec<f32> = Vec::new();
+    let mut any_portal = false;
+    for (index, light) in lighting.areas.iter().enumerate() {
+        let setting = lighting.area_setting(index);
+        let extent = lighting.area_extent(index);
+        let finite = light.origin.is_finite()
+            && light.half_width.is_finite()
+            && light.half_height.is_finite()
+            && light.color.iter().all(|channel| channel.is_finite())
+            && light.power.is_finite()
+            && setting.spread.is_finite();
+        if !finite {
+            return Err(refuse("a rectangular light's numbers are not finite"));
+        }
+        if extent <= 0.0 || light.power <= 0.0 {
             continue;
         }
-        if let Some(profile) = lighting.area_ies.get(index).and_then(Option::as_ref) {
-            let start = pack_ies(&mut data, profile)?;
-            fields.area_ies[area_slot] = start;
-        }
-        if let Some(portal) = light.portal
-            && let Some((base, count, total)) = pack_portal(&mut data, &portal)?
-            && let Some(slot) = fields.portal_table.get_mut(area_slot)
+        let ies_offset = match lighting.area_ies.get(index).and_then(Option::as_ref) {
+            Some(profile) => pack_ies(&mut data, profile)?,
+            None => 0,
+        };
+        let mut portal = [0u32; 3];
+        if let Some(portal_source) = light.portal
+            && let Some((base, count, total)) = pack_portal(&mut data, &portal_source)?
         {
-            *slot = [base, count, total.to_bits(), 0];
-            fields.portal_mask |= 1u32 << area_slot;
+            portal = [base, count, total.to_bits()];
+            any_portal = true;
         }
-        area_slot = area_slot.saturating_add(1);
+        let radiance = lighting.area_radiance(index);
+        let weight = lighting.area_effective_power(index);
+        let mut entry = [0u32; AREA_ENTRY_WORDS as usize];
+        let set = |entry: &mut [u32; AREA_ENTRY_WORDS as usize], slot: usize, value: f32| entry[slot] = value.to_bits();
+        set(&mut entry, 0, light.origin.x as f32);
+        set(&mut entry, 1, light.origin.y as f32);
+        set(&mut entry, 2, light.origin.z as f32);
+        set(&mut entry, 4, light.half_width.x as f32);
+        set(&mut entry, 5, light.half_width.y as f32);
+        set(&mut entry, 6, light.half_width.z as f32);
+        set(&mut entry, 8, light.half_height.x as f32);
+        set(&mut entry, 9, light.half_height.y as f32);
+        set(&mut entry, 10, light.half_height.z as f32);
+        set(&mut entry, 12, radiance[0]);
+        set(&mut entry, 13, radiance[1]);
+        set(&mut entry, 14, radiance[2]);
+        set(&mut entry, 15, extent as f32);
+        set(&mut entry, 16, setting.lobes.diffuse_factor);
+        set(&mut entry, 17, setting.lobes.specular_factor);
+        set(&mut entry, 18, setting.lobes.volume_factor);
+        entry[20] = match setting.form {
+            scene::AreaForm::Rectangle => 0,
+            scene::AreaForm::Disk => 1,
+            scene::AreaForm::Ellipse => 2,
+        };
+        entry[21] = u32::from(setting.lobes.cast_shadow);
+        entry[23] = ies_offset;
+        set(&mut entry, 24, setting.spread as f32);
+        entry[25] = portal[0];
+        entry[26] = portal[1];
+        entry[27] = portal[2];
+        area_entries.push(entry);
+        area_weights.push(weight);
     }
+    let mut sun_entries: Vec<[u32; SUN_ENTRY_WORDS as usize]> = Vec::new();
+    for sun in &lighting.suns {
+        let lobe = sun.lobes.sanitised();
+        if !sun.direction.is_finite()
+            || sun.direction.length() <= 0.0
+            || !sun.color.iter().all(|channel| channel.is_finite())
+            || !sun.angle.is_finite()
+            || sun.angle < 0.0
+            || sun.angle > std::f64::consts::PI
+        {
+            return Err(refuse("an additional sun's numbers are not finite"));
+        }
+        let direction = sun.direction.try_normalize().unwrap_or(DVec3::Z);
+        let exposure = lobe.exposure_scale() as f32;
+        let mut entry = [0u32; SUN_ENTRY_WORDS as usize];
+        let set = |entry: &mut [u32; SUN_ENTRY_WORDS as usize], slot: usize, value: f32| entry[slot] = value.to_bits();
+        set(&mut entry, 0, direction.x as f32);
+        set(&mut entry, 1, direction.y as f32);
+        set(&mut entry, 2, direction.z as f32);
+        set(&mut entry, 3, sun.angle as f32);
+        set(&mut entry, 4, sun.color[0] * exposure);
+        set(&mut entry, 5, sun.color[1] * exposure);
+        set(&mut entry, 6, sun.color[2] * exposure);
+        set(&mut entry, 8, lobe.diffuse_factor);
+        set(&mut entry, 9, lobe.specular_factor);
+        set(&mut entry, 10, lobe.volume_factor);
+        entry[12] = u32::from(lobe.cast_shadow);
+        sun_entries.push(entry);
+    }
+    let point_base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    for entry in &point_entries {
+        data.extend_from_slice(entry);
+    }
+    let point_alias_base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    let point_alias = crate::light::AliasTable::build(&point_weights);
+    for index in 0..point_entries.len() {
+        let (probability, instead) = point_alias.as_ref().map_or((0.0, 0), |table| table.column(index));
+        let share = point_alias.as_ref().map_or(0.0, |table| table.share(index) as f32);
+        data.push(probability.clamp(0.0, 1.0).to_bits());
+        data.push(instead);
+        data.push(share.to_bits());
+        data.push(0);
+    }
+    let area_base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    for entry in &area_entries {
+        data.extend_from_slice(entry);
+    }
+    let area_alias_base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    let area_alias = crate::light::AliasTable::build(&area_weights);
+    for index in 0..area_entries.len() {
+        let (probability, instead) = area_alias.as_ref().map_or((0.0, 0), |table| table.column(index));
+        let share = area_alias.as_ref().map_or(0.0, |table| table.share(index) as f32);
+        data.push(probability.clamp(0.0, 1.0).to_bits());
+        data.push(instead);
+        data.push(share.to_bits());
+        data.push(0);
+    }
+    let sun_base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    for entry in &sun_entries {
+        data.extend_from_slice(entry);
+    }
+    fields.light_tables = [point_base, point_alias_base, area_base, area_alias_base];
+    fields.sun_table = [sun_base, sun_entries.len() as u32, 0, 0];
+    fields.light_counts = [point_entries.len() as u32, area_entries.len() as u32, sun_entries.len() as u32, 0];
+    fields.portal_mask = u32::from(any_portal);
     Ok((data, fields))
 }
 
@@ -1185,7 +1340,7 @@ fn pack_ies(data: &mut Vec<u32>, profile: &scene::IesProfile) -> Result<u32, Fin
 
 /// The path quality a sample is traced with: its bounce limit, its per-sample radiance clamp, the
 /// photon map's grid and emission tables, the packed table offsets and the environment fields.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Quality {
     /// The most light bounces one path takes.
     pub(crate) bounces: u32,
@@ -1373,8 +1528,8 @@ impl Default for ReservoirSetup {
 /// Builds the reservoir setup for one run, or refuses a hostile light count by name (Y29).
 ///
 /// The class shares use the same compaction rules the uniform does: proxy and dead point lights are
-/// skipped, only [`MAX_POINT_LIGHTS`] live points and [`MAX_AREAS`] rectangles are uploaded, and the
-/// flux of each class is its luminant emitted power. A frame with no lit point or rectangular light
+/// skipped and every live point and rectangle is counted, the flux of each class being its luminant
+/// emitted power including exposure and normalize. A frame with no lit point or rectangular light
 /// returns inactive, so the switch on draws the switch-off picture byte for byte.
 pub(crate) fn reservoir_setup(lighting: &Lighting, enabled: bool, lights: u32) -> Result<ReservoirSetup, FinalError> {
     if !(crate::MIN_RESERVOIR_LIGHTS..=crate::MAX_RESERVOIR_LIGHTS).contains(&lights) {
@@ -1389,31 +1544,31 @@ pub(crate) fn reservoir_setup(lighting: &Lighting, enabled: bool, lights: u32) -
     }
     let luminance = |colour: [f64; 3]| 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
     let mut point_flux = 0.0f64;
-    let mut point_slot = 0usize;
-    for light in &lighting.points {
+    for (index, light) in lighting.points.iter().enumerate() {
         if light.proxy || light.power <= 0.0 {
             continue;
         }
-        if point_slot >= MAX_POINT_LIGHTS {
-            break;
-        }
-        point_slot = point_slot.saturating_add(1);
-        let power = f64::from(light.power) * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let exposure = lighting.point_lobe(index).exposure_scale();
+        let power = f64::from(light.power) * exposure * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
         let colour =
             [f64::from(light.color[0]) * power, f64::from(light.color[1]) * power, f64::from(light.color[2]) * power];
         point_flux += luminance(colour);
     }
     let mut area_flux = 0.0f64;
-    for light in lighting.areas.iter().take(MAX_AREAS) {
-        let area = light.area_mm2();
-        if area <= 0.0 || light.power <= 0.0 {
+    let mut areas_flux = [0.0f64; 3];
+    for (index, light) in lighting.areas.iter().enumerate() {
+        let extent = lighting.area_extent(index);
+        if extent <= 0.0 || light.power <= 0.0 {
             continue;
         }
-        let radiance = light.radiance();
-        let scale = f64::from(scene::LIGHT_EXPOSURE) * area * std::f64::consts::PI;
+        let radiance = lighting.area_radiance(index);
+        let scale = f64::from(scene::LIGHT_EXPOSURE) * extent * std::f64::consts::PI;
         let colour = [f64::from(radiance[0]) * scale, f64::from(radiance[1]) * scale, f64::from(radiance[2]) * scale];
-        area_flux += luminance(colour);
+        for (sum, value) in areas_flux.iter_mut().zip(colour) {
+            *sum += value;
+        }
     }
+    area_flux += luminance(areas_flux);
     let total = point_flux + area_flux;
     if !total.is_finite() || total <= 0.0 {
         return Ok(ReservoirSetup { active: false, lights, share: [0.0; 4] });
@@ -1491,7 +1646,7 @@ pub(crate) fn photon_setup(
     let mut key_weight = 0.0f64;
     // Point lights, in the same compacted order the uniform packs them: proxy and dead lamps are
     // not sources and a hostile number stops the render exactly as the uniform does.
-    for light in &lighting.points {
+    for (index, light) in lighting.points.iter().enumerate() {
         if !light.position.is_finite()
             || !light.power.is_finite()
             || !light.color.iter().all(|channel| channel.is_finite())
@@ -1501,7 +1656,8 @@ pub(crate) fn photon_setup(
         if light.proxy || light.power <= 0.0 {
             continue;
         }
-        let power = f64::from(light.power) * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let exposure = lighting.point_lobe(index).exposure_scale();
+        let power = f64::from(light.power) * exposure * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
         let flux =
             [f64::from(light.color[0]) * power, f64::from(light.color[1]) * power, f64::from(light.color[2]) * power];
         for (sum, value) in total.iter_mut().zip(flux) {
@@ -1509,10 +1665,10 @@ pub(crate) fn photon_setup(
         }
         point_weight += luminance(flux);
     }
-    // Rectangular lights, in `area_lights`' own order and with its own skip rule.
-    for light in lighting.areas.iter().take(MAX_AREAS) {
-        let area = light.area_mm2();
-        if area <= 0.0 || light.power <= 0.0 {
+    // Rectangular lights, with every live rectangle counted and its effective radiance.
+    for (index, light) in lighting.areas.iter().enumerate() {
+        let extent = lighting.area_extent(index);
+        if extent <= 0.0 || light.power <= 0.0 {
             continue;
         }
         let finite = light.origin.is_finite()
@@ -1523,8 +1679,8 @@ pub(crate) fn photon_setup(
         if !finite {
             return Err(refuse("a rectangular light's numbers are not finite"));
         }
-        let radiance = light.radiance();
-        let scale = f64::from(scene::LIGHT_EXPOSURE) * area * std::f64::consts::PI;
+        let radiance = lighting.area_radiance(index);
+        let scale = f64::from(scene::LIGHT_EXPOSURE) * extent * std::f64::consts::PI;
         let flux = [f64::from(radiance[0]) * scale, f64::from(radiance[1]) * scale, f64::from(radiance[2]) * scale];
         for (sum, value) in total.iter_mut().zip(flux) {
             *sum += value;
@@ -1572,10 +1728,11 @@ pub(crate) fn photon_setup(
         key_u = [edge_u.x as f32, edge_u.y as f32, edge_u.z as f32, 0.0];
         key_v = [edge_v.x as f32, edge_v.y as f32, edge_v.z as f32, 0.0];
         key_area = 4.0 * half_u * half_v;
+        let key_exposure = lighting.key_lobes.sanitised().exposure_scale();
         let flux = [
-            f64::from(lighting.key_color[0]) * key_area,
-            f64::from(lighting.key_color[1]) * key_area,
-            f64::from(lighting.key_color[2]) * key_area,
+            f64::from(lighting.key_color[0]) * key_exposure * key_area,
+            f64::from(lighting.key_color[1]) * key_exposure * key_area,
+            f64::from(lighting.key_color[2]) * key_exposure * key_area,
         ];
         for (sum, value) in total.iter_mut().zip(flux) {
             *sum += value;
@@ -1705,57 +1862,6 @@ pub(crate) fn uniform_quality(
             (1.0, height * 0.5)
         }
     };
-    let mut point_position = [[0.0f32; 4]; MAX_POINT_LIGHTS];
-    let mut point_colour = [[0.0f32; 4]; MAX_POINT_LIGHTS];
-    let mut point_direction = [[0.0f32; 4]; MAX_POINT_LIGHTS];
-    let mut point_spot = [[0.0f32; 4]; MAX_POINT_LIGHTS];
-    let mut point_count = 0usize;
-    for light in &lighting.points {
-        if !light.position.is_finite() || !light.power.is_finite() || !light.color.iter().all(|c| c.is_finite()) {
-            return Err(refuse("a point light's numbers are not finite"));
-        }
-        if !light.radius.is_finite() || light.radius < 0.0 {
-            return Err(refuse("a point light's radius is not a non-negative finite length"));
-        }
-        let spot_direction = match &light.spot {
-            Some(spot) => {
-                let direction = spot
-                    .direction
-                    .try_normalize()
-                    .ok_or_else(|| refuse("a spot light's direction is not a finite unit vector"))?;
-                if !spot.half_angle.is_finite()
-                    || spot.half_angle <= 0.0
-                    || spot.half_angle > std::f64::consts::FRAC_PI_2
-                    || !spot.blend.is_finite()
-                    || !(0.0..=1.0).contains(&spot.blend)
-                {
-                    return Err(refuse("a spot light's cone angle or blend is out of range"));
-                }
-                Some((direction, *spot))
-            }
-            None => None,
-        };
-        // An area light's centre is the viewport's proxy, never a final light; a dead lamp is no
-        // light at all. Both are skipped before packing, so the alias table reads a compact list
-        // of lit point lights and a proxy can neither double-count a window nor cast a hard shadow.
-        if light.proxy || light.power <= 0.0 {
-            continue;
-        }
-        let Some(position) = point_position.get_mut(point_count) else { break };
-        let Some(colour) = point_colour.get_mut(point_count) else { break };
-        let Some(direction_slot) = point_direction.get_mut(point_count) else { break };
-        let Some(spot_slot) = point_spot.get_mut(point_count) else { break };
-        *position = [light.position.x as f32, light.position.y as f32, light.position.z as f32, 0.0];
-        *colour = [light.color[0], light.color[1], light.color[2], light.power];
-        if let Some((direction, spot)) = spot_direction {
-            *direction_slot = [direction.x as f32, direction.y as f32, direction.z as f32, 1.0];
-            *spot_slot = [spot.half_angle as f32, spot.blend as f32, light.radius as f32, 0.0];
-        } else {
-            *direction_slot = [0.0, 0.0, -1.0, 0.0];
-            *spot_slot = [0.0, 0.0, 0.0, 0.0];
-        }
-        point_count = point_count.saturating_add(1);
-    }
     // The key light is the viewport's sun: its colour is the irradiance a surface facing it receives.
     // A black key light is no light at all, so it does not count towards the light a sample picks.
     let key_lit = lighting.key_color.iter().all(|channel| channel.is_finite())
@@ -1771,33 +1877,25 @@ pub(crate) fn uniform_quality(
         return Err(refuse("the key light's angle is not a finite angle"));
     }
     let (face_count, node_count) = counts;
+    let point_count = quality.tables.light_counts[0];
+    let area_count = quality.tables.light_counts[1];
+    let light_count = point_count;
     let direction = lighting.key_direction;
-    let Ok(light_count) = u32::try_from(point_count) else {
-        return Err(refuse("the frame carries more lights than a sample can name"));
-    };
-    // The key light is a sun and is traced at every vertex; the point lights are the set a sample
-    // picks from, by emitted power. A table that cannot be built is a frame with no lit point light,
-    // which is not an error: the key light alone is a legal picture.
-    let powers: Vec<f32> = point_colour.iter().take(point_count).map(|colour| colour[3]).collect();
-    let alias = crate::light::AliasTable::build(&powers);
-    let mut point_probability = [[0.0f32; 4]; ALIAS_WORDS];
-    let mut point_alias = [[0u32; 4]; ALIAS_WORDS];
-    let mut point_share = [[0.0f32; 4]; ALIAS_WORDS];
-    if let Some(table) = &alias {
-        for index in 0..point_count {
-            let (vector, channel) = (index / 4, index % 4);
-            let (probability, instead) = table.column(index);
-            if let Some(slot) = point_probability.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = probability.clamp(0.0, 1.0);
-            }
-            if let Some(slot) = point_share.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = table.share(index) as f32;
-            }
-            if let Some(slot) = point_alias.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = instead;
+    let key_lobes = lighting.key_lobes.sanitised();
+    let key_exposure = key_lobes.exposure_scale() as f32;
+    let key_color = lighting.key_color.map(|channel| channel * key_exposure);
+    let pack_mix = |channels: &[u32]| {
+        let mut rows = [[0u32; 4]; MIX_ROWS];
+        for (index, channel) in channels.iter().enumerate() {
+            if let Some(slot) = rows.get_mut(index / 4).and_then(|row| row.get_mut(index % 4)) {
+                *slot = *channel;
             }
         }
-    }
+        rows
+    };
+    let point_mix = pack_mix(&quality.mix.point);
+    let area_mix = pack_mix(&quality.mix.area);
+    let sun_mix = pack_mix(&quality.mix.sun);
     let environment = lighting.environment.map(|channel| if channel.is_finite() { channel.max(0.0) } else { 0.0 });
     let (sky_zenith, sky_sun, sky_sun_irradiance) = match &lighting.sky {
         Some(sky) => {
@@ -1814,7 +1912,6 @@ pub(crate) fn uniform_quality(
         }
         None => ([0.0; 4], [0.0; 4], [0.0; 4]),
     };
-    let (areas, area_table) = area_lights(&lighting.areas)?;
     let volume_words = quality.volume.uniform();
     Ok(Uniform {
         eye: [eye.x as f32, eye.y as f32, eye.z as f32, orthographic],
@@ -1832,28 +1929,21 @@ pub(crate) fn uniform_quality(
             crate::denoise::RETIRE_ERROR_BAR,
         ],
         key: [
-            if key_lit { lighting.key_color[0] } else { 0.0 },
-            if key_lit { lighting.key_color[1] } else { 0.0 },
-            if key_lit { lighting.key_color[2] } else { 0.0 },
+            if key_lit { key_color[0] } else { 0.0 },
+            if key_lit { key_color[1] } else { 0.0 },
+            if key_lit { key_color[2] } else { 0.0 },
             if key_lit { 1.0 } else { 0.0 },
         ],
         key_direction: [direction.x as f32, direction.y as f32, direction.z as f32, lighting.key_angle as f32],
-        point_position,
-        point_colour,
-        point_direction,
-        point_spot,
+        light_tables: quality.tables.light_tables,
+        sun_table: quality.tables.sun_table,
+        area_count: [area_count, quality.instance_base, quality.instance_count, 0],
+        key_factors: [key_lobes.diffuse_factor, key_lobes.specular_factor, key_lobes.volume_factor, 0.0],
+        key_flags: [u32::from(key_lobes.cast_shadow), 0, 0, 0],
+        point_mix,
+        area_mix,
+        sun_mix,
         environment: [environment[0], environment[1], environment[2], 0.0],
-        point_probability,
-        point_alias,
-        point_share,
-        area_origin: areas.origin,
-        area_half_width: areas.half_width,
-        area_half_height: areas.half_height,
-        area_radiance: areas.radiance,
-        area_count: [areas.count, quality.instance_base, quality.instance_count, 0],
-        area_probability: area_table.probability,
-        area_alias: area_table.alias,
-        area_share: area_table.share,
         // A lens is a perspective camera's: an orthographic view has no eye to put a disc at, and the
         // shader reads the flag rather than asking twice (`crate::view::camera_ray_through`).
         lens: [
@@ -1877,7 +1967,6 @@ pub(crate) fn uniform_quality(
                 crate::MAX_SAMPLE_CLAMP
             },
         ],
-        portal_table: quality.tables.portal_table,
         portal_mask: [quality.tables.portal_mask, 0, 0, 0],
         decor_base: quality.decor_base,
         photon_grid: quality.photons.grid,
@@ -1897,12 +1986,7 @@ pub(crate) fn uniform_quality(
         sky_zenith,
         sky_sun,
         sky_sun_irradiance,
-        point_ies: quality.tables.point_ies,
-        area_ies: quality.tables.area_ies,
-        point_ies_frame: quality.tables.point_ies_frame,
         mix: [quality.mix.channels, quality.mix.key, 0, 0],
-        point_mix: quality.mix.point,
-        area_mix: quality.mix.area,
         reservoir: [
             quality.reservoir_base,
             if quality.reservoir.active { 1 } else { 0 },
@@ -1938,87 +2022,6 @@ pub(crate) fn uniform_quality(
             0.0,
         ],
     })
-}
-
-/// The rectangular lights as the shader reads them, and the table that picks one by its power.
-struct Areas {
-    origin: [[f32; 4]; MAX_AREAS],
-    half_width: [[f32; 4]; MAX_AREAS],
-    half_height: [[f32; 4]; MAX_AREAS],
-    radiance: [[f32; 4]; MAX_AREAS],
-    count: u32,
-}
-
-/// The alias table of the rectangles, in the same shape the point lights use.
-struct AreaTable {
-    probability: [[f32; 4]; AREA_ALIAS_WORDS],
-    alias: [[u32; 4]; AREA_ALIAS_WORDS],
-    share: [[f32; 4]; AREA_ALIAS_WORDS],
-}
-
-/// Packs the frame's rectangular emitters into the uniform, refusing a hostile one.
-///
-/// A face with no extent is skipped rather than uploaded: a radiance over no area is a number that
-/// divides an image by zero, and the frame's own builder already guards it (`AreaLight::area_mm2`).
-fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
-    let mut areas = Areas {
-        origin: [[0.0; 4]; MAX_AREAS],
-        half_width: [[0.0; 4]; MAX_AREAS],
-        half_height: [[0.0; 4]; MAX_AREAS],
-        radiance: [[0.0; 4]; MAX_AREAS],
-        count: 0,
-    };
-    let mut powers: Vec<f32> = Vec::new();
-    for light in lights.iter().take(MAX_AREAS) {
-        let area = light.area_mm2();
-        if area <= 0.0 || light.power <= 0.0 {
-            continue;
-        }
-        let finite = light.origin.is_finite()
-            && light.half_width.is_finite()
-            && light.half_height.is_finite()
-            && light.color.iter().all(|channel| channel.is_finite())
-            && light.power.is_finite();
-        if !finite {
-            return Err(refuse("a rectangular light's numbers are not finite"));
-        }
-        let index = areas.count as usize;
-        let radiance = light.radiance();
-        if let (Some(origin), Some(u), Some(v), Some(scale)) = (
-            areas.origin.get_mut(index),
-            areas.half_width.get_mut(index),
-            areas.half_height.get_mut(index),
-            areas.radiance.get_mut(index),
-        ) {
-            *origin = [light.origin.x as f32, light.origin.y as f32, light.origin.z as f32, 0.0];
-            *u = [light.half_width.x as f32, light.half_width.y as f32, light.half_width.z as f32, 0.0];
-            *v = [light.half_height.x as f32, light.half_height.y as f32, light.half_height.z as f32, 0.0];
-            *scale = [radiance[0], radiance[1], radiance[2], area as f32];
-        }
-        areas.count = areas.count.saturating_add(1);
-        powers.push(light.power);
-    }
-    let mut table = AreaTable {
-        probability: [[0.0; 4]; AREA_ALIAS_WORDS],
-        alias: [[0u32; 4]; AREA_ALIAS_WORDS],
-        share: [[0.0; 4]; AREA_ALIAS_WORDS],
-    };
-    if let Some(alias) = crate::light::AliasTable::build(&powers) {
-        for index in 0..powers.len() {
-            let (vector, channel) = (index / 4, index % 4);
-            let (probability, instead) = alias.column(index);
-            if let Some(slot) = table.probability.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = probability.clamp(0.0, 1.0);
-            }
-            if let Some(slot) = table.share.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = alias.share(index) as f32;
-            }
-            if let Some(slot) = table.alias.get_mut(vector).and_then(|row| row.get_mut(channel)) {
-                *slot = instead;
-            }
-        }
-    }
-    Ok((areas, table))
 }
 
 /// Sobol's direction numbers, flattened for the device: four dimensions of thirty-two words.
@@ -2332,17 +2335,20 @@ mod tests {
         assert!((uniform.view[1] - 2.0).abs() < 1e-6, "200 by 100 is two to one");
         assert_eq!(&uniform.view[2..], &[200.0, 100.0]);
         assert_eq!(uniform.eye[3], 0.0, "a perspective view");
-        assert_eq!(uniform.point_position[0], [500.0, 0.0, 300.0, 0.0]);
-        assert_eq!(uniform.point_colour[0], [1.0, 0.9, 0.8, 1000.0]);
+        let (data, fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
+        let base = fields.light_tables[0] as usize;
+        let w = |index: usize, word: usize| f32::from_bits(data[base + index * 32 + word]);
+        assert_eq!(fields.light_counts[0], 2, "the dead lamp and the proxy are not uploaded");
+        assert_eq!([w(0, 0), w(0, 1), w(0, 2), w(0, 3)], [500.0, 0.0, 300.0, 0.0]);
+        assert_eq!([w(0, 4), w(0, 5), w(0, 6), w(0, 7)], [1.0, 0.9, 0.8, 1000.0]);
         assert_eq!(
-            uniform.point_colour[1],
+            [w(1, 4), w(1, 5), w(1, 6), w(1, 7)],
             [0.5, 0.6, 0.7, 250.0],
             "a lit point after a dead light and a proxy is packed into slot one, with no gap"
         );
-        assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
         assert_eq!(uniform.key_direction[3], 0.0, "the built-in key is a delta sun by default");
-        assert_eq!(uniform.point_direction[0][3], 0.0, "a point light carries no cone");
-        assert_eq!(uniform.point_spot[0], [0.0; 4], "and no cone parameters");
+        assert_eq!(w(0, 11), 0.0, "a point light carries no cone");
+        assert_eq!([w(0, 12), w(0, 13), w(0, 14), w(0, 15)], [0.0; 4], "and no cone parameters");
     }
 
     #[test]
@@ -2357,9 +2363,16 @@ mod tests {
             spot: Some(scene::SpotCone { direction: DVec3::new(0.0, 0.0, -2.0), half_angle: 0.5, blend: 0.25 }),
         });
         let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
-        let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect("a uniform");
-        assert_eq!(packed.point_direction[0], [0.0, 0.0, -1.0, 1.0], "the direction is normalized and flagged");
-        assert_eq!(packed.point_spot[0], [0.5, 0.25, 250.0, 0.0], "half angle, blend and radius travel together");
+        let _packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect("a uniform");
+        let (data, fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
+        let base = fields.light_tables[0] as usize;
+        let w = |word: usize| f32::from_bits(data[base + word]);
+        assert_eq!([w(8), w(9), w(10), w(11)], [0.0, 0.0, -1.0, 1.0], "the direction is normalized and flagged");
+        assert_eq!(
+            [w(12), w(13), w(14), w(15)],
+            [0.5, 0.25, 250.0, 0.0],
+            "half angle, blend and radius travel together"
+        );
 
         frame.lighting.points[0].radius = -1.0;
         let error = uniform(camera, &frame.lighting, request(), (0, 0), (0, 10), 0).expect_err("a negative radius");
@@ -2454,24 +2467,31 @@ mod tests {
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2_000.0).expect("a camera");
         let packed = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 0).expect("a uniform");
         assert_eq!(packed.area_count[0], 2);
-        assert_eq!(packed.area_origin[0], [0.0, 0.0, 1_000.0, 0.0]);
-        assert_eq!(packed.area_half_width[0], [600.0, 0.0, 0.0, 0.0]);
-        assert_eq!(packed.area_half_height[0], [0.0, 700.0, 0.0, 0.0]);
+        let (data, fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
+        let base = fields.light_tables[2] as usize;
+        let alias = fields.light_tables[3] as usize;
+        let w = |index: usize, word: usize| f32::from_bits(data[base + index * 32 + word]);
+        assert_eq!([w(0, 0), w(0, 1), w(0, 2), w(0, 3)], [0.0, 0.0, 1_000.0, 0.0]);
+        assert_eq!([w(0, 4), w(0, 5), w(0, 6), w(0, 7)], [600.0, 0.0, 0.0, 0.0]);
+        assert_eq!([w(0, 8), w(0, 9), w(0, 10), w(0, 11)], [0.0, 700.0, 0.0, 0.0]);
         // The radiance is the watts over the area and the hemisphere, and the area travels with it so
         // the shader's pdf needs no second conversion.
         let radiance = 40.0 / (std::f32::consts::PI * 1.68);
-        assert!((packed.area_radiance[0][0] - radiance).abs() < 1.0e-3, "{:?}", packed.area_radiance[0]);
-        assert_eq!(packed.area_radiance[0][1], packed.area_radiance[0][0] * 0.5);
-        assert!((packed.area_radiance[0][3] - 1.68e6).abs() < 1.0, "the area is square millimetres");
+        assert!((w(0, 12) - radiance).abs() < 1.0e-3, "radiance {}", w(0, 12));
+        assert_eq!(w(0, 13), w(0, 12) * 0.5);
+        assert!((w(0, 15) - 1.68e6).abs() < 1.0, "the area is square millimetres");
         // Two equal-wattage faces are drawn equally often.
-        assert!((packed.area_share[0][0] - 0.5).abs() < 1.0e-6);
-        assert!((packed.area_share[0][1] - 0.5).abs() < 1.0e-6);
+        let share = |index: usize| f32::from_bits(data[alias + index * 4 + 2]);
+        assert!((share(0) - 0.5).abs() < 1.0e-6);
+        assert!((share(1) - 0.5).abs() < 1.0e-6);
 
         // A face with no extent is not uploaded at all: a radiance over no area has no pdf.
         frame.lighting.areas[1].half_width = DVec3::ZERO;
         let skipped = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 0).expect("a uniform");
         assert_eq!(skipped.area_count[0], 1, "a degenerate face is skipped");
-        assert_eq!(skipped.area_share[0][0], 1.0, "the one face left takes every draw");
+        let (skipped_data, skipped_fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
+        let skipped_share = f32::from_bits(skipped_data[skipped_fields.light_tables[3] as usize + 2]);
+        assert_eq!(skipped_share, 1.0, "the one face left takes every draw");
 
         // A hostile number stops the render instead of poisoning it.
         frame.lighting.areas[0].origin = DVec3::new(f64::NAN, 0.0, 0.0);
@@ -2492,7 +2512,6 @@ mod tests {
         let camera = Camera::new(DVec3::ZERO, 2_000.0).expect("a camera");
         let without = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(without.portal_mask, [0, 0, 0, 0], "a scene with no portal carries no portal bit");
-        assert_eq!(without.portal_table, [[0; 4]; 4], "and no portal table");
 
         // A zero-area portal is not a portal: the uniform and the shared data are the same as with none.
         let (without_data, without_fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
@@ -2512,15 +2531,15 @@ mod tests {
         ));
         let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(packed.portal_mask, [1, 0, 0, 0]);
-        assert_eq!(packed.portal_table[0][1], 2, "the fallback rectangle packs two triangles");
-        assert!(
-            (f32::from_bits(packed.portal_table[0][2]) - 200_000.0).abs() < 1.0,
-            "the portal area is the rectangle's"
-        );
         let (data, fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
-        let base = fields.portal_table[0][0] as usize;
+        let area_base = fields.light_tables[2] as usize;
+        let base = data[area_base + 25] as usize;
+        let count = data[area_base + 26];
+        let area_bits = data[area_base + 27];
+        assert_eq!(count, 2, "the fallback rectangle packs two triangles");
+        assert!((f32::from_bits(area_bits) - 200_000.0).abs() < 1.0, "the portal area is the rectangle's");
         assert_eq!(fields.portal_mask, 1);
-        assert_eq!(data.len(), base + 2 * 10, "two triangles of ten words each");
+        assert!(data.len() >= base + 2 * 10, "two triangles of ten words each");
         let last = f32::from_bits(data[base + 19]);
         assert!((last - 200_000.0).abs() < 1.0, "the cumulative table ends at the total area: {last}");
         // The first triangle's first vertex is one corner of the rectangle and its area is half.
@@ -2546,9 +2565,10 @@ mod tests {
                 .expect("two triangles"),
         );
         let (mesh_data, mesh_fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
-        let mesh_base = mesh_fields.portal_table[0][0] as usize;
-        assert_eq!(mesh_fields.portal_table[0][1], 2);
-        assert_eq!(mesh_data.len(), mesh_base + 20);
+        let mesh_area_base = mesh_fields.light_tables[2] as usize;
+        let mesh_base = mesh_data[mesh_area_base + 25] as usize;
+        assert_eq!(mesh_data[mesh_area_base + 26], 2);
+        assert!(mesh_data.len() >= mesh_base + 20);
         assert!((f32::from_bits(mesh_data[mesh_base + 9]) - 5_000.0).abs() < 1.0, "first cumulative area");
         assert!((f32::from_bits(mesh_data[mesh_base + 19]) - 7_500.0).abs() < 1.0, "second cumulative area");
 
@@ -2972,5 +2992,86 @@ mod tests {
         assert_eq!(uniform.emitter_bundle, packed.bundle);
         assert_eq!(uniform.light_weights[0], packed.energy);
         assert!((uniform.light_weights[1] - fields.environment_energy).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn the_dynamic_light_tables_carry_more_than_eight_points_four_areas_and_extra_suns() {
+        let mut lighting = scene::Lighting { key_is_default: false, ..scene::Lighting::default() };
+        for index in 0..10 {
+            lighting.points.push(PointLight {
+                position: DVec3::new(index as f64 * 100.0, 0.0, 500.0),
+                color: [1.0, 0.9, 0.8],
+                power: 100.0 + index as f32 * 10.0,
+                proxy: false,
+                radius: 0.0,
+                spot: None,
+            });
+            lighting.point_settings.push(scene::LightLobeSettings::default());
+        }
+        for index in 0..6 {
+            lighting.areas.push(scene::AreaLight {
+                origin: DVec3::new(index as f64 * 100.0, 200.0, 500.0),
+                half_width: DVec3::new(50.0, 0.0, 0.0),
+                half_height: DVec3::new(0.0, 40.0, 0.0),
+                color: [1.0; 3],
+                power: 50.0 + index as f32,
+                portal: None,
+            });
+            lighting.area_settings.push(scene::AreaSettings {
+                form: if index % 2 == 0 { scene::AreaForm::Disk } else { scene::AreaForm::Ellipse },
+                ..scene::AreaSettings::default()
+            });
+        }
+        for index in 0..2 {
+            lighting.suns.push(scene::SunLight {
+                direction: DVec3::new(0.0, index as f64 * 0.2, 1.0).try_normalize().expect("direction"),
+                color: [0.5; 3],
+                angle: 0.01,
+                lobes: scene::LightLobeSettings::default(),
+            });
+        }
+        let (data, fields) = scene_tables(&lighting, None).expect("the tables pack");
+        assert_eq!(fields.light_counts, [10, 6, 2, 0], "all points, areas and extra suns are packed");
+        let point_base = fields.light_tables[0] as usize;
+        let point_alias = fields.light_tables[1] as usize;
+        let area_base = fields.light_tables[2] as usize;
+        let area_alias = fields.light_tables[3] as usize;
+        let sun_base = fields.sun_table[0] as usize;
+        assert!(data.len() >= point_base + 10 * 32);
+        assert!(data.len() >= point_alias + 10 * 4);
+        assert!(data.len() >= area_base + 6 * 32);
+        assert!(data.len() >= area_alias + 6 * 4);
+        assert!(data.len() >= sun_base + 2 * 16);
+        let last_point_power = f32::from_bits(data[point_base + 9 * 32 + 7]);
+        assert!((last_point_power - 190.0).abs() < 1.0e-4, "the tenth point is past the old cap");
+        let last_area_area = f32::from_bits(data[area_base + 5 * 32 + 15]);
+        assert!(last_area_area > 0.0, "the sixth area is past the old cap");
+        let last_alias_share = f32::from_bits(data[point_alias + 9 * 4 + 2]);
+        assert!(last_alias_share > 0.0, "the alias table covers the tenth point");
+
+        let ids = LightIds {
+            key: Some(1),
+            suns: vec![Some(2), Some(3)],
+            points: (0..10).map(|index| Some(10 + index as u64)).collect(),
+            areas: (0..6).map(|index| Some(100 + index as u64)).collect(),
+        };
+        let mix = mix_layout(&lighting, &ids, 16 * 16, true).expect("a light mix holds all eighteen lights");
+        assert_eq!(mix.ids.len(), 19, "key, two extra suns, ten points and six areas");
+        assert_eq!(mix.channels, 20);
+        assert_eq!(mix.sun.len(), 2, "the extra suns have their own channels");
+        assert_eq!(mix.point.len(), 10);
+        assert_eq!(mix.area.len(), 6);
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let mut quality = Quality { tables: fields, mix, ..Quality::default() };
+        let uniform =
+            uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality.clone()).expect("a uniform");
+        assert_eq!(uniform.counts[3], 10, "the point count is past the old eight cap");
+        assert_eq!(uniform.area_count[0], 6, "the area count is past the old four cap");
+        assert_eq!(uniform.sun_table[1], 2, "both extra suns travel in the table");
+        assert_eq!(uniform.point_mix[2][1], 13, "the tenth point's channel is in the extended mix table");
+        assert_eq!(uniform.sun_mix[0][0], 2, "the first extra sun's channel is packed");
+        quality.tile = [1, 2, 3, 4];
+        let _ = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality.clone())
+            .expect("changing the tile does not disturb the light tables");
     }
 }

@@ -925,6 +925,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0423` | adr | 0423. The final renderer persists a keyed Vulkan pipeline cache behind a second audited unsafe call | `docs/decisions/0423-the-final-renderer-persists-a-keyed-vulkan-pipeline-cache.md` |
 | `adr:0424` | adr | 0424. A light carries Blender-like settings in model units, with Spot as a fourth kind | `docs/decisions/0424-a-light-carries-blender-like-settings-in-model-units.md` |
 | `adr:0425` | adr | 0425. An array is a first-class node with a dedicated card | `docs/decisions/0425-an-array-is-a-first-class-node-with-a-dedicated-card.md` |
+| `adr:0426` | adr | 0426. Light settings drive dynamic final-render light tables, and the viewport keeps its caps | `docs/decisions/0426-light-settings-drive-dynamic-final-light-tables.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
