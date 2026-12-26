@@ -471,6 +471,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:solid-plan-and-evaluation` | map | Solid plan and evaluation | `plan/map.md` |
 | `map:spectral-transport-and-16-bit-output` | map | Spectral transport and 16-bit output | `plan/map.md` |
 | `map:split-views` | map | Split views | `plan/map.md` |
+| `map:spot-lighting` | map | Spot lighting | `plan/map.md` |
 | `map:status-bar` | map | Status bar | `plan/map.md` |
 | `map:studio-lighting-hdri-environment-sky-ies` | map | Studio lighting (HDRI environment, sky, IES) | `plan/map.md` |
 | `map:swept-body-a-section-carried-along-a-3d-guide` | map | Swept body (a section carried along a 3D guide) | `plan/map.md` |

@@ -167,21 +167,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    shows the smoothing toggle and angle EN/RU both themes; cargo xtask ci --changed is green
    (no render tests run by a non-render stream).
   `files: crates/model/src/mesh.rs,crates/model/src/object.rs,crates/mesh/src/lib.rs,crates/ui/src/object_card.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs`
-- `[ ]` **Y97** T2 Spot lighting in the final render (CPU and GPU) with cone, blend, radius and IES
-  Why: Owner directive 2026-12-25: Spot is required for kitchen/built-in downlights in the
-   final render; T2 implements spot lighting in the final tracer after the model exists in T1.
-  Shape: T2 Spot in final render (CPU cpu.rs + GPU shader.wgsl/layout.rs): extend
-   scene::Lighting or a spot list with position, direction, cone half-angle, blend, radius,
-   colour, watts and IES frame; integrate spots into the Y90 unified per-vertex source selector
-   and alias/tree weights; direct lighting with cone falloff using spot_size and soft
-   spot_blend, inverse-square distance falloff and IES interaction; volume scattering from spot
-   either included or recorded as explicit debt; unbiased convergence tests for cone edge,
-   energy and blend; legacy fixtures with no spot stay byte-identical and pass the T0 baseline
-   gate.
-  Done: Scene with one and several spots renders in GPU and CPU with correct cone blend, energy
-   and IES; convergence tests pass; legacy fixtures byte-identical; T0 baseline quality and
-   >=90% throughput gate holds; render tests and cargo xtask ci --changed green.
-  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/cpu.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs`
 - `[ ]` **Y98** T3 Finite-size sun angle and point/spot radius in the final render (soft shadows, delta preserved at zero)
   Why: Owner directive 2026-12-25: finite-size emitters in the final render: Blender-like soft
    sun shadows (Angle) and soft point/spot shadows (Radius). Today sun/point/spot delta paths
@@ -256,6 +241,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Y97** T2 Spot lighting in the final render (CPU and GPU) with cone, blend, radius and IES
+  Why: Owner directive 2026-12-25: Spot is required for kitchen/built-in downlights in the
+   final render; T2 implements spot lighting in the final tracer after the model exists in T1.
+  Shape: T2 Spot in final render (CPU cpu.rs + GPU shader.wgsl/layout.rs): extend
+   scene::Lighting or a spot list with position, direction, cone half-angle, blend, radius,
+   colour, watts and IES frame; integrate spots into the Y90 unified per-vertex source selector
+   and alias/tree weights; direct lighting with cone falloff using spot_size and soft
+   spot_blend, inverse-square distance falloff and IES interaction; volume scattering from spot
+   either included or recorded as explicit debt; unbiased convergence tests for cone edge,
+   energy and blend; legacy fixtures with no spot stay byte-identical and pass the T0 baseline
+   gate.
+  Done: Scene with one and several spots renders in GPU and CPU with correct cone blend, energy
+   and IES; convergence tests pass; legacy fixtures byte-identical; T0 baseline quality and
+   >=90% throughput gate holds; render tests and cargo xtask ci --changed green.
+  `files: crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/cpu.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs` — `6918d9c`
 
 - `[x]` **N49** Array tool creates a first-class array object with editable parameters and a Convert to objects action instead of a plain group
   Why: Owner request 2026-12-25: rework the array tool. Today it creates an ordinary
