@@ -8,6 +8,10 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 
 | Anchor | Kind | Title | Source |
 |---|---|---|---|
+| `command:annotation.convert` | command | Convert annotation / Преобразовать надпись — annotation.convert | `crates/engine/src/drafting_cmds.rs` |
+| `command:annotation.create` | command | Create annotation / Создать надпись — annotation.create | `crates/engine/src/drafting_cmds.rs` |
+| `command:annotation.remove` | command | Remove annotation / Удалить надпись — annotation.remove | `crates/engine/src/drafting_cmds.rs` |
+| `command:annotation.set` | command | Edit annotation / Изменить надпись — annotation.set | `crates/engine/src/drafting_cmds.rs` |
 | `command:assembly.create` | command | Create assembly / Создать сборку — assembly.create | `crates/engine/src/node_cmds.rs` |
 | `command:camera.aim.set` | command | Aim camera / Навести камеру — camera.aim.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.create` | command | Create camera / Создать камеру — camera.create | `crates/engine/src/scene_cmds.rs` |
@@ -32,6 +36,10 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:contour.boolean.intersect` | command | Intersect / Пересечение — contour.boolean.intersect | `crates/engine/src/contour_cmds.rs` |
 | `command:contour.boolean.subtract` | command | Subtract / Вычесть — contour.boolean.subtract | `crates/engine/src/contour_cmds.rs` |
 | `command:contour.boolean.union` | command | Union / Объединить — contour.boolean.union | `crates/engine/src/contour_cmds.rs` |
+| `command:dimension.convert` | command | Convert dimension / Преобразовать размер — dimension.convert | `crates/engine/src/drafting_cmds.rs` |
+| `command:dimension.create` | command | Create dimension / Создать размер — dimension.create | `crates/engine/src/drafting_cmds.rs` |
+| `command:dimension.remove` | command | Remove dimension / Удалить размер — dimension.remove | `crates/engine/src/drafting_cmds.rs` |
+| `command:dimension.set` | command | Edit dimension / Изменить размер — dimension.set | `crates/engine/src/drafting_cmds.rs` |
 | `command:drilling.apply` | command | Apply drilling / Сверлить — drilling.apply | `crates/engine/src/drilling_cmds.rs` |
 | `command:drilling.blank.apply` | command | Apply blank / Применить заготовку — drilling.blank.apply | `crates/engine/src/drilling_cmds.rs` |
 | `command:drilling.create` | command | Create drilling / Создать сверловку — drilling.create | `crates/engine/src/drilling_cmds.rs` |
@@ -293,6 +301,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:diagnostics-log` | map | Diagnostics log | `plan/map.md` |
 | `map:display-styles` | map | Display styles | `plan/map.md` |
 | `map:draft-segment-menu` | map | Draft segment menu | `plan/map.md` |
+| `map:drafting-dimensions-and-annotations` | map | Drafting dimensions and annotations | `plan/map.md` |
 | `map:drawing-draft` | map | Drawing draft | `plan/map.md` |
 | `map:drawing-tool-preview` | map | Drawing tool preview | `plan/map.md` |
 | `map:drilling-a-hole-by-hand` | map | Drilling a hole by hand | `plan/map.md` |
@@ -927,6 +936,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0424` | adr | 0424. A light carries Blender-like settings in model units, with Spot as a fourth kind | `docs/decisions/0424-a-light-carries-blender-like-settings-in-model-units.md` |
 | `adr:0425` | adr | 0425. An array is a first-class node with a dedicated card | `docs/decisions/0425-an-array-is-a-first-class-node-with-a-dedicated-card.md` |
 | `adr:0426` | adr | 0426. Scene markers are depth-tested render geometry | `docs/decisions/0426-scene-markers-are-depth-tested-render-geometry.md` |
+| `adr:0427` | adr | 0427. Drafting dimensions and annotations are document data | `docs/decisions/0427-drafting-annotations-are-document-data.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

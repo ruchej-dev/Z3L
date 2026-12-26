@@ -48,26 +48,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Z1** Drafting foundation: dimension and text/annotation document entities, anchors, persistence and commands
-  Why: Owner request 2026-12-25: create a new task section for drawing dimension tools and
-   annotation objects. Dimensions and text/notes must be modelled document data before tools
-   can place them.
-  Shape: Add the drafting annotation foundation: first-class document entities for dimension
-   objects (linear horizontal/vertical/aligned, baseline/chain, angular, radius, diameter, arc
-   length, ordinate/leader as the full CAD set) and annotation objects (single-line/multiline
-   text and leader note), with stable ids, geometry anchors referencing
-   nodes/edges/vertices/curves, editable style (text height, units/precision, reference
-   parentheses, arrows/ticks, placement), derived/overridable value, persistence/schema, query
-   and one-undo-entry commands create/set/remove/convert. Record an ADR for the
-   annotation/dimension data model and drawing presentation boundary (annotations never mutate
-   measured parts); follow ADR 0096 if the scene schema changes (bump, no old loader, golden,
-   changelog). Rendering groundwork so future drawings and the viewport can draw these objects
-   with the GOST/ISO grammar from .pi/skills/drafting.
-  Done: Tests create, edit, delete, undo/redo and save/load every dimension and annotation
-   kind; queries report computed values and anchors; moving/editing measured geometry updates
-   associative dimensions without mutating parts; schema/roundtrip and refusal tests pass;
-   ADR/plan map documented; cargo xtask changed check green.
-  `files: crates/model/src,crates/engine/src,crates/scene/src,crates/ui/src,app/src,docs/decisions`
 - `[ ]` **Z2** Dimension tools: full CAD set with live placement, preview, editing, icons and UI
   Why: Owner request 2026-12-25: full CAD dimension tools for drawings.
   Shape: Add the full CAD dimension tool set and interactive placement: linear (smart
@@ -203,6 +183,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Next
 
 ## Done
+
+- `[x]` **Z1** Drafting foundation: dimension and text/annotation document entities, anchors, persistence and commands
+  Why: Owner request 2026-12-25: create a new task section for drawing dimension tools and
+   annotation objects. Dimensions and text/notes must be modelled document data before tools
+   can place them.
+  Shape: Add the drafting annotation foundation: first-class document entities for dimension
+   objects (linear horizontal/vertical/aligned, baseline/chain, angular, radius, diameter, arc
+   length, ordinate/leader as the full CAD set) and annotation objects (single-line/multiline
+   text and leader note), with stable ids, geometry anchors referencing
+   nodes/edges/vertices/curves, editable style (text height, units/precision, reference
+   parentheses, arrows/ticks, placement), derived/overridable value, persistence/schema, query
+   and one-undo-entry commands create/set/remove/convert. Record an ADR for the
+   annotation/dimension data model and drawing presentation boundary (annotations never mutate
+   measured parts); follow ADR 0096 if the scene schema changes (bump, no old loader, golden,
+   changelog). Rendering groundwork so future drawings and the viewport can draw these objects
+   with the GOST/ISO grammar from .pi/skills/drafting.
+  Done: Tests create, edit, delete, undo/redo and save/load every dimension and annotation
+   kind; queries report computed values and anchors; moving/editing measured geometry updates
+   associative dimensions without mutating parts; schema/roundtrip and refusal tests pass;
+   ADR/plan map documented; cargo xtask changed check green.
+  `files: crates/model/src,crates/engine/src,crates/scene/src,crates/ui/src,app/src,docs/decisions` — `5bcdbd6`
 
 - `[x]` **X188** Light icons and other scene markers draw depth-tested instead of always on top of everything
   Why: Owner 2026-12-26: light sources must not be drawn over everything — light bulbs stay
