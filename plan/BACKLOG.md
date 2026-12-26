@@ -188,6 +188,68 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    window-lit evidence PNG like sun_windows.jpg shows visible shafts; performance
    measured/recorded; render tests and cargo xtask ci --changed green.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
+- `[ ]` **X190** Home scene chooser rework (list/tiles, previews, pin/trash, persist, resize) and optional preview.png in the scene container
+  Why: Owner 2026-12-26: rework the Home scene chooser and store a scene preview in the scene
+   file container. Today Home (opened by the header Home button) is a plain list with an empty
+   right pane and an 'Empty template / Use template' card that duplicates File > New; the scene
+   container (Z3LSCENE layout 2: scene.json + assets/<sha256>) has no preview entry. Owner
+   decisions: (1) Home offers list and tile modes; single click selects only, double-click /
+   Enter / visible Open button opens; list mode shows the selected scene's preview image in the
+   right pane, tile mode shows a preview per tile; mode is remembered in Settings; recent stays
+   max 10 TOTAL with pinned entries inside that 10, pinned shown first, never auto-evicted and
+   protected from Clear list. (2) Every row/tile has pin and trash icon buttons (existing
+   actions/pin.svg and actions/delete.svg); trash removes only the list entry, never the file;
+   'Clear list…' asks confirmation, clears only unpinned entries and says how many pinned
+   remain; single trash removes one entry immediately; if all 10 are pinned a new scene is not
+   added and this is explained. (3) Remove the Empty template card, HomeAction::EmptyTemplate
+   and its messages (no template subsystem). (4) Window resizes from a bottom-right corner
+   grip; resize snaps in tile-size steps (tile 224x184 pt, 16:9 preview 224x126, gap 12 ->
+   pitch 236x196; min ~3x2 cells, max clamped to screen); content in ScrollArea; window never
+   grows by itself; save size in cells in settings. (5) Empty/missing states: no scenes, no
+   preview placeholder, file-not-found, corrupt preview placeholder; reading previews never
+   parses scene.json or assets and is cached by path+mtime+size. (6) Preview in container:
+   optional preview.png entry in layout 2 (PNG 480x270, cap about 512 KiB), not in scene.json,
+   no document schema bump (stays 66), no revision/undo; old files load without it; a bad
+   preview never blocks opening; a lightweight reader extracts only the file table and preview
+   entry; SceneWriter/save default preserves an existing preview unless the shell explicitly
+   supplies new bytes (important for MCP saves). (7) First save auto-generates the preview from
+   the active viewport (active layout leaf camera/style/shadows/visibility, clean scene only:
+   no grid, selection, gizmos or UI overlays); if rendering is unavailable (headless/MCP/no
+   device) save still succeeds without generating; later saves keep the existing preview; Save
+   As of a scene with preview carries it. (8) File menu row 'Create preview' / 'Создать превью'
+   near 'Save viewport picture…' renders the active viewport preview into the tab's pending
+   preview buffer and marks the scene dirty (pending); it does not save the file; status hint
+   says preview updated, save the scene to write it; Home shows it only after Save; readable
+   failure if no device. (9) Settings model: keep recent: Vec<PathBuf>, add pinned subset,
+   home_view List|Tiles, window size in cells; sanitize/limit invariant (pinned subset of
+   recent, total <= 10); remember evicts oldest unpinned, add pin/unpin/remove/clear_unpinned;
+   old settings files keep loading via defaulted fields. (10) EN/RU strings in
+   crates/text/src/messages.rs; update surfaces.md Home entry and run pre/post UI audit per
+   .pi/skills/ui-design/references/audit.md; headless egui tests for
+   selection/Enter/arrows/pin/remove/clear confirm/view toggle/resize quantization;
+   container/preview reader/writer preservation/settings tests; GPU preview generation only as
+   an ignored test; CHANGELOG line in primary checkout after merge.
+  Shape: Implement in the existing layers: ui Home mode/tiles/preview pane/selection
+   semantics/pin+trash+Clear list/confirmation/resize grip with snap and persisted
+   mode/cells/settings invariants/messages; project container layout 2 optional preview.png
+   entry plus a lightweight reader that reads only the container table and preview entry (no
+   scene.json/assets parse) and writer that preserves an existing preview by default while
+   accepting explicit new bytes; app wiring for Home actions, file menu row and pending preview
+   buffer, viewport preview rendering on first save and Create preview, status hints and
+   clean-scene-only capture; keep old files loading and no schema bump (stays 66). No template
+   subsystem added; remove the duplicate EmptyTemplate path and dead messages. UI audit
+   pre-flight in the note before editing and post-flight before done.
+  Done: Headless UI tests prove list/tile mode, single-click selection only, open via
+   double-click/Enter/Open, preview shown for list selection and tiles, pin ordering and
+   protection, trash/clear behavior and counts, all-pinned explanation, resize snapping and
+   min/max, empty/missing/corrupt placeholders, settings sanitize/pin/unpin/remove/clear and
+   old settings loading; container tests prove preview.png optional entry, cap, old-file load,
+   bad preview doesn't block opening, lightweight reader avoids scene.json/assets and writer
+   preserves existing preview unless explicitly replaced; file-menu Create preview sets pending
+   buffer without saving and first save auto-generation path is covered (GPU generation as
+   ignored test); EN/RU strings and surfaces.md updated with pre/post UI audit in plan/notes;
+   cargo xtask ci --changed is green.
+  `files: crates/ui/src/home.rs,crates/ui/src/settings.rs,app/src/main.rs,app/src/scene_writer.rs,app/src/preview.rs,app/src/file_menu.rs,crates/project/src/container.rs,crates/project/src/lib.rs,crates/materials/src/lib.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,.pi/skills/ui-design/references/surfaces.md,assets/icons/actions/pin.svg,assets/icons/actions/delete.svg`
 
 ## Bugs
 
