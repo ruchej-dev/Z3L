@@ -221,10 +221,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    T0 baseline quality and >=90% throughput gate holds for legacy fixtures; render tests and
    cargo xtask ci --changed green.
   `files: crates/scene/src/lib.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/cpu.rs,crates/final/src/light.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,crates/final/src/volume.rs,app/src/scene_build.rs,crates/model/src/light.rs`
-
-## Bugs
-
-## Next
 - `[ ]` **Y94** Dust shafts from every light source (windows/area, emitters, environment, point, sun) with per-light Volume Scatter toggle and persisted volume settings
   Why: Owner report 2026-12-25: light shafts in dust stopped appearing and the owner wants
    renders like /home/alx/Pictures/sun_windows.jpg with visible rays from any light source.
@@ -257,6 +253,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    window-lit evidence PNG like sun_windows.jpg shows visible shafts; performance
    measured/recorded; render tests and cargo xtask ci --changed green.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/volume.rs,crates/final/src/cpu.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/light_card.rs,crates/model/src/light.rs,crates/engine/src/scene_cmds.rs,app/src/settings_store.rs`
+
+## Bugs
+
+## Next
 
 ## Done
 
