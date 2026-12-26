@@ -200,6 +200,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ignored test); EN/RU strings and surfaces.md updated with pre/post UI audit in plan/notes;
    cargo xtask ci --changed is green.
   `files: crates/ui/src/home.rs,crates/ui/src/settings.rs,app/src/main.rs,app/src/scene_writer.rs,app/src/preview.rs,app/src/file_menu.rs,crates/project/src/container.rs,crates/project/src/lib.rs,crates/materials/src/lib.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,.pi/skills/ui-design/references/surfaces.md,assets/icons/actions/pin.svg,assets/icons/actions/delete.svg`
+- `[ ]` **X191** Spot light glyph drawn as a Blender-style view-facing cone with round base rings from spot_size/spot_blend
+  Why: Now a Spot is drawn as the shared three-plane star plus dashed -Z arrow in frame
+   polylines (scene_build::light_wire / add_light_glyphs), which does not show the cone the
+   light actually casts. The glyph should read as Blender's spot light: apex at the source, two
+   silhouette edges always aimed at the camera, an outer base ring at spot_size/2 and an inner
+   ring at spot_size/2 * (1 - spot_blend) (no inner ring at blend 0), an axis line and a
+   base-centre dot; the drawn half-angle is clamped to 75 degrees while the stored spot_size is
+   unchanged, L = 200 mm, 32 segments, LIGHT_GLYPH_COLOR with selection ink and underlay when
+   selected, 1 px stroke and a dot about 3 px.
+  Shape: Because the cone outline depends on the view, build it as per-view render::Marker
+   geometry in Document::collect_markers beside the X188 depth-tested markers, not
+   SceneFrame::polylines. Add one shared world-space builder scene_build::spot_cone(placement,
+   spot_size, spot_blend, view_dir) returning the apex, silhouette edges, outer and inner
+   base-ring samples, axis and base-centre point, and use it from both collect_markers and
+   scene_gizmo::light_icon so picking tests the rings and edges with the tip at the base
+   centre. Point, Sun and Area keep their existing glyphs; Spot must emit nothing from
+   light_wire/add_light_glyphs. A hidden light emits no markers, a previewed drag moves the
+   cone, selection uses the selection ink with underlay, and the final render never sees the
+   glyph. Update map row 29 (Depth-tested scene markers), amend ADR 0426 or add a new ADR, and
+   add the CHANGELOG line.
+  Done: Geometry tests prove the edge ends lie on the outer ring, radii follow spot_size and
+   spot_blend, blend 0 has no inner ring, the silhouette edges change with the view direction,
+   a head-on view has no side edges, 180 degrees clamps to 75 degrees for drawing and hostile
+   inputs are refused; scene_build tests prove a Spot emits no frame polylines while Point, Sun
+   and Area do; frame tests prove two split-view cameras produce different cone edges, and
+   cover hidden, previewed, selected and final-render isolation; scene_gizmo pick tests hit the
+   ring, edges and base-centre tip; cargo xtask ci --changed is green.
+  `files: app/src/scene_build.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,docs/decisions/README.md,plan/map.md`
 
 ## Bugs
 
